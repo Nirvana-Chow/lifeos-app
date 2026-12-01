@@ -2,18 +2,23 @@
   margin-bottom: 18px;
 }
 
-.dimension {
-  margin: 8px 16px 0;
-  font-size: 14px;
-  font-weight: 600;
-}
-
 .counts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   margin: 0;
-  padding: 12px 16px;
+  padding: 8px 16px 12px;
+}
+
+.counts > div {
+  padding-inline: 12px;
+}
+
+.counts > div:first-child {
+  padding-inline-start: 0;
+}
+
+.counts > div + div {
+  border-inline-start: 1px solid var(--border);
 }
 
 .counts dt, .date {

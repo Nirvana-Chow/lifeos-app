@@ -153,18 +153,19 @@ test('owner overview shows live-source snippets, honest fallbacks and existing r
  await page.goto(origin+'/personal',{waitUntil:'domcontentloaded',timeout:70000});
  await firstSnapshot;
  assert.ok(journalReads.every(path=>path.endsWith('/journal/recent-memos')));
- const card=page.getByRole('region',{name:'需求交付与验收',exact:true});
+ const card=page.getByRole('region',{name:'需求进度',exact:true});
  const count=(label:string)=>card.locator('dl > div').filter({has:page.getByText(label,{exact:true})}).locator('dd');
- for(const [label,value] of [['交付证据待核实','4'],['已合并待上线','1'],['已上线待本人验收','1'],['已上线且本人验收','1']]){
+ for(const [label,value] of [['总需求','7'],['已完成','1'],['未完成','6']]){
   await expect(count(label)).toHaveText(value);
  }
- await expect(page.getByRole('region',{name:'需求进度',exact:true})).toHaveCount(0);
- await expect(card.getByText('待交付或验收 6 / 7 项',{exact:false})).toBeVisible();
+ await expect(card.getByText('交付证据',{exact:true})).toHaveCount(0);
+ await expect(card.getByText('已合并待上线',{exact:true})).toHaveCount(0);
  await expect(card.getByRole('heading',{name:/推进状态/})).toHaveCount(0);
  await expect(card.getByText('标记开发完成',{exact:true})).toHaveCount(0);
- await expect(card.locator('dl[aria-label="交付证据"]')).toHaveCount(1);
+ await expect(card.locator('dl[aria-label="需求统计"]')).toHaveCount(1);
  await expect(card.locator('time')).toHaveAttribute('datetime','2026-11-25T00:00:00Z');
  await expect(card.locator('time')).toContainText('08:00');
+ await expect(card.getByText(/读取于/)).toBeVisible();
  await expect(card.getByText('Synthetic private requirement',{exact:false})).toHaveCount(0);
  assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth));
  const tasks=page.getByRole('region',{name:'未完待办',exact:true});
@@ -222,16 +223,16 @@ test('owner overview shows live-source snippets, honest fallbacks and existing r
  try{
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await refreshing;
-  await expect(card.getByText('待交付或验收 6 / 7 项', {exact:false})).toBeVisible();
-  await expect(card.getByText('正在读取需求交付与验收…',{exact:true})).toHaveCount(0);
+  await expect(count('未完成')).toHaveText('6');
+  await expect(card.getByText('正在读取需求进度…',{exact:true})).toHaveCount(0);
  }finally{holdSnapshot=false;snapshotGate.resolve();}
  for(const invalid of ['truncated','wrong-space','disabled','denied'] as const){
   mode='ok';
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
-  await expect(count('已上线且本人验收')).toHaveText('1');
+  await expect(count('已完成')).toHaveText('1');
   const before=reads;mode=invalid;
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
-  await expect(card.getByText('需求交付与验收暂不可用')).toBeVisible();
+  await expect(card.getByText('需求进度暂不可用')).toBeVisible();
   await expect(card.locator('dd')).toHaveCount(0);
   if(invalid==='wrong-space'||invalid==='denied'){
    if(invalid==='wrong-space')assert.equal(reads,before);
@@ -241,10 +242,9 @@ test('owner overview shows live-source snippets, honest fallbacks and existing r
  }
  mode='empty';
  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
- await expect(card.getByText('暂无需求。',{exact:true})).toBeVisible();
- await expect(card.locator('dd')).toHaveCount(0);
+ for(const label of ['总需求','已完成','未完成'])await expect(count(label)).toHaveText('0');
  mode='ok';
- await card.getByRole('button',{name:'查看全部需求'}).click();
+ await card.getByRole('button',{name:'查看需求',exact:true}).click();
  await expect(page).toHaveURL(/\/personal\?page=requirements$/);
  const pool=page.getByRole('region',{name:'需求池',exact:true});
  await expect(pool.getByRole('button',{name:'总需求 7',exact:true})).toBeVisible();
@@ -324,7 +324,8 @@ test('owner overview shows live-source snippets, honest fallbacks and existing r
  await expect(pool.getByText('7 / 8 项',{exact:true})).toBeVisible();
  await expect(pool.getByRole('button',{name:/查看需求 .* Synthetic newly saved requirement$/})).toBeVisible();
  await page.goto(origin+'/personal',{waitUntil:'domcontentloaded'});
- await expect(card.getByText('待交付或验收 7 / 8 项',{exact:false})).toBeVisible();
+ await expect(count('总需求')).toHaveText('8');
+ await expect(count('未完成')).toHaveText('7');
 
  const before=reads;
  await page.goto(origin+'/personal?guest=1',{waitUntil:'domcontentloaded',timeout:70000});
