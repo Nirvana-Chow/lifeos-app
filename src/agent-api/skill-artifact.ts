@@ -24,5 +24,8 @@ export function buildSkillArtifact(): Uint8Array<ArrayBuffer> {
     chunks.push(header,data,Buffer.alloc((512-data.length%512)%512));
   }
   chunks.push(Buffer.alloc(1024));
-  return Uint8Array.from(gzipSync(Buffer.concat(chunks)));
+  const archive=gzipSync(Buffer.concat(chunks));
+  // The gzip OS field must not vary between publishers of the same release.
+  archive[9]=255;
+  return Uint8Array.from(archive);
 }
