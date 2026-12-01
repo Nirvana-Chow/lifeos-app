@@ -35,7 +35,7 @@ test('OPT-IN project review uses existing private route and read-only snapshot',
     try{await closeBrowser?.();}
     finally{try{await stopServer?.();}finally{await rm(root,{recursive:true,force:true});}}
   });
-  await mkdir(join(root,'app/personal/reports'),{recursive:true});
+  await Promise.all(['app/personal/reports','app/personal/edit'].map(path=>mkdir(join(root,path),{recursive:true})));
   const routePath='app/personal/reports/page.tsx';
   const route=await readFile(join(source,routePath),'utf8');
   const syntheticRoute=route.replace("from '../../../src/platform/runtime'","from '../../../src/reports-fixture-principal'");
@@ -44,6 +44,10 @@ test('OPT-IN project review uses existing private route and read-only snapshot',
   const workspace=await readFile(join(source,workspacePath),'utf8');
   const syntheticWorkspace=workspace.replace("from'../../src/platform/runtime'","from'../../src/reports-fixture-principal'");
   assert.notEqual(syntheticWorkspace,workspace);
+  const projectDetailPath='app/personal/edit/page.tsx';
+  const projectDetail=await readFile(join(source,projectDetailPath),'utf8');
+  const syntheticProjectDetail=projectDetail.replace("from '../../../src/platform/runtime'","from '../../../src/reports-fixture-principal'");
+  assert.notEqual(syntheticProjectDetail,projectDetail);
   await Promise.all([
     ...['layout.tsx','globals.css','theme.css'].map(name=>cp(join(source,'app',name),join(root,'app',name))),
     cp(join(source,'postcss.config.mjs'),join(root,'postcss.config.mjs')),
@@ -52,6 +56,7 @@ test('OPT-IN project review uses existing private route and read-only snapshot',
     symlink(join(source,'components'),join(root,'components')),
     writeFile(join(root,routePath),syntheticRoute),
     writeFile(join(root,workspacePath),syntheticWorkspace),
+    writeFile(join(root,projectDetailPath),syntheticProjectDetail),
   ]);
   await writeFile(join(root,'src/reports-fixture-principal.ts'),
     "export async function readPlatformPagePrincipal(){return {userId:'synthetic-report-owner'};} export async function readPlatformPasswordCapability(){return false;}");
@@ -85,6 +90,9 @@ test('OPT-IN project review uses existing private route and read-only snapshot',
       if(denied)return route.fulfill({status:401});
       const access={scope:'personal-manual-candidate',ownerId,spaceId,storageVerified:true,writable:false,allowedTypes:['project','todo']};
       if(url.pathname==='/api/platform/personal/status'||url.pathname==='/api/platform/status')return route.fulfill({json:access});
+      if(url.pathname==='/api/platform/personal/availability')return route.fulfill({json:{configured:true,loginAllowed:false}});
+      if(url.pathname==='/api/platform/personal/overview')
+        return route.fulfill({json:{scope:'full-current-snapshot',items:entries,total:entries.length,truncated,observedAt}});
       if(url.pathname==='/api/platform/personal/todo/workspace-snapshot'){
         const today=url.searchParams.get('today')!;
         const snapshot={scope:'task-workspace-current-snapshot',items:entries,total:entries.length,today,observedAt,truncated};
@@ -94,17 +102,24 @@ test('OPT-IN project review uses existing private route and read-only snapshot',
       }
       const match=/^\/api\/platform\/personal\/project\/([^/]+)\/history$/.exec(url.pathname);
       const entry=match&&entries.find(row=>row.id===match[1]);
-      if(entry)return route.fulfill({json:{scope:'project-review-evidence',projectId:entry.id,sourceId:entry.source.id,
-        revision:entry.revision,historyCoverage:'partial',originalDecision:null}});
+      if(entry)return route.fulfill({json:url.searchParams.get('view')==='review-evidence'
+        ? {scope:'project-review-evidence',projectId:entry.id,sourceId:entry.source.id,
+          revision:entry.revision,historyCoverage:'partial',originalDecision:null}
+        : {items:[entry]}});
+      const detail=/^\/api\/platform\/personal\/project\/([^/]+)$/.exec(url.pathname);
+      const current=detail&&entries.find(row=>row.id===detail[1]);
+      if(current)return route.fulfill({json:{entry:current}});
       return route.fulfill({status:404});
     });
     await page.goto(origin+'/personal?page=projects');
+    const projectLink=page.getByRole('link',{name:'查看项目：Synthetic same-name project',exact:true})
+      .and(page.locator('a[href="/personal/edit?type=project&id='+id(1)+'"]'));
+    await expect(projectLink).toBeVisible();
+    await expect(page.locator('a[href="/personal/reports"]')).toHaveCount(0);
+    await projectLink.click();
     const navigation=page.getByRole('link',{name:'项目回顾',exact:true});
-    if(width===390){
-      const menu=page.getByRole('button',{name:'打开导航',exact:true});
-      if(await menu.isVisible())await menu.click();
-    }
-    await navigation.filter({visible:true}).first().click();
+    await expect(navigation).toHaveAttribute('href','/personal/reports?project='+id(1));
+    await navigation.click();
     const review=page.getByRole('region',{name:'项目回顾'});
     const refresh=review.getByRole('button',{name:'重新核对'});
     const taskLink=review.getByRole('link',{name:'Synthetic attached task'});
