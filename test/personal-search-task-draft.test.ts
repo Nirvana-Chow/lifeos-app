@@ -5,20 +5,22 @@ import type {TaskCellDraft} from '../src/personal-candidate/task-cell-draft.ts';
 import type {PublicEntry} from '../src/platform/contracts.ts';
 
 class FixtureElement extends EventTarget {
-  private readonly searchFocus: boolean;
-  constructor(searchFocus = false) {
+  private readonly focusAttribute?: string;
+  constructor(focusAttribute?: string) {
     super();
-    this.searchFocus = searchFocus;
+    this.focusAttribute = focusAttribute;
   }
   closest(selector: string) {
-    return this.searchFocus && selector === '[data-personal-search-focus]' ? this : null;
+    const match = selector.split(',').some(part => part.trim() === `[${this.focusAttribute}]`);
+    return this.focusAttribute && match ? this : null;
   }
 }
 
 function fixture() {
   const ownerDocument = new EventTarget();
   const input = Object.assign(new FixtureElement(), {ownerDocument, value: '', disabled: false, focus() {}});
-  const search = new FixtureElement(true);
+  const search = new FixtureElement('data-personal-search-focus');
+  const detail = new FixtureElement('data-task-detail-focus');
   const outside = new FixtureElement();
   const title = 'Unsaved synthetic task title';
   const writes: string[] = [];
@@ -43,7 +45,7 @@ function fixture() {
     host.dispatchEvent(Object.assign(new Event(type, {cancelable: true}), properties));
   }
   return {
-    title, writes, search, outside,
+    title, writes, search, detail, outside,
     draft: () => draft,
     closed: () => closed,
     gesture: (type: string, target: FixtureElement, properties: object = {}) => {
@@ -85,6 +87,16 @@ test('header search focus keeps unsaved tasks without changing ordinary commits'
       assert.equal(f.closed(), 1);
     });
   }
+
+  await t.test('moving focus to task detail also preserves the inline draft', async t => {
+    const f = fixture();
+    t.after(f.dispose);
+    f.blur(f.detail);
+    await settled();
+    assert.deepEqual(f.writes, []);
+    assert.equal(f.closed(), 0);
+    assert.equal(f.draft()?.value, f.title);
+  });
 
   for (const exit of ['outside', 'null-outside', 'cancelled-press', 'released-press'] as const) {
     await t.test(exit + ' still commits on external blur', async t => {
