@@ -42,8 +42,9 @@ test('OPT-IN signed-in mobile routes keep the shared shell, layout preference an
  const config={ownerId:'mobile-owner',ownerEmail:'fixture@example.test',spaceId:'mobile-space',databaseName:'fixture',baseURL:origin,approval:'personal-manual-v1',allowedTypes:['todo','journal','project','domain','topic'],requirementsEnabled:true,calendarEnabled:true,healthEnabled:true,mediaEnabled:true,careerEnabled:true,...(followup?{peopleEnabled:true,financeEnabled:true,portfolioEnabled:true} as const:{})} as const;
  const repo=new MemoryPort();
  repo.readCurrentSnapshot=async owner=>structuredClone([...repo.rows.values()].filter(row=>row.ownerId===owner));
+ const workspaceRepo=Object.assign(repo,{readTaskWorkspaceSnapshot:repo.readCurrentSnapshot});
  let writable=true,writes=0;
- const handler=createPersonalPlatformHandler({config,repository:repo,storageVerified:true,sessions:{read:async()=>({userId:config.ownerId,email:config.ownerEmail})},assertWritable:async()=>{if(!writable)throw Error('read only');}});
+ const handler=createPersonalPlatformHandler({config,repository:workspaceRepo,storageVerified:true,sessions:{read:async()=>({userId:config.ownerId,email:config.ownerEmail})},assertWritable:async()=>{if(!writable)throw Error('read only');}});
  async function seed(type:string,key:string,fields:object){
   const response=await handler(new Request(origin+'/api/platform/personal/'+type,{method:'POST',headers:{origin,host:new URL(origin).host,'content-type':'application/json','idempotency-key':key},body:JSON.stringify({spaceId:config.spaceId,confirmed:true,fields})}));
   const value=await response.json();
