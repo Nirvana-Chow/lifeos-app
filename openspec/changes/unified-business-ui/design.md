@@ -1,5 +1,13 @@
 # Design
 
+## Whole-site interface sequence
+
+The owner chose an Apple-inspired visual hierarchy for the existing LifeOS workbench. Keep the system font stack and approved ReUI palettes, with a quiet sidebar, a distinct active destination, and a consistent rhythm for headers, controls and content. The shared workspace places Back and Forward before the breadcrumb trail in both reading and keyboard order. Settings, forms and document routes reuse the shell. Long-form text uses a readable measure and restrained typography.
+
+1. Verify the shared shell against the current workbench entry points. Check the navigation order and history on desktop and phone, including active module and route selection, keyboard focus, and the existing save and draft guards.
+2. Use the shared shell and tokens across the standard business routes. Review record detail, append-only evidence, settings, calendar and table layouts at the existing supported widths. Keep scroll ownership with the content surface and preserve accessible scrolling for oversized tables and dialogs.
+3. Run the rendered and delivery gates in the existing checklist before presenting the whole-site interface on the live site. Plan chat and business functionality against their existing requirements after this interface milestone.
+
 ## Owner review refinement — 2026-11-05
 
 Continue the original five task IDs and inherited status. The owner reviewed actual release8ccc33d and requested desktop compact density, curated paired palettes, practical matters and an editable single requirements pool. The binding [refinement specification](../../../docs/superpowers/specs/2026-11-05-owner-review-refinement.md) and [work plan](../../../docs/superpowers/plans/2026-11-05-requirements-matters-refinement.md) refine the shared interface; they do not restart qualification or create a replacement UI checklist. Mobile16/14/44 remains; the earlier all-width rule changes only for the explicit desktop preference. Preserve source, tests, deployed capability and owner acceptance separately. The cleared broad Goal and unrelated paused work remain stopped.

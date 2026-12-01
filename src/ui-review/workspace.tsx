@@ -949,6 +949,10 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
           <div data-matters-filters-expanded={filtersOpen&&(page==="tasks"||page==="inbox")?"":undefined} className={contentPage ? contentPage.wide?"lo-content lo-content-wide":"lo-content lo-content-account" : page === "settings" ? `lo-content lo-content-wide ${workspaceStyles.settingsContent}` :
             (page === "tasks" || page === "inbox") && view === "table" || page === "projects" || page === "areas" || page === "requirements" ? "lo-content lo-content-wide" : "lo-content"}>
           <nav aria-label="浏览位置" className={workspaceStyles.breadcrumbs}>
+            <div className={workspaceStyles.historyButtons}>
+              <Button variant="ghost" data-workspace-nav aria-label="后退" disabled={!historyControls.back} onClick={()=>traverseHistory('back')}><ArrowLeft size={16}/></Button>
+              <Button variant="ghost" data-workspace-nav aria-label="前进" disabled={!historyControls.forward} onClick={()=>traverseHistory('forward')}><ArrowRight size={16}/></Button>
+            </div>
             <div className={workspaceStyles.breadcrumbTrail}>
               {!isOverview&&<><Button variant="ghost" aria-label="返回总览" data-workspace-nav onClick={()=>navigate('overview')}>总览</Button><ChevronRight aria-hidden="true" size={14}/></>}
               {settingsSubpage&&<><Button variant="ghost" aria-label="返回设置" data-workspace-nav onClick={()=>navigate('settings')}>设置</Button><ChevronRight aria-hidden="true" size={14}/></>}
@@ -956,10 +960,6 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
                 ? <h1 className={workspaceStyles.breadcrumbCurrent} aria-current="page" tabIndex={-1}>{breadcrumbTitle}</h1>
                 : <span className={workspaceStyles.breadcrumbCurrent} aria-current="page">{breadcrumbTitle}</span>}
               {isOverview&&access.authenticated===true&&access.writable===false&&<Badge variant="outline" className="lo-mobile-read-only">只读</Badge>}
-            </div>
-            <div className={workspaceStyles.historyButtons}>
-              <Button variant="ghost" data-workspace-nav aria-label="后退" disabled={!historyControls.back} onClick={()=>traverseHistory('back')}><ArrowLeft size={16}/></Button>
-              <Button variant="ghost" data-workspace-nav aria-label="前进" disabled={!historyControls.forward} onClick={()=>traverseHistory('forward')}><ArrowRight size={16}/></Button>
             </div>
           </nav>
           {!isOverview&&<div className="lo-page-heading">
@@ -1017,10 +1017,10 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
               仅显示已读取内容，完整统计暂不可用。
             </div>
           )}
-          {(page === "tasks" || page === "inbox" || page === "projects" || page === "areas") &&
+          {(page === "projects" || page === "areas") &&
             <nav className="lo-task-sections" aria-label="待办分类视图">
               {([{id:"tasks",label:"待办"},{id:"projects",label:"项目"},{id:"areas",label:"领域"}] as const).filter(item=>item.id!=="areas"||page==="areas").map(item =>
-                <Button key={item.id} variant="ghost" aria-label={item.label+"分类视图"} aria-pressed={page === item.id || item.id === "tasks" && page === "inbox"}
+                <Button key={item.id} variant="ghost" aria-label={item.label+"分类视图"} aria-pressed={page === item.id}
                   data-workspace-nav onClick={() => navigate(item.id)}>{item.label}</Button>)}
             </nav>}
           {page === "overview" && state.status !== "ready" && <DataState state={state} onRefresh={onRefresh}/>}
@@ -1029,7 +1029,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
             state={state} showTasks={showPrivateRequirements}
             scheduleHref={ownerModules.scope===verifiedPrivateScope ? ownerModules.links.find(link=>link.id==='calendar')?.href : undefined}
             journalHref={ownerModules.scope===verifiedPrivateScope ? ownerModules.links.find(link=>link.id==='journal')?.href : undefined}
-            onRequirements={()=>navigate('requirements')} onTasks={()=>navigate('tasks')}
+            onTasks={()=>navigate('tasks')}
             renderTask={task=>taskCard(task,false,true)}
           />}
           {(page === "tasks" || page === "inbox") && (

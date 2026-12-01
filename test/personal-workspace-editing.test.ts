@@ -31,8 +31,8 @@ function workspace(overrides:Partial<LifeOSWorkspaceProps>={}){
  const props:LifeOSWorkspaceProps={state:{status:'ready',data:{tasks:[task,{...task,id:'22222222-2222-4222-8222-222222222222',sourceCapturedAt:'2026-10-26T04:00:00Z'},{...task,id:'33333333-3333-4333-8333-333333333333',sourceLabel:'手工录入',sourceCapturedAt:null}],areas:[],projects:[],coverage:'complete',today:'2026-10-27',asOf:'2026-10-27T09:00:00Z'}},access:{authenticated:true,writable:true,loginAllowed:true,allowedTypes:['todo','journal','project','domain','topic']},initialPage:'tasks',initialView:'list',onOpenTask:()=>{},onCreateTask:()=>{},...overrides};
  return renderToStaticMarkup(React.createElement(LifeOSWorkspace,props));
 }
-test('task workspace exposes browsing sections and reserves category creation for its explicit section',()=>{
- const html=workspace();assert.match(html,/aria-label="待办分类视图"/);assert.doesNotMatch(html,/aria-label="需求池"/);
+test('task workspace stays focused on todos and preserves category creation on explicit legacy routes',()=>{
+ const html=workspace();assert.doesNotMatch(html,/aria-label="待办分类视图"/);assert.doesNotMatch(html,/aria-label="需求池"/);
  assert.doesNotMatch(html,/管理项目与领域|新建 \/ 管理主题|href="\/personal\/edit\?type=(?:domain|project|topic)"/);
  assert.doesNotMatch(html,/<option[^>]*>[^<]*(?:示例|默认项目|默认领域)/);
  assert.match(workspace({initialPage:'areas'}),/href="\/personal\/edit\?type=domain"/);

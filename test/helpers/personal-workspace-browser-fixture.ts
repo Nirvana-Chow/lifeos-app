@@ -341,7 +341,8 @@ export async function verifyPersonalWorkspace(page:Page){
  await page.getByRole('button',{name:'关闭待办编辑',exact:true}).click();assert.equal((await overview(page)).total,0);
  phase='create-domain';await page.goto(new URL('/personal?page=areas',page.url()).href,{waitUntil:'domcontentloaded'});await page.getByRole('link',{name:'新建领域',exact:true}).click();await readyEditor(page,'');
  await title(page).fill(synthetic.domain);await recordField(page,'说明 / 正文').fill('隔离合成领域说明');const domain=await save(page,'domain');
- await page.getByRole('link',{name:'返回总览',exact:true}).click();await workspaceReady(page);await page.locator('aside').getByRole('button',{name:'待办',exact:true}).click();await page.getByRole('button',{name:'项目分类视图',exact:true}).click();
+ await page.getByRole('link',{name:'返回总览',exact:true}).click();await workspaceReady(page);
+ await page.goto(new URL('/personal?page=projects',page.url()).href,{waitUntil:'domcontentloaded'});
  await page.getByRole('link',{name:'新建项目',exact:true}).click();await readyEditor(page,'');
  phase='create-project';await title(page).fill(synthetic.project);await recordField(page,'目标').fill('隔离合成项目目标');await selectReference(page,'所属领域',domain);const project=await save(page,'project');assert.deepEqual((project.draft as {personal:{domain:unknown}}).personal.domain,reference(domain));
  await page.getByRole('link',{name:'返回总览',exact:true}).click();await workspaceReady(page);await page.locator('aside').getByRole('button',{name:'待办',exact:true}).click();await page.goto(new URL('/personal?page=tasks&create=todo',page.url()).href,{waitUntil:'domcontentloaded'});await readyEditor(page,'');

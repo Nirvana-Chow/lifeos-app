@@ -13,7 +13,7 @@ test('navigation groups only supplied authorized links without dropping or dupli
  assert.deepEqual(hierarchy.groupWorkspaceModules(links).map(group=>[group.label,group.links.map(link=>link.id)]),[['日常',['calendar','journal']],['财务',['finance']]]);
  const development:OwnerModuleLink={id:'development-projects',label:'开发项目',href:'/personal/development-projects'};
  assert.deepEqual(hierarchy.groupWorkspaceModules([development]).map(({label,pages,links})=>[label,pages,links]),[
-  ['日常',['overview','tasks','projects','areas'],[]],['开发项目',[],[development]],
+  ['日常',['overview','tasks'],[]],['开发项目',[],[development]],
  ]);
  assert.deepEqual(hierarchy.groupWorkspaceModules([]).flatMap(group=>group.links),[]);
  assert.deepEqual(hierarchy.groupWorkspaceModules(links).flatMap(group=>group.links).map(link=>link.href).sort(),['/personal/finance','/personal/journal','/personal/schedule']);
@@ -41,6 +41,7 @@ test('support and tool destinations stay outside the business tabs',()=>{
   {id:'storage-review',label:'存储审核',href:'/personal/storage-review'},
   {id:'file-handoffs',label:'文件交接',href:'/personal/file-handoffs'},
   {id:'updates',label:'更新记录',href:'/personal/requirements/updates'},
+  {id:'project-reports',label:'项目回顾',href:'/personal/reports'},
  ];
  assert.deepEqual(hierarchy.groupWorkspaceModules(links).map(group=>group.label),['日常']);
  assert.deepEqual(hierarchy.groupWorkspaceModules(links).flatMap(group=>group.links),[]);
