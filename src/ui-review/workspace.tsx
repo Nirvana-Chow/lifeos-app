@@ -743,7 +743,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
       </div>
     </>
   );
-  const labelsInTaskView=props.flatTaskLabels===true&&page==="tasks";
+  const flatTaskView=props.flatTaskLabels===true&&page==="tasks";
   function taskCard(task: TaskRow, board = false, overview = false) {
     const title = <TaskTitleField
       task={task}
@@ -779,9 +779,9 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
             <span className="lo-unchecked" />
           )}
         </Button>
-        {labelsInTaskView?<div className="lo-task-label-title">{title}<TaskLabels labels={task.labels}/></div>:title}
+        {flatTaskView?<div className="lo-task-label-title">{title}<TaskLabels labels={task.labels}/></div>:title}
         <span className="lo-task-date">{task.dueOn ?? "—"}</span>
-        {!board && !labelsInTaskView && (
+        {!board && !flatTaskView && (
           task.project ? <a className="lo-task-project" href={projectDetailHref(task.project.id)}>{task.project.title}</a>
             : <span className="lo-task-project">—</span>
         )}
@@ -806,7 +806,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
         <TaskTable
           viewPreferenceScope={props.viewPreferenceScope}
           flatProjects
-          flatLabels={labelsInTaskView}
+          flatLabels={flatTaskView}
           tasks={rows}
           emptyMessage={emptyMessage}
           writable={canWrite}
@@ -831,18 +831,27 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
       );
     if (view === "list")
       return (
-        <div className={labelsInTaskView?"lo-task-list lo-flat-task-list":"lo-task-list"}>
+        <div className={flatTaskView?"lo-task-list lo-flat-task-list":"lo-task-list"}>
           <div className="lo-list-columns">
             <span>待办</span>
             <span>到期日</span>
-            {!labelsInTaskView&&<span>项目</span>}
+            {!flatTaskView&&<span>项目</span>}
             <span>状态</span>
           </div>
           <div className="lo-list-rows">{rows.map((task) => taskCard(task))}</div>
         </div>
       );
-    const board=<TaskBoard flatProjects tasks={rows} writable={canWrite} blocked={settingsOpen||!!classificationPlanId||mobileOpen||!!props.saving||!!props.uncertain} pendingTaskIds={props.pendingTaskIds} scope={props.viewPreferenceScope} onSetTaskStatus={props.onSetTaskStatus} renderCard={task=>taskCard(task,true)}/>;
-    return labelsInTaskView?<div className="lo-flat-task-board">{board}</div>:board;
+    return <TaskBoard
+      flatProjects
+      showClassification={!flatTaskView}
+      tasks={rows}
+      writable={canWrite}
+      blocked={settingsOpen||!!classificationPlanId||mobileOpen||!!props.saving||!!props.uncertain}
+      pendingTaskIds={props.pendingTaskIds}
+      scope={props.viewPreferenceScope}
+      onSetTaskStatus={props.onSetTaskStatus}
+      renderCard={task=>taskCard(task,true)}
+    />;
   }
   function keepFocusedWorkspaceField(event: Event) {
     const field=document.activeElement;
@@ -1126,7 +1135,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
                 </label>
                 <label>到期<select aria-label="到期筛选" value={filter.due ?? "all"} onChange={event=>setFilter({...filter,due:event.target.value as TaskFilter['due']})}><option value="all">全部日期</option><option value="today">今日到期</option><option value="overdue">已逾期</option></select></label>
                 <label>收件箱<select aria-label="收件箱筛选" value={filter.inboxOnly?'inbox':'all'} onChange={event=>setFilter({...filter,inboxOnly:event.target.value==='inbox'})}><option value="all">全部待办</option><option value="inbox" disabled={metrics.inbox === null}>收件箱{metrics.inbox === null?'（未提供分类）':''}</option></select></label>
-                <label>
+                {!flatTaskView && <label>
                   项目
                   <select
                     value={filter.projectId ?? ""}
@@ -1144,7 +1153,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
                       </option>
                     ))}
                   </select>
-                </label>
+                </label>}
                 <Button
                   variant="ghost"
                   onClick={() => setFilter(defaultFilter)}

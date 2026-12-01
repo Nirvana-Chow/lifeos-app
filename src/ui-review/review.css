@@ -1400,8 +1400,6 @@
 
 .lo-task-label-title { min-width:0; overflow-wrap:anywhere; }
 .lo-task-label-title > [aria-label="待办标签"] { display:flex; flex-wrap:wrap; max-inline-size:100%; margin:0 0 6px; }
-.lo-flat-task-board { display:contents; }
-.lo-flat-task-board [aria-label="待办分类"] { display:none; }
 @media (min-width:851px) {
  .lo-flat-task-list .lo-list-columns { grid-template-columns:minmax(0,1fr) 96px 96px 44px; }
  .lo-flat-task-list .lo-task-row { grid-template-columns:44px minmax(0,1fr) 96px 96px 44px; }
