@@ -106,6 +106,13 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  await page.goto(thoughtUrl,{waitUntil:'domcontentloaded'});
  await expect(journal.getByText('当前没有新增思考权限。',{exact:true})).toBeVisible();
  await expect(thoughtEditor).toHaveCount(0);
+ writable=true;
+ await page.goto(thoughtUrl,{waitUntil:'domcontentloaded'});
+ await expect(thoughtEditor).toBeVisible();
+ await expect(thoughtEditor.getByRole('link',{name:'打开标签录入'})).toHaveAttribute('href','/personal/edit?type=topic');
+ await expect(thoughtEditor.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
+ await thoughtEditor.getByRole('button',{name:'取消',exact:true}).click();
+ assert.equal(commands.length,0);
  await page.goto(url,{waitUntil:'domcontentloaded'});
  writable=true;mfa=false;
  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
@@ -365,8 +372,11 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  assert.equal(repo.rows.get(savedRow.id)?.revision,8);
 
  await page.goto(thoughtUrl,{waitUntil:'domcontentloaded'});
- await expect(journal.getByText('暂无可用于归类思考的标签。',{exact:true})).toBeVisible();
- await expect(thoughtEditor).toHaveCount(0);
+ const thoughtTitle='Synthetic overview thought';
+ const thoughtBody='Synthetic thought body';
+ await thoughtEditor.getByLabel('标题',{exact:true}).fill(thoughtTitle);
+ await thoughtEditor.getByLabel('正文',{exact:true}).fill(thoughtBody);
+ await expect(thoughtEditor.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
  assert.equal(commands.length,11);
 
  const tagResult=await handler(new Request(origin+'/api/platform/personal/topic',{
@@ -375,29 +385,43 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  }));
  assert.equal(tagResult.status,201);
  const {entry:tag}=await tagResult.json();
- await page.goto(thoughtUrl,{waitUntil:'domcontentloaded'});
- await expect(thoughtEditor).toBeVisible();
+ const tagSelect=thoughtEditor.getByRole('combobox',{name:'思考标签',exact:true});
+ const recheck=thoughtEditor.getByRole('button',{name:'重新核对标签',exact:true});
  await expect(page).toHaveURL(url);
- await page.keyboard.press('Escape');
- await expect(thoughtEditor).toHaveCount(0);
- await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
- await expect(write).toBeEnabled();
- await expect(thoughtEditor).toHaveCount(0);
+ await recheck.click();
+ await expect(tagSelect.getByRole('option',{name:'思考 · 版本 1',exact:true})).toHaveCount(1);
+ await expect(thoughtEditor.getByLabel('正文',{exact:true})).toHaveValue(thoughtBody);
+ await tagSelect.selectOption({label:'思考 · 版本 1'});
+ const revise=await handler(new Request(origin+'/api/platform/personal/topic/'+tag.id,{
+  method:'PATCH',headers:{origin,host:new URL(origin).host,'content-type':'application/json','idempotency-key':'synthetic-revise-thought-topic'},
+  body:JSON.stringify({spaceId:config.spaceId,confirmed:true,expectedRevision:tag.revision,
+   fields:{title:'思考',text:'Synthetic label review',occurredOn:null,personal:{type:'topic'}}}),
+ }));
+ assert.equal(revise.status,200);
+ const {entry:revised}=await revise.json();
  assert.equal(commands.length,11);
-
- await page.goto(thoughtUrl,{waitUntil:'domcontentloaded'});
- const thoughtTitle='Synthetic overview thought';
- await thoughtEditor.getByLabel('标题',{exact:true}).fill(thoughtTitle);
- await thoughtEditor.getByLabel('正文',{exact:true}).fill('Synthetic thought body');
+ await thoughtEditor.getByRole('button',{name:'保存',exact:true}).click();
+ await expect(thoughtEditor.getByRole('alert')).toContainText('关联版本冲突');
+ await expect(thoughtEditor.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
+ assert.equal(commands.length,12);
+ assert.ok(![...repo.rows.values()].some(row=>'title'in row.draft&&row.draft.title===thoughtTitle));
+ await recheck.click();
+ await expect(tagSelect.getByRole('option',{name:'思考 · 版本 2',exact:true})).toHaveCount(1);
+ await expect(tagSelect).toHaveValue('');
+ await expect(thoughtEditor.getByLabel('标题',{exact:true})).toHaveValue(thoughtTitle);
+ await expect(thoughtEditor.getByLabel('正文',{exact:true})).toHaveValue(thoughtBody);
+ await tagSelect.selectOption({label:'思考 · 版本 2'});
  const beforeThoughtRead=detailReadCount;
  await thoughtEditor.getByRole('button',{name:'保存',exact:true}).click();
  await expect(thoughtEditor).toHaveCount(0);
  await expect(memos.getByRole('link',{name:thoughtTitle,exact:true})).toBeVisible();
- assert.equal(commands.length,12);
+ assert.equal(commands.length,13);
  assert.ok(detailReadCount>beforeThoughtRead);
- assert.deepEqual(JSON.parse(commands[11].body).fields.personal.links.topics,[{
-  id:tag.id,sourceId:tag.source.id,revision:tag.revision,
+ assert.deepEqual(JSON.parse(commands[12].body).fields.personal.links.topics,[{
+  id:tag.id,sourceId:tag.source.id,revision:revised.revision,
  }]);
+ await page.reload({waitUntil:'domcontentloaded'});
+ await expect(thoughtEditor).toHaveCount(0);
  await memos.getByRole('link',{name:thoughtTitle,exact:true}).click();
  await expect(memos.getByRole('article',{name:'随手记原文'})).toContainText('Synthetic thought body');
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);

@@ -16,11 +16,14 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  skip:process.env.RUN_REQUIREMENT_PROGRESS_CARD_BROWSER_TESTS!=='1'&&'Requires isolated Next and Chromium',timeout:180000,
 },async t=>{
  const source=resolve(import.meta.dirname,'..'),root=await mkdtemp(join(tmpdir(),'lifeos-requirement-overview-'));
- await mkdir(join(root,'app','personal'),{recursive:true});
+ await mkdir(join(root,'app','personal','journal'),{recursive:true});
  await Promise.all([cp(join(source,'src'),join(root,'src'),{recursive:true}),
   ...['layout.tsx','globals.css','theme.css'].map(name=>cp(join(source,'app',name),join(root,'app',name))),
   cp(join(source,'postcss.config.mjs'),join(root,'postcss.config.mjs')),
   symlink(join(source,'node_modules'),join(root,'node_modules')),symlink(join(source,'components'),join(root,'components'))]);
+ await writeFile(join(root,'app','personal','journal','page.tsx'),`import {JournalRecordPage} from '../../../src/personal-journal/page';
+ export const dynamic='force-dynamic';
+ export default function Page(){return <JournalRecordPage/>;}`);
  await writeFile(join(root,'app','personal','page.tsx'),`import {LifeOSWorkspace} from '../../src/ui-review/workspace';
  import {readWorkspaceLocation} from '../../src/workbench/private-navigation';
  export default async function Page({searchParams}:{searchParams:Promise<{guest?:string;empty?:string;page?:string}>}){
@@ -116,12 +119,16 @@ test('owner overview shows daily snippets without loading requirements, and Sett
   links:{project:null,domain:null,people:[]},schedule:{kind:'all-day',startDate:shiftCalendarDate(day,-1),endDate:day}}},'overview-past');
  writable=false;
  const beforeRows=structuredClone(repo.rows);
- let readsDisabled=false, emptySources=false, exerciseCreate=false;
+ let readsDisabled=false, emptySources=false, exerciseCreate=false, exerciseThought=false;
+ let thoughtWrites=0,topicReads=0;
  const journalReads:string[]=[];
  await page.route('**/api/platform/**',async route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
   if(path.includes('/journal/')||path.endsWith('/topic/snapshot'))journalReads.push(path);
-  assert.ok(request.method()==='GET'||(exerciseCreate&&request.method()==='POST'&&path.endsWith('/personal/requirements')));
+  const isThoughtWrite=exerciseThought&&request.method()==='POST'&&path.endsWith('/personal/journal');
+  assert.ok(request.method()==='GET'||isThoughtWrite||(exerciseCreate&&request.method()==='POST'&&path.endsWith('/personal/requirements')));
+  if(isThoughtWrite)thoughtWrites++;
+  if(path.endsWith('/topic/snapshot'))topicReads++;
   const apiRequest=()=>new Request(url,{method:request.method(),headers:{...request.headers(),host:url.host},body:request.postData()??undefined});
   if(path.endsWith('/requirements/snapshot')){
    reads++;
@@ -344,4 +351,54 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  await expect(pool).toHaveCount(0);
  await expect(page.getByText(/Synthetic (private|newly saved) requirement/)).toHaveCount(0);
  assert.equal(reads,before,'returning to the overview or opening requirements anonymously never reads private requirements');
+
+ repo.rows.delete(topicId);
+ exerciseThought=true;
+ emptySources=false;
+ const addThought=thoughts.getByRole('link',{name:'新增思考',exact:true});
+ const thoughtEditor=page.getByRole('dialog',{name:'新增思考',exact:true});
+ const titleInput=thoughtEditor.getByLabel('标题',{exact:true});
+ const bodyInput=thoughtEditor.getByLabel('正文',{exact:true});
+ const tagInput=thoughtEditor.getByRole('combobox',{name:'思考标签',exact:true});
+ const saveThought=thoughtEditor.getByRole('button',{name:'保存',exact:true});
+ for(const width of [1365,390]){
+  await page.setViewportSize({width,height:900});
+  await page.goto(origin+'/personal',{waitUntil:'domcontentloaded'});
+  await addThought.click();
+  await expect(thoughtEditor).toBeVisible({timeout:30000});
+  await titleInput.fill('Synthetic thought '+width);
+  await bodyInput.fill('Synthetic draft from the overview');
+  await expect(saveThought).toBeDisabled();
+  const tagLink=thoughtEditor.getByRole('link',{name:'打开标签录入'});
+  await expect(tagLink).toHaveAttribute('href','/personal/edit?type=topic');
+  await expect(tagLink).toHaveAttribute('target','_blank');
+  assert.equal(thoughtWrites,0);
+  if(width===1365){
+   mode='wrong-space';
+   const beforeTopic=topicReads;
+   await thoughtEditor.getByRole('button',{name:'重新核对标签'}).click();
+   await expect(thoughtEditor).toHaveCount(0);
+   await expect(page.getByText('本人空间已变化，请重新核对。',{exact:true})).toBeVisible();
+   assert.equal(topicReads,beforeTopic);
+   assert.equal(thoughtWrites,0);
+   mode='ok';
+  }
+ }
+ const addedTagId=await seed('topic',{title:'思考',text:'',occurredOn:null,personal:{type:'topic'}},'overview-added-thought-tag');
+ await thoughtEditor.getByRole('button',{name:'重新核对标签'}).click();
+ await expect(tagInput.getByRole('option',{name:'思考 · 版本 1',exact:true})).toHaveCount(1);
+ await expect(bodyInput).toHaveValue('Synthetic draft from the overview');
+ await tagInput.selectOption({label:'思考 · 版本 1'});
+ await saveThought.click();
+ await expect(thoughtEditor).toHaveCount(0);
+ const saved=[...repo.rows.values()].find(row=>'title'in row.draft&&row.draft.title==='Synthetic thought 390');
+ assert.ok(saved);
+ assert.equal(thoughtWrites,1);
+ assert.ok(repo.rows.has(addedTagId));
+ await page.goto(origin+'/personal',{waitUntil:'domcontentloaded'});
+ await expect(thoughts.getByRole('link',{name:'Synthetic thought 390',exact:true})).toHaveAttribute('href','/personal/journal?record='+saved.id);
+ writable=false;
+ await page.reload({waitUntil:'domcontentloaded'});
+ await expect(thoughts.getByRole('link',{name:'Synthetic thought 390',exact:true})).toBeVisible();
+ await expect(addThought).toHaveCount(0);
 });
