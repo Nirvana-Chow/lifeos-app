@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import {Client,InMemoryTransport} from '@modelcontextprotocol/client';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/client/validators/ajv';
@@ -159,6 +160,48 @@ test('new record alternatives construct complete writes from their advertised sc
    assert.deepEqual(branches.map((s:Schema)=>s.properties[discriminator].const),want);
    for(const branch of branches){const args=fromSchema(descriptor.inputSchema);args.fields.personal=fromSchema(branch);args.idempotencyKey='synthetic-new-'+args.fields.personal[discriminator];assertMatches(descriptor.inputSchema,args);const result=await f.client.callTool({name:'lifeos_call',arguments:{operationId:descriptor.id,arguments:args}});assert.equal(result.isError,false,JSON.stringify(result));assert.equal((result.structuredContent as any).readback.ok,true);}
   }
+ }finally{await f.close();}
+});
+
+test('bridge preserves the published media schemas and refuses handcrafted new media writes through MCP',async()=>{
+ const f=await fixture();try{
+  const published={
+   snapshotMedia:'63dbc5cc85c342f296170692caa06113c4362f66f45904b94ce9e6315967bf4b',
+   getMedia:'3b7922c7d0d28b66e48059eca226b146b434b2d5f0cbd429820d97392ea1dd75',
+   createMedia:'3d45424dd5ffd22a2e29e121c50f980764f414a44c37792f0fd7cb43feb08824',
+   updateMedia:'4594f69e263118fa415ba9d4a68cb20cbba57901576ae756d51fe3d9bba0c88f',
+  };
+  for(const [id,hash] of Object.entries(published)){
+   const descriptor=f.descriptors.find(op=>op.id===id);
+   assert.ok(descriptor);
+   assert.equal(createHash('sha256').update(JSON.stringify(descriptor.inputSchema)).digest('hex'),hash,id);
+  }
+  const discovery=await f.handler(new Request(origin+'/api/platform/agent/v2/capabilities',{
+   headers:{host:new URL(origin).host,authorization:'Bearer synthetic-injected-key'},
+  }));
+  assert.equal(discovery.status,200);
+  assert.equal((await discovery.json()).mediaWriteKinds,undefined);
+  for(const kind of ['music','photography']){
+   for(const operationId of ['createMedia','updateMedia']){
+    const operation=agentOperations.find(op=>op.id===operationId)!;
+    const args=fromSchema(f.descriptors.find(op=>op.id===operationId)!.inputSchema);
+    args.fields.personal.mediaKind=kind;
+    args.idempotencyKey='synthetic-bridge-'+kind;
+    assert.throws(()=>parseArguments(operation,args),{code:'INVALID_MEDIA_FIELDS'});
+    const result=await f.client.callTool({name:'lifeos_call',arguments:{operationId,arguments:args}});
+    assert.equal(result.isError,true);
+   }
+   const create=f.descriptors.find(op=>op.id==='createMedia')!.inputSchema;
+   const {fields}=fromSchema(create);
+   fields.personal.mediaKind=kind;
+   const direct=await f.handler(new Request(origin+'/api/platform/agent/v1/records/media',{
+    method:'POST',headers:{host:new URL(origin).host,authorization:'Bearer synthetic-injected-key','content-type':'application/json','idempotency-key':'synthetic-bridge-direct-'+kind},
+    body:JSON.stringify({fields}),
+   }));
+   assert.equal(direct.status,409);
+   assert.equal((await direct.json()).error,'MEDIA_WRITE_DEFERRED');
+  }
+  assert.equal(f.writes.length,0);
  }finally{await f.close();}
 });
 

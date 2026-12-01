@@ -85,6 +85,18 @@
   padding: clamp(20px, 3vw, 32px);
 }
 
+.workbench:is([data-personal-record-module="journal"], [data-personal-record-module="media"], [data-personal-record-module="person"]) .dialog {
+  --record-editor-inset: var(--lo-space-4);
+  top: calc(var(--lo-keyboard-top, 0px) + var(--record-editor-inset));
+  left: auto;
+  right: var(--record-editor-inset);
+  translate: none;
+  width: min(640px, calc(100vw - 2 * var(--record-editor-inset)));
+  max-width: none;
+  max-height: calc(var(--lo-keyboard-height, 100dvh) - 2 * var(--record-editor-inset));
+  overscroll-behavior: contain;
+}
+
 .dialog [data-slot="dialog-title"] {
   padding-inline-end: 3rem;
   font-size: max(18px, var(--lo-font-section));
@@ -210,6 +222,10 @@
   .dialog {
     top: calc(var(--lo-keyboard-top, 0px) + var(--lo-keyboard-height, 100dvh) / 2);
     max-height: calc(var(--lo-keyboard-height, 100dvh) - 20px);
+  }
+
+  .workbench:is([data-personal-record-module="journal"], [data-personal-record-module="media"], [data-personal-record-module="person"]) .dialog {
+    --record-editor-inset: var(--lo-space-2);
   }
 
   .form :is(input:where(:not([type="checkbox"], [type="radio"])), textarea, select),

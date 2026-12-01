@@ -6,7 +6,7 @@ import {z} from 'zod';
 import {circumferenceSites} from '../personal-health/domain.ts';
 import {requirementWorkflowStates} from '../requirements-candidate/domain.ts';
 import type {FinanceDraft} from '../platform/domain.ts';
-import {mediaKinds,mediaStates,mediaProviders,type MediaPersonal} from '../personal-media/domain.ts';
+import {legacyMediaKinds,mediaStates,mediaProviders,type MediaPersonal} from '../personal-media/domain.ts';
 import {applicationStates,type CareerPersonal} from '../personal-career/domain.ts';
 import {accountTypes,assetTypes,portfolioCurrencies,type PortfolioCurrency,type PortfolioPersonal} from '../personal-portfolio/model.ts';
 
@@ -49,7 +49,7 @@ const health=z.xor([
  z.strictObject({...healthBase,healthKind:z.literal('training'),activity:z.enum(['strength','cardio','other']),state:z.enum(['planned','completed']),startedAt:instant.nullable(),durationMinutes:nonnegative().nullable().describe('Minutes or null.'),distance:quantity(['km','mi'])}),
 ]);
 const address=text(2048).regex(/^https?:\/\//i).nullable().describe('HTTP(S) URL without username/password; this is record data, never an MCP request target. No automatic fetch.');
-const media=z.xor(mediaKinds.map(kind=>z.strictObject({
+const media=z.xor(legacyMediaKinds.map(kind=>z.strictObject({
  type:z.literal('media'),schemaVersion:z.literal(1),mediaKind:z.literal(kind),state:z.enum(mediaStates),creators:z.array(text(240)).max(20).describe('Distinct creators ignoring case; blank names normalize away.'),
  isbn:kind==='book'?text(40).nullable().describe('Valid ISBN-10 or ISBN-13 including checksum; spaces/hyphens are normalized.'):z.null(),
  external:z.strictObject({provider:z.enum(mediaProviders.filter(provider=>kind==='book'?provider!=='tmdb'&&provider!=='imdb':provider!=='openlibrary')),id:text(120).nullable(),url:address}).describe('Manual, OpenLibrary (book), TMDB/IMDb (film/series), or Douban. Native validation checks provider ID, official hostname/path, media kind and matching URL; external providers require HTTPS without port.'),

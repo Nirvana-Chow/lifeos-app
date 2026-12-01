@@ -31,3 +31,19 @@ test('media exposes only typed current reference pins and rejects duplicate topi
  const p=media.validateMediaPersonal({...personal(),links:{project:ref,domain:null,topics:[ref]}});assert.deepEqual(media.mediaPersonalReferences(p).map(v=>v.type),['project','topic']);
  assert.throws(()=>media.validateMediaPersonal({...personal(),links:{project:null,domain:null,topics:[ref,ref]}}));assert.throws(()=>media.validateMediaPersonal({...personal(),links:{project:{...ref,revision:0},domain:null,topics:[]}}));
 });
+
+test('music and photography keep manual source facts and reject platform metadata or attachment fields',()=>{
+ for(const mediaKind of ['music','photography'] as const){
+  const base={...personal(),mediaKind,creators:['合成创作者'],startedOn:'2026-11-01',rating:0};
+  const external={provider:'manual',id:'owner-note',url:'https://example.invalid/reference'};
+  assert.deepEqual(media.validateMediaPersonal({...base,external}).external,external);
+  for(const provider of ['openlibrary','tmdb','imdb','douban']){
+   assert.throws(()=>media.validateMediaPersonal({...base,external:{provider,id:null,url:null}}),{code:'INVALID_MEDIA_FIELDS'});
+  }
+  for(const extra of [{attachmentId:'synthetic-file'},{source:{provider:'import'}}]){
+   assert.throws(()=>media.validateMediaPersonal({...base,...extra}));
+  }
+  assert.throws(()=>media.validateMediaPersonal({...base,isbn:'9780140328721'}),{code:'INVALID_MEDIA_FIELDS'});
+  assert.throws(()=>media.validateMediaPersonal({...base,progress:{current:1,total:2,unit:'episode'}}),{code:'INVALID_MEDIA_FIELDS'});
+ }
+});
