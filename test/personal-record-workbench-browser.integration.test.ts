@@ -127,6 +127,20 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    const board=page.getByRole('region',{name:'阅读与观影书架'});
    const card=(kind:string)=>board.getByRole('button',{name:'打开作品：Synthetic catalog '+kind,exact:true});
    await expect(card('book')).toBeVisible();
+   const gallery=page.getByRole('region',{name:'兴趣画廊',exact:true});
+   const galleryControl=page.getByRole('button',{name:'画廊',exact:true});
+   await galleryControl.click();
+   await expect(galleryControl).toHaveAttribute('aria-pressed','true');
+   const galleryBook=gallery.getByRole('button',{name:'打开作品：Synthetic catalog book',exact:true});
+   await galleryBook.focus();
+   await page.keyboard.press('Enter');
+   await expect(page.getByRole('dialog').getByLabel('标题',{exact:true})).toHaveValue('Synthetic catalog book');
+   await page.keyboard.press('Escape');
+   await expect(galleryBook).toBeFocused();
+   await filter.selectOption('screen');
+   await expect(galleryBook).toHaveCount(0);
+   await expect(gallery.getByRole('button',{name:'打开作品：Synthetic catalog film',exact:true})).toBeVisible();
+   await page.getByRole('button',{name:'看板',exact:true}).click();
    await filter.selectOption('reading');
    await expect(card('book')).toBeVisible();
    await expect(card('novel')).toBeVisible();
@@ -134,11 +148,10 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    await expect(card('novel')).toBeVisible();
    await expect(card('book')).toHaveCount(0);
    await filter.selectOption('music');
-   await expect(page.getByText('暂无音乐记录，音乐来源未接入。')).toBeVisible();
-   await expect(page.getByRole('button',{name:'新增书影音',exact:true})).toBeDisabled();
+   await expect(page.getByRole('button',{name:'新增书影音',exact:true})).toBeEnabled();
+   await expect(board.getByRole('status')).toContainText('当前显示 0 部作品');
    await filter.selectOption('photography');
-   await expect(page.getByText('暂无摄影作品，日记照片关联尚未开放。')).toBeVisible();
-   await expect(board).toHaveCount(0);
+   await expect(board.getByRole('status')).toContainText('当前显示 0 部作品');
    await filter.selectOption('screen');
    await expect(card('book')).toHaveCount(0);
    await expect(card('film')).toBeVisible();
@@ -168,6 +181,26 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    await expect(page.getByRole('button',{name:'Synthetic catalog book',exact:true})).toBeVisible();
    await expect(page.getByRole('button',{name:'Synthetic catalog film',exact:true})).toHaveCount(0);
    assert.deepEqual(writes,[]);
+   await galleryControl.click();
+   for(const kind of ['music','photography'] as const){
+    const name='Synthetic manual '+kind;
+    await filter.selectOption(kind);
+    await page.getByRole('button',{name:'新增书影音',exact:true}).click();
+    const editor=page.getByRole('dialog');
+    await expect(editor.getByRole('combobox',{name:'作品类型',exact:true})).toHaveValue(kind);
+    await editor.getByLabel('标题',{exact:true}).fill(name);
+    await editor.getByRole('button',{name:'保存',exact:true}).click();
+    await expect(page.locator('[data-record-notice]')).toHaveText('已保存');
+    const created=[...repo.rows.values()].find(entry=>'title'in entry.draft&&entry.draft.title===name);
+    assert.ok(created&&reads.includes('/api/platform/personal/media/'+created.id));
+    await gallery.getByRole('button',{name:'打开作品：'+name,exact:true}).click();
+    await expect(editor.getByRole('combobox',{name:'作品类型',exact:true})).toHaveValue(kind);
+    await editor.getByLabel('标题',{exact:true}).fill(name+' edited');
+    await editor.getByRole('button',{name:'保存',exact:true}).click();
+    await expect(gallery.getByRole('button',{name:'打开作品：'+name+' edited',exact:true})).toBeVisible();
+    assert.equal(repo.rows.get(created.id)?.revision,2);
+   }
+   await page.getByRole('button',{name:'表格',exact:true}).click();
    await filter.selectOption('all');
   }
   const baselineRows=repo.rows.size;const label={journal:'日记',person:'人物',health:'身体测量',media:'书影音',career:'职业',portfolio:'账户资产投资'}[type];
@@ -242,7 +275,11 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    await expect(page).toHaveURL(origin+'/?type=health#body');
    await expect(body).toHaveAttribute('aria-current','location');
   }
-  await page.getByRole('button',{name:'Unsent synthetic '+type,exact:true}).click();const dialog=page.getByRole('dialog');assert.ok(await dialog.evaluate(element=>element.scrollWidth<=element.clientWidth+1));await page.getByRole('button',{name:'关闭',exact:true}).click();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);assert.deepEqual(errors,[]);assert.deepEqual(writes,type==='health'?['POST','POST','PATCH']:type==='career'||type==='media'?['POST','PATCH','PATCH']:['POST','PATCH']);assert.equal(repo.rows.get(id)!.revision,type==='career'||type==='media'?3:2);if(type==='media'||type==='career'||type==='portfolio')await page.getByRole('button',{name:type==='portfolio'?'概览':type==='career'?'求职看板':'看板',exact:true}).click();
+  await page.getByRole('button',{name:'Unsent synthetic '+type,exact:true}).click();const dialog=page.getByRole('dialog');assert.ok(await dialog.evaluate(element=>element.scrollWidth<=element.clientWidth+1));await page.getByRole('button',{name:'关闭',exact:true}).click();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);assert.deepEqual(errors,[]);
+  const expectedWrites=type==='media'?['POST','PATCH','POST','PATCH','POST','PATCH','PATCH']:
+   type==='health'?['POST','POST','PATCH']:type==='career'?['POST','PATCH','PATCH']:['POST','PATCH'];
+  assert.deepEqual(writes,expectedWrites);
+  assert.equal(repo.rows.get(id)!.revision,type==='career'||type==='media'?3:2);if(type==='media'||type==='career'||type==='portfolio')await page.getByRole('button',{name:type==='portfolio'?'概览':type==='career'?'求职看板':'看板',exact:true}).click();
   if(type==='person'){
    const namesake='Synthetic namesake', privateStart='Synthetic private note starts here ', privateEnd=' synthetic final marker';
    const longNote=privateStart+'x'.repeat(16384-privateStart.length-privateEnd.length)+privateEnd;

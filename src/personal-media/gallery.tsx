@@ -1,19 +1,12 @@
 'use client';
 
-import {BookOpen, Camera, Clapperboard, Library, Music2, Tv, type LucideIcon} from 'lucide-react';
+import {BookOpen, Camera, Clapperboard, Music2, Tv} from 'lucide-react';
 import {useId} from 'react';
 import {Button} from '../ui-review/ui/button';
-import {mediaKindLabels, mediaProgressLabel, mediaStateLabels, type MediaEntry} from './projection';
+import {mediaKindLabels, mediaProgressLabel, mediaStateLabel, type MediaEntry} from './projection';
 import styles from './gallery.module.css';
 
-const kinds = new Map<string, {icon: LucideIcon; label: string}>([
-  ['book', {icon: BookOpen, label: mediaKindLabels.book}],
-  ['film', {icon: Clapperboard, label: mediaKindLabels.film}],
-  ['series', {icon: Tv, label: mediaKindLabels.series}],
-  ['music', {icon: Music2, label: '音乐'}],
-  ['photography', {icon: Camera, label: '摄影'}],
-]);
-const otherKind = {icon: Library, label: '作品'};
+const icons = {book: BookOpen, film: Clapperboard, series: Tv, music: Music2, photography: Camera};
 
 function sourceHref(value: string | null) {
   if (!value) return null;
@@ -35,11 +28,12 @@ export function MediaGallery({records, onOpenRecord}: {
     {records.length === 0 ? <p className={styles.empty}>暂无可显示的作品。</p> :
       <ul className={styles.gallery} role="list" aria-label="作品">
         {records.map(({id, fields: {title, personal}}) => {
-          const {icon: Icon, label} = kinds.get(personal.mediaKind) ?? otherKind;
+          const Icon = icons[personal.mediaKind];
+          const label = mediaKindLabels[personal.mediaKind];
           const source = sourceHref(personal.external.url);
           const progress = mediaProgressLabel(personal);
           const creators = personal.creators.join(' / ');
-          const status = mediaStateLabels[personal.state];
+          const status = mediaStateLabel(personal.mediaKind, personal.state);
           const descriptionId = `${galleryId}-${id}`;
           return <li className={styles.card} key={id}>
             <Button type="button" variant="ghost" className={styles.open}
