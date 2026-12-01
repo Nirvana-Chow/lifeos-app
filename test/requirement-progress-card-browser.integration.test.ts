@@ -262,7 +262,11 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  await pool.getByRole('button',{name:'已完成 1',exact:true}).click();
  const summaryRows=pool.getByRole('list',{name:'需求清单'}).getByRole('listitem');
  await expect(summaryRows).toHaveCount(1);
- await expect(summaryRows.first()).toHaveText('Synthetic private requirement 6');
+ const completedRow=summaryRows.first();
+ await expect(completedRow.getByRole('button',{name:'Synthetic private requirement 6',exact:true})).toBeVisible();
+ await expect(completedRow.getByText('已完成',{exact:true})).toBeVisible();
+ await expect(completedRow.getByRole('link',{name:'打开正式站结果',exact:true})).toHaveAttribute('href',production.resultHref);
+ await expect(completedRow.locator('time')).toHaveAttribute('datetime',production.at);
  await pool.getByRole('button',{name:'管理视图',exact:true}).click();
  const range=pool.getByLabel('显示范围',{exact:true});
  const row=(index:number)=>pool.getByRole('button',{name:new RegExp('查看需求 .* Synthetic private requirement '+index+'$')});
