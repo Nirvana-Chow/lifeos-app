@@ -40,10 +40,10 @@ test('storage review link requires an exact advertised service and matching veri
  for(const value of [status,{...enabled,storageReviewEnabled:'true'},{...enabled,storageVerified:false},{...enabled,ownerId:'other'}])assert.equal(ownerModules(value,scope).some(link=>link.id==='storage-review'),false);
 });
 
-test('project review navigation requires both project and Todo reads in the verified scope',()=>{
+test('project review does not add a permanent owner module link',()=>{
  const value={scope:'personal-manual-candidate',storageVerified:true,ownerId:'fixture-owner',spaceId:'fixture-space'};
- const href=(allowedTypes:string[])=>ownerModules({...value,allowedTypes},null).find(x=>x.id==='project-reports')?.href;
- assert.equal(href(['project','todo']),'/personal/reports');
+ const href=(allowedTypes:string[])=>ownerModules({...value,allowedTypes},null).find(x=>x.href==='/personal/reports')?.href;
+ assert.equal(href(['project','todo']),undefined);
  assert.equal(href(['project']),undefined);
  assert.equal(href(['todo']),undefined);
 });
