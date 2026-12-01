@@ -45,7 +45,6 @@ import {recordModuleLabels as labels,recordModuleDescriptions,emptyRecordFields,
 import s from './record-workbench.module.css';
 import type {PersonalType} from './config';
 import {journalRoutineTemplate,readJournalRoutine} from '../personal-journal/routine';
-import {memoTopicNames} from '../personal-journal/memo-topics';
 const recordLabels={todo:'待办',journal:'日记',project:'项目',domain:'领域',topic:'主题',calendar:'日程',health:'健康',person:'人物',media:'书影音',career:'职业记录',portfolio:'账户资产投资',cooking:'做饭',article:'文章'};
 const zone=()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';}catch{return'UTC';}};
 const emptyLinks=()=>({project:null,domain:null,topics:[],people:[]});
@@ -56,24 +55,14 @@ const keyOf=(v:PersonalBinding)=>JSON.stringify([v.ownerId,v.spaceId]);
 const journalAutosaveDelayMs=1200;
 async function json(path:string){const response=await fetch('/api/platform/personal/'+path,{credentials:'same-origin',cache:'no-store'}),value=await response.json();if(!response.ok)throw Error(value?.error?.message||'读取未完成，请重试。');return value;}
 function readStatus(v:unknown):Status{const value=v as Status;if(!value||typeof value.ownerId!=='string'||typeof value.spaceId!=='string'||value.storageVerified!==true||!Array.isArray(value.allowedTypes))throw Error('本人空间尚未就绪。');return {...value,writable:value.writable===true};}
-function existingThoughtTopic(entries:PublicEntry[],spaceId:string):PersonalReference|null{
- const known=entries.flatMap(entry=>{
-  try{
-   const topic=ownerRecord(entry,'topic',spaceId);
-   return [{topic,title:recordFields(topic,'topic').title}];
-  }catch{return [];}
- });
- const chosen=known.find(item=>item.title==='思考')??known.find(item=>memoTopicNames.some(name=>name===item.title));
- return chosen?{id:chosen.topic.id,sourceId:chosen.topic.source.id,revision:chosen.topic.revision}:null;
-}
-export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDuringRefresh=false,linkedPersonId,careerSection,writeJournal,journalDay,onJournalSaved,composeThought=false,onThoughtLaunch}:{type:RecordModule;allowNavigationDuringRefresh?:boolean;linkedPersonId?:string;careerSection?:CareerSection;writeJournal?:boolean;journalDay?:string;onJournalSaved?:()=>void;composeThought?:boolean;onThoughtLaunch?:()=>void;navigationGuard?:{current:(()=>boolean)|null}}){
+export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDuringRefresh=false,linkedPersonId,careerSection,writeJournal,journalDay,onJournalSaved}:{type:RecordModule;allowNavigationDuringRefresh?:boolean;linkedPersonId?:string;careerSection?:CareerSection;writeJournal?:boolean;journalDay?:string;onJournalSaved?:()=>void;navigationGuard?:{current:(()=>boolean)|null}}){
  const title=labels[careerSection??type];
  const awaitingJournalDay=writeJournal===true&&!journalDay;
  const verified=useOwnerPageVerification(),hasPrivacyBoundary=verified!==null;
  const [status,setStatus]=useState<Status|null>(null),[entries,setEntries]=useState<PublicEntry[]>([]),[options,setOptions]=useState<Record<string,PublicEntry[]>>(emptyOptions),[search,setSearch]=useState(''),[view,setView]=useState<RecordView>(()=>initialRecordView(type,careerSection)),[resumeId,setResumeId]=useState('');
  const [relatedJournals,setRelatedJournals]=useState<RelatedJournals|null>(null),[linkedProfile,setLinkedProfile]=useState(linkedPersonId);
  const [mediaKind,setMediaKind]=useState<MediaBrowseFilter>('all');
- const [editor,setEditor]=useState<{entry:PublicEntry|null;fields:RecordFields;initial:string;fromNovelShelf?:boolean;thought?:true}|null>(null),[history,setHistory]=useState<PublicEntry[]>([]),[mutation,setMutation]=useState<PersonalState|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
+ const [editor,setEditor]=useState<{entry:PublicEntry|null;fields:RecordFields;initial:string;fromNovelShelf?:boolean}|null>(null),[history,setHistory]=useState<PublicEntry[]>([]),[mutation,setMutation]=useState<PersonalState|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  const draftCache=useRef<{scope:string;editor:NonNullable<typeof editor>;history:PublicEntry[]}|null>(null);
  const root=useRef<HTMLDivElement>(null),journalBody=useRef<HTMLTextAreaElement>(null),session=useRef<PersonalMutationSession|null>(null),current=useRef<Status|null>(null),generation=useRef(0),editorRef=useRef(editor),busyRef=useRef(false);editorRef.current=editor;busyRef.current=busy;
  const health=useHealthBrowse(type==='health',root);
@@ -92,22 +81,6 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  const currentDraft=()=>editorRef.current??(type==='journal'?draftCache.current?.editor:null);
  const activeDraft=currentDraft();
  const dirty=!!activeDraft&&JSON.stringify(activeDraft.fields)!==activeDraft.initial,blocked=busy||mutation?.phase==='saving'||mutation?.phase==='uncertain';
- const thoughtRequested=writeJournal===true&&composeThought;
- const thoughtLaunched=useRef(false);
- const thoughtAllowed=status?.writable===true&&status.allowedTypes.includes('topic');
- const thoughtTopic=useMemo(()=>thoughtRequested&&thoughtAllowed&&status
-  ?existingThoughtTopic(options.topic,status.spaceId):null,[thoughtRequested,thoughtAllowed,status,options.topic]);
- useEffect(()=>{
-  if(!thoughtRequested){thoughtLaunched.current=false;return;}
-  if(thoughtLaunched.current||blocked||verified===false||!journalDay||!thoughtTopic||editorRef.current)return;
-  thoughtLaunched.current=true;
-  const fields:RecordFields={title:'',text:'',occurredOn:journalDay,personal:{type:'journal',
-   links:{...emptyLinks(),topics:[thoughtTopic]}}};
-  setEditor({entry:null,fields,initial:JSON.stringify(fields),thought:true});
-  setHistory([]);
-  setNotice('');
-  onThoughtLaunch?.();
- },[thoughtRequested,blocked,verified,journalDay,thoughtTopic,onThoughtLaunch]);
  useLayoutEffect(()=>{
   const selection=journalSelection.current;
   if(!selection||blocked)return;
@@ -496,8 +469,6 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   {writeJournal?<><div className={s.toolbar}>
    {status?.writable===true&&verified!==false&&<Button type="button" disabled={blocked||awaitingJournalDay} onClick={()=>create()}>写日记</Button>}
    {!status&&error&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void refresh()}>重新读取日记编辑器</Button>}
-   {thoughtRequested&&status&&!blocked&&!thoughtLaunched.current&&(!thoughtAllowed||!thoughtTopic)&&
-    <p role="status">{thoughtAllowed?'暂无可用于归类思考的标签。':'当前没有新增思考权限。'}</p>}
   </div>{feedback}<details className={s.personActions}><summary>管理日记</summary>{toolbar}{records}</details></>:<>{toolbar}{feedback}{records}</>}
   <Dialog open={!!editor&&verified!==false} onOpenChange={open=>{if(!open)closeEditor();}}><DialogContent container={root.current} className={s.dialog} showCloseButton={!blocked} onCloseAutoFocus={type==='health'?event=>{
    const id=exerciseTrigger.current;
@@ -508,7 +479,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     if(editorRef.current)return;
     root.current?.querySelector<HTMLElement>('[data-exercise-record="'+CSS.escape(id)+'"]')?.focus({preventScroll:true});
    });
-  }:undefined}><DialogTitle>{editor?.entry?'编辑':'新增'}{editor?.thought?'思考':title}</DialogTitle><DialogDescription className={s.description}>{editor?.thought?'保存后可在最近思考和记录中查看。':careerSection==='resume'?'引用已保存的职业经历与项目成果，整理和预览简历版本。':recordModuleDescriptions[type]}</DialogDescription>{fields&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!status?.writable} className={s.form}><label>{type==='person'?'姓名':'标题'}<Input required maxLength={240} value={fields.title} onChange={event=>setFields({...fields,title:event.target.value})}/></label>{writeJournal&&type==='journal'&&!editor?.thought&&<Button type="button" variant="outline" size="sm" disabled={fields.text.length>0}
+  }:undefined}><DialogTitle>{editor?.entry?'编辑':'新增'}{title}</DialogTitle><DialogDescription className={s.description}>{careerSection==='resume'?'引用已保存的职业经历与项目成果，整理和预览简历版本。':recordModuleDescriptions[type]}</DialogDescription>{fields&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!status?.writable} className={s.form}><label>{type==='person'?'姓名':'标题'}<Input required maxLength={240} value={fields.title} onChange={event=>setFields({...fields,title:event.target.value})}/></label>{writeJournal&&type==='journal'&&<Button type="button" variant="outline" size="sm" disabled={fields.text.length>0}
    onClick={()=>{
     if(fields.text.length>0)return;
     setFields({...fields,text:journalRoutineTemplate});
@@ -534,7 +505,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   {type==='media'&&<MediaFields value={fields.personal as MediaPersonal} options={options} onChange={personal=>setFields({...fields,personal})}/>}
   {type==='career'&&<CareerFields value={fields.personal as CareerPersonal} options={options} kinds={careerSection==='career'?careerKinds.filter(kind=>kind!=='resume'):undefined} lockKind={!!editor?.entry||careerSection==='resume'} onChange={personal=>setFields({...fields,personal})}/>}
   {type==='portfolio'&&<><label>持有类别<select aria-label="持有类别" disabled={!!editor?.entry} value={(fields.personal as PersonalPortfolio).portfolioKind} onChange={event=>setFields({...fields,personal:emptyPortfolioPersonal(event.target.value as PortfolioKind)})}>{portfolioKinds.map(kind=><option key={kind} value={kind}>{portfolioKindLabels[kind]}</option>)}</select></label><PortfolioFields value={fields.personal as PersonalPortfolio} options={options} onChange={personal=>setFields({...fields,personal})}/></>}
-  {type==='journal'&&!editor?.thought&&<div className={s.relations}><RelationFields value={links} options={options} onChange={next=>setFields({...fields,personal:{type:'journal',links:{...next,people:links.people}} as JournalPersonal})}/>{peoplePins(links.people)}</div>}
+  {type==='journal'&&<div className={s.relations}><RelationFields value={links} options={options} onChange={next=>setFields({...fields,personal:{type:'journal',links:{...next,people:links.people}} as JournalPersonal})}/>{peoplePins(links.people)}</div>}
   <div className={s.actions}><Button type="button" variant="outline" onClick={closeEditor}>取消</Button><Button type="submit" disabled={novelTopicRequired}>保存</Button></div></fieldset></form>}
   {type==='journal'&&<>
    {journalSaveNotice&&<p role="status">{journalSaveNotice}</p>}

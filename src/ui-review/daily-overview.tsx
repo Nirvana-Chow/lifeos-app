@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import {useEffect, useState, type ReactNode} from 'react';
 import {readPersonalCalendarSnapshot, readPersonalCalendarStatus} from '../calendar-candidate/personal-client.ts';
 import {dateInCalendarZone, shiftCalendarDate} from '../calendar-candidate/personal-projection.ts';
@@ -8,7 +7,6 @@ import {loadRecentMemos} from '../personal-journal/recent-memos.ts';
 import type {TaskRow, WorkspaceState} from './contract.ts';
 import {filterTasks, metricTaskFilter} from './selectors.ts';
 import {Button} from './ui/button';
-import {verifiedModuleScope} from './owner-modules';
 import s from './daily-overview.module.css';
 
 type Source<T> = {state:'loading'|'unavailable'} | {state:'ready'; value:T};
@@ -37,14 +35,6 @@ async function upcoming(fetcher: typeof fetch, scope: string) {
     return [{id:row.occurrenceId,title:fields.title,day, label:started?'进行中':clock.format(new Date(schedule.startAt)),sortTime:schedule.startAt}];
   }).sort((a,b)=>a.day.localeCompare(b.day)||a.sortTime.localeCompare(b.sortTime));
   return {rows:rows.slice(0,5), appleMissing:!snapshot.sources.some(source=>source.id==='apple-calendar'&&source.connected)};
-}
-
-async function canAddThought(fetcher:typeof fetch,scope:string) {
-  const response=await fetcher('/api/platform/personal/status',{credentials:'same-origin',cache:'no-store'});
-  if(!response.ok)return false;
-  const status=await response.json();
-  return verifiedModuleScope(status)===scope&&status.writable===true&&Array.isArray(status.allowedTypes)&&
-    status.allowedTypes.includes('journal')&&status.allowedTypes.includes('topic');
 }
 
 function useSource<T>(scope:string|null, read:(fetcher:typeof fetch,scope:string)=>Promise<T>): Source<T> {
@@ -86,7 +76,6 @@ export function DailyOverview({state,scope,showTasks,scheduleHref,journalHref,on
 }) {
   const calendar = useSource(scope && scheduleHref ? scope : null,upcoming);
   const memos = useSource(scope && journalHref ? scope : null,loadRecentMemos);
-  const thoughtWrite = useSource(scope && journalHref ? scope : null,canAddThought);
   const tasks = showTasks && state.status === 'ready' ? filterTasks(state.data.tasks, metricTaskFilter('pending')) : null;
   const partial = state.status === 'ready' && state.data.coverage === 'partial';
   return <div className={s.overview}>
@@ -104,11 +93,7 @@ export function DailyOverview({state,scope,showTasks,scheduleHref,journalHref,on
         </> : <p className="lo-empty-compact" role="status">{calendar.state === 'loading'?'正在读取日程…':'近期日程暂不可用'}</p>}
       </OverviewPanel>
     </div>
-    <OverviewPanel title="最近思考" action={journalHref && <div className="flex flex-wrap justify-end">
-      <Button variant="ghost" asChild><a href={journalHref}>查看记录</a></Button>
-      {memos.state==='ready'&&thoughtWrite.state==='ready'&&thoughtWrite.value&&
-        <Button variant="outline" asChild><Link href={journalHref+'?compose=thought'} prefetch={false} data-workspace-nav>新增思考</Link></Button>}
-    </div>}>
+    <OverviewPanel title="最近思考" action={journalHref && <Button variant="ghost" asChild><a href={journalHref}>查看记录</a></Button>}>
       {memos.state === 'ready' ? memos.value.rows.length ? <ul className={`${s.rows} ${s.thoughts}`}>{memos.value.rows.map(row=><li key={row.id}>
         <div className={s.thoughtHeading}>
           <a href={row.href}>{row.title}</a>
