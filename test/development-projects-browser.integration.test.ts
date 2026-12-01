@@ -342,14 +342,16 @@ test('OPT-IN development projects respects owner binding and preserves the caree
  assert.equal(careerReads,1);assert.equal(revisionReads,1);
  await page.goto(origin+'/personal?page=tasks',{waitUntil:'networkidle',timeout:60000});
  await expect(header.getByRole('button',{name:'搜索本人记录',exact:true})).toBeVisible();
- await page.getByRole('button',{name:'项目分类视图',exact:true}).click();
+ await expect(page.getByRole('button',{name:'项目分类视图',exact:true})).toHaveCount(0);
+ await page.goto(origin+'/personal?page=projects',{waitUntil:'networkidle'});
  await expect(page.getByRole('group',{name:/项目视图/})).toBeVisible({timeout:30000});
  await expect(page).toHaveURL(origin+'/personal?page=projects');
  await expect(page.getByRole('link',{name:'新建项目',exact:true})).toHaveCount(0);
  writable=true;
  await page.reload({waitUntil:'networkidle'});
  await readyHeading(page,'个人项目');
- await page.locator('aside').getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'领域',exact:true}).click();
+ await expect(page.locator('aside').getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'领域',exact:true})).toHaveCount(0);
+ await page.goto(origin+'/personal?page=areas',{waitUntil:'networkidle'});
  await expect(page).toHaveURL(origin+'/personal?page=areas');
  await readyHeading(page,'领域');
  assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);assert.deepEqual(external,[]);

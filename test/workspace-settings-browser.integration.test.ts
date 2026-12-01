@@ -334,7 +334,8 @@ test('OPT-IN desktop modules and both Settings entry points follow the existing 
  await expect(page).toHaveURL(origin+'/personal');
  await modules.getByRole('button',{name:'日常',exact:true}).click();
  await nav.getByRole('button',{name:'待办',exact:true}).click();
- await page.getByRole('button',{name:'项目分类视图',exact:true}).click();
+ await expect(page.getByRole('button',{name:'项目分类视图',exact:true})).toHaveCount(0);
+ await page.goto(origin+'/personal?page=projects',{waitUntil:'domcontentloaded'});
  await expect(page).toHaveURL(origin+'/personal?page=projects');
  await expect(modules.getByRole('button',{name:'日常',exact:true})).toHaveAttribute('aria-pressed','true');
  await modules.getByRole('button',{name:'日常',exact:true}).click();

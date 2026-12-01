@@ -39,7 +39,7 @@ test('OPT-IN desktop hierarchy preserves authorized destinations, real domain re
  await page.goto(origin+'/personal',{waitUntil:'networkidle',timeout:70000});
  const nav=page.locator('aside').getByRole('navigation',{name:'主导航'});
  const moduleSwitch=page.locator('header').getByRole('navigation',{name:'切换模块'});
- const planning=[['总览'],['待办'],['个人项目'],['领域'],['日程','/personal/schedule'],['记录','/personal/journal']] as const;
+ const planning=[['总览'],['待办'],['日程','/personal/schedule'],['记录','/personal/journal']] as const;
  const records=[['做饭','/personal/cooking']] as const;
  await expect(moduleSwitch.locator('button, a')).toHaveText(['日常','兴趣学习','财务','开发项目']);
  await expect(moduleSwitch.getByRole('link',{name:'财务',exact:true})).toHaveAttribute('href','/personal/finance');
@@ -53,8 +53,9 @@ test('OPT-IN desktop hierarchy preserves authorized destinations, real domain re
  await expect(page.locator('header')).toHaveCSS('background-image','none');
  await expect(page.getByRole('button',{name:'LifeOS 总览',exact:true}).locator('svg path')).toHaveCount(1);
  const todoCard=page.getByRole('region',{name:'未完待办',exact:true});
- const overviewCards=['未完待办','近期日程','最近思考','需求交付与验收'].map(name=>page.getByRole('region',{name,exact:true}));
+ const overviewCards=['未完待办','近期日程','最近思考'].map(name=>page.getByRole('region',{name,exact:true}));
  for(const card of overviewCards)await expect(card).toBeVisible();
+ await expect(page.getByRole('region',{name:'需求交付与验收',exact:true})).toHaveCount(0);
  await expect(page.getByRole('region',{name:'生活维度',exact:true})).toHaveCount(0);
  await expect(page.getByRole('region',{name:'任务指标',exact:true})).toHaveCount(0);
  const breadcrumb=page.getByRole('navigation',{name:'浏览位置'});
@@ -73,16 +74,19 @@ test('OPT-IN desktop hierarchy preserves authorized destinations, real domain re
   [location,back,forward,page.locator('.lo-content')].map(control=>control.boundingBox())
  );
  assert.ok(trailEnd&&backPosition&&forwardPosition&&content);
- assert.ok(Math.abs(content.x-trailEnd.x)<1,'overview breadcrumb starts on the content edge');
- assert.ok(trailEnd.x+trailEnd.width+backPosition.width<backPosition.x&&backPosition.x<forwardPosition.x);
+ assert.ok(Math.abs(content.x-backPosition.x)<1,'history starts on the content edge');
+ assert.ok(backPosition.x<forwardPosition.x&&forwardPosition.x+forwardPosition.width<=trailEnd.x,
+  'Back and Forward appear before the breadcrumb trail');
+ assert.equal(await breadcrumb.locator('button, [aria-current="page"]').evaluateAll(controls=>
+  controls.slice(0,2).map(control=>control.getAttribute('aria-label')).join(',')), '后退,前进');
  for(const width of [1365,390]){
   await page.setViewportSize({width,height:900});
   const bounds=await Promise.all(overviewCards.map(card=>card.boundingBox()));
   assert.ok(bounds.every(bound=>bound&&bound.width>0&&bound.height>0));
-  const [tasks,schedule,thoughts,progress]=bounds;
-  assert.ok(tasks&&schedule&&thoughts&&progress);
+  const [tasks,schedule,thoughts]=bounds;
+  assert.ok(tasks&&schedule&&thoughts);
   assert.ok(width===390?schedule.y>tasks.y:schedule.y===tasks.y);
-  assert.ok(thoughts.y>schedule.y&&progress.y>thoughts.y);
+  assert.ok(thoughts.y>schedule.y);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   const shell=page.locator('.lo-shell');
   if(width===390){
@@ -185,9 +189,9 @@ test('OPT-IN desktop hierarchy preserves authorized destinations, real domain re
   await moduleSwitch.getByRole('button',{name:'日常',exact:true}).focus();
   await page.keyboard.press('Enter');
   await assertWorkspaceModule(nav,'日常',planning);
-  const projectNavigation=nav.getByRole('button',{name:'个人项目',exact:true});
-  await projectNavigation.evaluate(button=>button.scrollIntoView({inline:'end',block:'nearest'}));
-  const points=await projectNavigation.evaluate(button=>{
+  const taskNavigation=nav.getByRole('button',{name:'待办',exact:true});
+  await taskNavigation.evaluate(button=>button.scrollIntoView({inline:'end',block:'nearest'}));
+  const points=await taskNavigation.evaluate(button=>{
    const r=button.getBoundingClientRect(),v=visualViewport!;
    const x=r.x+r.width/2,y=r.y+r.height/2;
    return [[x-v.offsetLeft,y-v.offsetTop],[(x-v.offsetLeft)*v.scale,(y-v.offsetTop)*v.scale],[x,y]];
@@ -195,13 +199,12 @@ test('OPT-IN desktop hierarchy preserves authorized destinations, real domain re
   for(const [x,y] of points){
    await cdp.send('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});
    await cdp.send('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});
-   if(page.url().includes('page=projects'))break;
-   if(page.url().includes('page=tasks'))await page.evaluate(()=>history.back());
+   if(page.url().includes('page=tasks'))break;
   }
-  await expect(page).toHaveURL(/page=projects/);
+  await expect(page).toHaveURL(/page=tasks/);
   await cdp.send('Emulation.setPageScaleFactor',{pageScaleFactor:1});
   await cdp.detach();
-  t.diagnostic(`${width}px at 200%: keyboard module selection and pointer opened Projects`);
+  t.diagnostic(`${width}px at 200%: keyboard module selection and pointer opened Todo`);
  }
  await page.goto(origin+'/personal?partial=1',{waitUntil:'networkidle'});
  await expect(todoCard.getByText('未完待办暂不可用',{exact:true})).toBeVisible();
@@ -212,7 +215,7 @@ test('OPT-IN desktop hierarchy preserves authorized destinations, real domain re
  enabled=false;await page.reload({waitUntil:'networkidle'});
  await expect(moduleSwitch.getByRole('button')).toHaveText(['日常']);
  await moduleSwitch.getByRole('button',{name:'日常',exact:true}).click();
- await assertWorkspaceModule(nav,'日常',[['总览'],['待办'],['个人项目'],['领域']]);
+ await assertWorkspaceModule(nav,'日常',[['总览'],['待办']]);
  assert.deepEqual(writes,[]);
  assert.deepEqual(errors,[]);
 });
@@ -258,7 +261,7 @@ test('OPT-IN exact private navigation oracle accepts only the enabled four-link 
    else await page.getByRole('navigation',{name:'切换模块'}).getByRole('button',{name:module,exact:true}).click();
    const nav=storage?page.getByRole('navigation',{name:'设置分类'}).getByRole('group',{name:'资料与工具'}):page.getByRole('navigation',{name:'主导航',exact:true});
    const journal=['记录','/personal/journal'] as const;
-   const items=[['总览'],['待办'],['个人项目'],['领域'],journal] as const;
+   const items=[['总览'],['待办'],journal] as const;
    const href=storage?'/personal/storage-review':journal[1];
    await nav.evaluate((nav,{change,href})=>{
     const link=nav.querySelector<HTMLAnchorElement>('a[href="'+href+'"]')!;

@@ -1,10 +1,11 @@
-.breadcrumbs { display:flex; align-items:center; gap:8px; min-width:0; margin:0 0 4px; color:var(--muted-foreground); font-size:14px; line-height:20px; }
+.breadcrumbs { display:flex; align-items:center; gap:var(--lo-space-2); min-width:0; margin-block-end:var(--lo-space-2); color:var(--muted-foreground); font-size:14px; line-height:1.5; }
 .breadcrumbTrail { display:flex; align-items:center; gap:4px; min-width:0; }
 .shell .breadcrumbCurrent { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin:0; color:var(--foreground); font:inherit; }
 .breadcrumbTrail > svg { flex:none; }
-.shell .breadcrumbs button { flex:none; min-height:32px; padding:4px 6px; font-size:inherit; color:var(--muted-foreground); }
+.shell .breadcrumbs button { flex:none; min-block-size:var(--lo-control-height); padding:4px 6px; font-size:inherit; color:var(--muted-foreground); }
 .shell .breadcrumbTrail > button:first-child { justify-content:flex-start; padding-inline-start:0; border-inline-start-width:0; }
-.historyButtons { display:flex; flex:none; gap:2px; margin-inline-start:auto; padding-inline-start:8px; border-inline-start:1px solid var(--border); }
+.historyButtons { display:flex; flex:none; gap:2px; padding-inline-end:var(--lo-space-2); border-inline-end:1px solid var(--border); }
+.historyButtons > button { min-inline-size:var(--lo-control-height); }
 .settingsContent { min-width:0; }
 .settingsPage { display:flex; min-width:0; }
 .settingsIndex { list-style:none; margin:0; padding:0; max-inline-size:640px; }
@@ -17,11 +18,11 @@
  flex:1; min-width:0; overflow:visible; padding:0 0 24px;
  --primary:var(--foreground); --primary-foreground:var(--background);
 }
-.shell :global(.lo-nav) :global(.is-current),.shell :global(.lo-sidebar-bottom) :global(.is-current) { color:var(--foreground); background:var(--muted); }
+.shell :is(:global(.lo-nav),:global(.lo-sidebar-bottom)) :is(:global(.is-current),[aria-current=page]) { color:var(--foreground); background:var(--accent); font-weight:600; }
 @media(max-width:850px) {
  .breadcrumbTrail { gap:2px; }
  .shell .breadcrumbs button { min-height:44px; min-width:44px; }
- .historyButtons { padding-inline-start:4px; }
+ .historyButtons { padding-inline-end:var(--lo-space-1); }
 }
 
 /* Workspace hierarchy stays local; shared theme and table tokens remain authoritative. */
@@ -62,17 +63,19 @@
 
 /* Neutral chrome and low-emphasis containers for the LO-UI-001 review candidate. */
 .headerModules,.mobileModules { display:flex; gap:4px; align-items:center; min-width:0; }
-.headerModules { overflow-x:auto; scrollbar-width:none; padding:3px; }
+.headerModules { overflow-x:auto; scrollbar-width:none; padding:var(--lo-space-1); background:var(--muted); border-radius:var(--lo-radius-control); }
 .mobileModules { flex-wrap:wrap; margin:12px 0; }
 .shell :is(.headerModules,.mobileModules) :is(button,a) { flex:none; width:auto; font-size:14px; padding-inline:10px; }
-.shell :is(.headerModules,.mobileModules) :is(button[aria-pressed=true],a[aria-current=page]) { color:var(--foreground); background:var(--accent); font-weight:650; }
+.shell :is(.headerModules,.mobileModules) :is(button[aria-pressed=true],a[aria-current=page]) { color:var(--foreground); background:var(--accent); font-weight:600; }
 .shell :global(.lo-header) { background:var(--card); }
 .shell :global(.lo-brand) { display:inline-flex; gap:7px; align-items:center; font-size:18px; white-space:nowrap; }
 .shell :global(.lo-sidebar) { background:var(--lo-chrome); }
+.shell :global(.lo-page-heading) { margin-block-end:var(--lo-space-4); }
+.shell :global(.lo-heading-title) > h1 { font-weight:650; letter-spacing:-0.02em; }
 .shell :global(.lo-overview-grid) > :global(.lo-panel) {
  background:var(--card);
  border-color:transparent;
- box-shadow:0 2px 8px color-mix(in srgb, var(--foreground) 10%, transparent);
+ box-shadow:0 1px 4px color-mix(in srgb, var(--foreground) 7%, transparent);
 }
 .shell :global(.lo-overview-grid) > :global(.lo-panel) > :global(.lo-panel-heading) { border-bottom-color:transparent; }
 @media(max-width:850px) {

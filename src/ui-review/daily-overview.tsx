@@ -1,12 +1,10 @@
 'use client';
 
-import {ArrowUpRight} from 'lucide-react';
 import {useEffect, useState, type ReactNode} from 'react';
 import {readPersonalCalendarSnapshot, readPersonalCalendarStatus} from '../calendar-candidate/personal-client.ts';
 import {dateInCalendarZone, shiftCalendarDate} from '../calendar-candidate/personal-projection.ts';
 import {loadRecentMemos} from '../personal-journal/recent-memos.ts';
 import type {TaskRow, WorkspaceState} from './contract.ts';
-import {RequirementProgressCard} from './requirement-progress-card';
 import {filterTasks, metricTaskFilter} from './selectors.ts';
 import {Button} from './ui/button';
 import s from './daily-overview.module.css';
@@ -66,12 +64,15 @@ function useSource<T>(scope:string|null, read:(fetcher:typeof fetch,scope:string
 }
 
 function OverviewPanel({title,action,children}: {title:string;action?:ReactNode;children:ReactNode}) {
-  return <section className="lo-panel" aria-label={title}><div className="lo-panel-heading"><h2>{title}</h2>{action}</div>{children}</section>;
+  return <section className={`lo-panel ${s.panel}`} aria-label={title}>
+    <div className={`lo-panel-heading ${s.heading}`}><h2>{title}</h2>{action}</div>
+    {children}
+  </section>;
 }
 
-export function DailyOverview({state,scope,showTasks,scheduleHref,journalHref,onRequirements,onTasks,renderTask}:{
+export function DailyOverview({state,scope,showTasks,scheduleHref,journalHref,onTasks,renderTask}:{
   state:WorkspaceState;scope:string|null;showTasks:boolean;scheduleHref?:string;journalHref?:string;
-  onRequirements:()=>void;onTasks:()=>void;renderTask:(row:TaskRow)=>ReactNode;
+  onTasks:()=>void;renderTask:(row:TaskRow)=>ReactNode;
 }) {
   const calendar = useSource(scope && scheduleHref ? scope : null,upcoming);
   const memos = useSource(scope && journalHref ? scope : null,loadRecentMemos);
@@ -79,7 +80,7 @@ export function DailyOverview({state,scope,showTasks,scheduleHref,journalHref,on
   const partial = state.status === 'ready' && state.data.coverage === 'partial';
   return <div className={s.overview}>
     <div className={s.previews}>
-      <OverviewPanel title="未完待办" action={<Button variant="ghost" aria-label="查看全部未完待办" data-workspace-nav onClick={onTasks}>查看全部<ArrowUpRight size={18} aria-hidden="true"/></Button>}>
+      <OverviewPanel title="未完待办" action={<Button variant="ghost" aria-label="查看全部未完待办" data-workspace-nav onClick={onTasks}>查看全部</Button>}>
         {tasks?.length ? <div className={`lo-overview-task-list ${s.tasks}`}>{tasks.slice(0,6).map(renderTask)}</div>
           : <p className="lo-empty-compact">{!tasks || partial ? '未完待办暂不可用' : '暂无未完待办'}</p>}
         {partial && tasks?.length ? <p className={s.note}>仅显示已读取的待办</p> : null}
@@ -104,6 +105,5 @@ export function DailyOverview({state,scope,showTasks,scheduleHref,journalHref,on
         {row.text.trim() && row.text.trim() !== row.title.trim() && <p className={s.excerpt}>{row.text}</p>}
       </li>)}</ul> : <p className="lo-empty-compact">{memos.value.classificationPending?'部分记录分类待核对':'暂无已核对的随手记或思考'}</p> : <p className="lo-empty-compact" role="status">{memos.state === 'loading'?'正在读取随手记…':'随手记暂不可用'}</p>}
     </OverviewPanel>
-    {scope && <RequirementProgressCard scope={scope} onOpen={onRequirements}/>}
   </div>;
 }

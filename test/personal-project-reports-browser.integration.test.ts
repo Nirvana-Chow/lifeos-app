@@ -98,13 +98,7 @@ test('OPT-IN project review uses existing private route and read-only snapshot',
         revision:entry.revision,historyCoverage:'partial',originalDecision:null}});
       return route.fulfill({status:404});
     });
-    await page.goto(origin+'/personal?page=projects');
-    const navigation=page.getByRole('link',{name:'项目回顾',exact:true});
-    if(width===390){
-      const menu=page.getByRole('button',{name:'打开导航',exact:true});
-      if(await menu.isVisible())await menu.click();
-    }
-    await navigation.filter({visible:true}).first().click();
+    await page.goto(origin+'/personal/reports');
     const review=page.getByRole('region',{name:'项目回顾'});
     const refresh=review.getByRole('button',{name:'重新核对'});
     const taskLink=review.getByRole('link',{name:'Synthetic attached task'});

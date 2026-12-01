@@ -103,10 +103,12 @@ test('OPT-IN signed-in mobile routes keep the shared shell, layout preference an
   };
   await run('followup daily task organization',async()=>{
    await readyHome();await openDrawer();
-   await drawer.getByRole('button',{name:'个人项目',exact:true}).click();
+   await expect(drawer.getByRole('button',{name:'个人项目',exact:true})).toHaveCount(0);
+   await expect(drawer.getByRole('button',{name:'领域',exact:true})).toHaveCount(0);
+   await page.goto(origin+'/personal?page=projects',{waitUntil:'domcontentloaded'});
    await checkBox('/personal?page=projects','个人项目');
    await expect(main.getByText('合成移动项目',{exact:true})).toBeVisible();
-   await openDrawer();await drawer.getByRole('button',{name:'领域',exact:true}).click();
+   await page.goto(origin+'/personal?page=areas',{waitUntil:'domcontentloaded'});
    await checkBox('/personal?page=areas','领域');
    await page.goBack({waitUntil:'domcontentloaded'});
    await checkBox('/personal?page=projects','个人项目');

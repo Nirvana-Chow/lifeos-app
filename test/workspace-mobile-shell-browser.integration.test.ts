@@ -19,7 +19,7 @@ test('mobile shell keeps readable content, existing navigation and saved layout 
   cp(join(source,'postcss.config.mjs'),join(root,'postcss.config.mjs')),
   symlink(join(source,'node_modules'),join(root,'node_modules')),symlink(join(source,'components'),join(root,'components'))]);
  await writeFile(join(root,'src','platform','runtime.ts'),`
-  export const readPlatformPagePrincipal=async()=>({userId:'overview-owner'});
+  export const readPlatformPagePrincipal=async(headers:Headers)=>headers.get('cookie')?.split('; ').includes('quiet-shell=canonical')?{userId:'overview-owner'}:null;
   export const readPlatformPasswordCapability=async()=>false;
   export const readPlatformLoginCapability=async()=>({sessionDuration:false});
  `);

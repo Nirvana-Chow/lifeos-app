@@ -77,7 +77,7 @@ test('OPT-IN owner module links and opt-in updates preserve recovery and server 
  };
  const switcher=drawer.getByRole('navigation',{name:'切换模块',exact:true}).or(page.locator('header nav[aria-label="切换模块"]:visible'));
  const nav=menu.getByRole('navigation',{name:'主导航',exact:true});
- const dailyBase=[['总览'],['待办'],['个人项目'],['领域']] as const;
+ const dailyBase=[['总览'],['待办']] as const;
  const dailyWithCalendar=[...dailyBase,['日程','/personal/schedule'],['记录','/personal/journal']] as const;
  const legacyPlanning=[...dailyWithCalendar,['搜索本人记录']] as const;
  const legacyWithoutCalendar=[...dailyBase,['记录','/personal/journal'],['搜索本人记录']] as const;
