@@ -44,6 +44,7 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  const context=await browser.newContext({viewport:{width:1365,height:900},timezoneId:'America/Los_Angeles'});
  const page=await context.newPage();
  const url=origin+'/personal/journal';
+ const thoughtUrl=url+'?compose=thought';
  await page.goto(url,{waitUntil:'domcontentloaded',timeout:90000});
  await expect(page.getByRole('heading',{name:'Synthetic sign in'})).toBeVisible();
  await context.addCookies([{name:'handwrite-fixture',value:'owner',url:origin}]);
@@ -52,6 +53,7 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  const repo=new MemoryPort();
  repo.readCurrentSnapshot=async owner=>structuredClone([...repo.rows.values()].filter(row=>row.ownerId===owner));
  let writable=false,mfa=true,failSnapshot=false,failDetail=false,detailReadCount=0;
+ let denyThoughtRead:{path:string;status:401|403}|null=null;
  let holdHistory:Promise<void>|undefined;
  let supersedeNextPatch=false;
  const handler=createPersonalPlatformHandler({config,repository:repo,storageVerified:true,
@@ -70,6 +72,8 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
   if(path.startsWith('/api/platform/install/'))return route.fulfill({status:404,body:''});
   if(path==='/api/platform/status')return route.fulfill({json:{scope:'isolated-synthetic-review'}});
   if(path.endsWith('/auth/get-session'))return route.fulfill({json:{session:{mfaVerified:mfa,sessionDurationMode:'fixed',sessionDurationSeconds:3600,expiresAt:new Date(Date.now()+3600000).toISOString()}}});
+  if(request.method()==='GET'&&denyThoughtRead&&path===denyThoughtRead.path)
+   return route.fulfill({status:denyThoughtRead.status,contentType:'text/plain',body:'Synthetic authorization rejection'});
   if(path.endsWith('/journal/snapshot')){
    if(holdHistory)await holdHistory;
    if(failSnapshot)return route.fulfill({status:503,json:{}});
@@ -101,6 +105,36 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  await expect(journal.getByText(/北京时间/)).toBeVisible({timeout:30000});
  await expect(write).toHaveCount(0);
  await expect(memos.getByRole('link',{name:'查看每日活动 · 记录与开发'})).toHaveAttribute('href','/personal/activity');
+ const thoughtEditor=page.getByRole('dialog',{name:'新增思考',exact:true});
+ await page.goto(thoughtUrl,{waitUntil:'domcontentloaded'});
+ await expect(journal.getByText('当前没有新增思考权限。',{exact:true})).toBeVisible();
+ await expect(thoughtEditor).toHaveCount(0);
+ writable=true;
+ await page.goto(thoughtUrl,{waitUntil:'domcontentloaded'});
+ await expect(thoughtEditor).toBeVisible();
+ const thoughtTitleInput=thoughtEditor.getByLabel('标题',{exact:true});
+ const thoughtBodyInput=thoughtEditor.getByLabel('正文',{exact:true});
+ const recheck=thoughtEditor.getByRole('button',{name:'重新核对标签',exact:true});
+ const recheckEditor=journal.getByRole('button',{name:'重新读取日记编辑器',exact:true});
+ const deniedDraft='Synthetic unsaved draft after lost authorization';
+ await thoughtTitleInput.fill('Synthetic thought after authorization loss');
+ await thoughtBodyInput.fill(deniedDraft);
+ denyThoughtRead={path:'/api/platform/personal/status',status:401};
+ await recheck.click();
+ await expect(thoughtEditor).toHaveCount(0);
+ assert.equal(await page.getByRole('textbox').evaluateAll((fields,text)=>fields.some(field=>'value'in field&&field.value===text),deniedDraft),false);
+ assert.equal(commands.length,0);
+ await expect(recheckEditor).toBeEnabled();
+ denyThoughtRead=null;
+ await recheckEditor.click();
+ await expect(thoughtBodyInput).toHaveValue(deniedDraft);
+ await expect(thoughtEditor.getByRole('link',{name:'打开标签录入'})).toHaveAttribute('href','/personal/edit?type=topic');
+ await expect(thoughtEditor).toContainText('新建名为「思考」的标签');
+ await expect(thoughtEditor.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
+ page.once('dialog',dialog=>dialog.accept());
+ await thoughtEditor.getByRole('button',{name:'取消',exact:true}).click();
+ assert.equal(commands.length,0);
+ await page.goto(url,{waitUntil:'domcontentloaded'});
  writable=true;mfa=false;
  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
  await expect(page.getByText('登录已到期或需要重新验证',{exact:true})).toBeVisible();
@@ -357,5 +391,76 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  await pause();
  assert.equal(commands.length,11);
  assert.equal(repo.rows.get(savedRow.id)?.revision,8);
+
+ await page.goto(thoughtUrl,{waitUntil:'domcontentloaded'});
+ const thoughtTitle='Synthetic overview thought';
+ const thoughtBody='Synthetic thought body';
+ await thoughtEditor.getByLabel('标题',{exact:true}).fill(thoughtTitle);
+ await thoughtEditor.getByLabel('正文',{exact:true}).fill(thoughtBody);
+ await expect(thoughtEditor.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
+ assert.equal(commands.length,11);
+
+ const tagResult=await handler(new Request(origin+'/api/platform/personal/topic',{
+  method:'POST',headers:{origin,host:new URL(origin).host,'content-type':'application/json','idempotency-key':'synthetic-thought-topic'},
+  body:JSON.stringify({spaceId:config.spaceId,confirmed:true,fields:{title:'思考',text:'',occurredOn:null,personal:{type:'topic'}}}),
+ }));
+ assert.equal(tagResult.status,201);
+ const {entry:tag}=await tagResult.json();
+ const tagSelect=thoughtEditor.getByRole('combobox',{name:'思考标签',exact:true});
+ await expect(page).toHaveURL(url);
+ await recheck.click();
+ await expect(tagSelect.getByRole('option',{name:'思考 · 版本 1',exact:true})).toHaveCount(1);
+ await expect(thoughtEditor.getByLabel('正文',{exact:true})).toHaveValue(thoughtBody);
+ await tagSelect.selectOption({label:'思考 · 版本 1'});
+ denyThoughtRead={path:'/api/platform/personal/topic/snapshot',status:403};
+ await recheck.click();
+ await expect(thoughtEditor).toHaveCount(0);
+ await expect(tagSelect).toHaveCount(0);
+ assert.equal(await page.getByRole('textbox').evaluateAll((fields,text)=>fields.some(field=>'value'in field&&field.value===text),thoughtBody),false);
+ await expect(recheckEditor).toBeEnabled();
+ const blockedAgain=page.waitForResponse(response=>response.url().endsWith('/personal/topic/snapshot')&&response.status()===403);
+ await recheckEditor.click();
+ await blockedAgain;
+ await expect(recheckEditor).toBeEnabled();
+ await expect(thoughtEditor).toHaveCount(0);
+ assert.equal(commands.length,11);
+ denyThoughtRead=null;
+ await recheckEditor.click();
+ await expect(thoughtBodyInput).toHaveValue(thoughtBody);
+ await expect(thoughtEditor.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
+ await recheck.click();
+ await tagSelect.selectOption({label:'思考 · 版本 1'});
+ const revise=await handler(new Request(origin+'/api/platform/personal/topic/'+tag.id,{
+  method:'PATCH',headers:{origin,host:new URL(origin).host,'content-type':'application/json','idempotency-key':'synthetic-revise-thought-topic'},
+  body:JSON.stringify({spaceId:config.spaceId,confirmed:true,expectedRevision:tag.revision,
+   fields:{title:'思考',text:'Synthetic label review',occurredOn:null,personal:{type:'topic'}}}),
+ }));
+ assert.equal(revise.status,200);
+ const {entry:revised}=await revise.json();
+ assert.equal(commands.length,11);
+ await thoughtEditor.getByRole('button',{name:'保存',exact:true}).click();
+ await expect(thoughtEditor.getByRole('alert')).toContainText('关联版本冲突');
+ await expect(thoughtEditor.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
+ assert.equal(commands.length,12);
+ assert.ok(![...repo.rows.values()].some(row=>'title'in row.draft&&row.draft.title===thoughtTitle));
+ await recheck.click();
+ await expect(tagSelect.getByRole('option',{name:'思考 · 版本 2',exact:true})).toHaveCount(1);
+ await expect(tagSelect).toHaveValue('');
+ await expect(thoughtEditor.getByLabel('标题',{exact:true})).toHaveValue(thoughtTitle);
+ await expect(thoughtEditor.getByLabel('正文',{exact:true})).toHaveValue(thoughtBody);
+ await tagSelect.selectOption({label:'思考 · 版本 2'});
+ const beforeThoughtRead=detailReadCount;
+ await thoughtEditor.getByRole('button',{name:'保存',exact:true}).click();
+ await expect(thoughtEditor).toHaveCount(0);
+ await expect(memos.getByRole('link',{name:thoughtTitle,exact:true})).toBeVisible();
+ assert.equal(commands.length,13);
+ assert.ok(detailReadCount>beforeThoughtRead);
+ assert.deepEqual(JSON.parse(commands[12].body).fields.personal.links.topics,[{
+  id:tag.id,sourceId:tag.source.id,revision:revised.revision,
+ }]);
+ await page.reload({waitUntil:'domcontentloaded'});
+ await expect(thoughtEditor).toHaveCount(0);
+ await memos.getByRole('link',{name:thoughtTitle,exact:true}).click();
+ await expect(memos.getByRole('article',{name:'随手记原文'})).toContainText('Synthetic thought body');
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
 });
