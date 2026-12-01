@@ -59,6 +59,7 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
  const browser=await chromium.launch({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});t.after(()=>browser.close());const evidence=join(tmpdir(),'lifeos-record-browser-evidence-20261105');await mkdir(evidence,{recursive:true});
  const recordModules = new Map<string, readonly RecordModule[]>([
   ['business',['media','career','portfolio']],
+  ['journal',['journal']],
   ['health',['health']],
   ['media',['media']],
   ['person',['person']],
@@ -169,7 +170,23 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    assert.deepEqual(writes,[]);
    await filter.selectOption('all');
   }
-  const baselineRows=repo.rows.size;const label={journal:'日记',person:'人物',health:'身体测量',media:'书影音',career:'职业',portfolio:'账户资产投资'}[type];await page.getByRole('button',{name:'新增'+label,exact:true}).click();const title=page.getByLabel(type==='person'?'姓名':'标题',{exact:true});await title.fill('Synthetic '+type);if(type==='career')await page.getByRole('combobox',{name:'记录类别',exact:true}).selectOption('opportunity');if(type==='journal')await page.getByLabel('正文',{exact:true}).fill('Internal synthetic journal fixture');await page.getByRole('button',{name:'保存',exact:true}).click();await expect(page.locator('[data-record-notice]')).toHaveText('已保存');assert.equal(repo.rows.size,baselineRows+1);const saved=[...repo.rows.values()].find(entry=>(entry.source.original as {type?:string}).type===type&&'title'in entry.draft&&entry.draft.title==='Synthetic '+type)!;const id=saved.id;assert.ok(reads.includes('/api/platform/personal/'+type+'/'+id),'independent GET before save confirmation');
+  const baselineRows=repo.rows.size;const label={journal:'日记',person:'人物',health:'身体测量',media:'书影音',career:'职业',portfolio:'账户资产投资'}[type];
+  await page.getByRole('button',{name:'新增'+label,exact:true}).click();
+  if(type==='journal'||type==='person'||type==='media'){
+   const panel=page.getByRole('dialog');
+   await expect(page.getByRole('button',{name:'新增'+label,exact:true})).toHaveCount(0);
+   const inset=width>640?16:8;
+   await expect.poll(async()=>{
+    const box=await panel.boundingBox();
+    return box&&Math.round(width-box.x-box.width);
+   }).toBe(inset);
+   const box=(await panel.boundingBox())!;
+   assert.ok(box.x>=inset&&box.y>=inset&&box.y+box.height<=900-inset+1,'the editor stays inside the viewport');
+   if(width<=640)assert.equal(Math.round(box.x),inset);
+   const overlay=await page.locator('[data-slot="dialog-overlay"]').boundingBox();
+   assert.deepEqual(overlay,{x:0,y:0,width,height:900},'backdrop covers the whole viewport');
+  }
+  const title=page.getByLabel(type==='person'?'姓名':'标题',{exact:true});await title.fill('Synthetic '+type);if(type==='career')await page.getByRole('combobox',{name:'记录类别',exact:true}).selectOption('opportunity');if(type==='journal')await page.getByLabel('正文',{exact:true}).fill('Internal synthetic journal fixture');await page.getByRole('button',{name:'保存',exact:true}).click();await expect(page.locator('[data-record-notice]')).toHaveText('已保存');assert.equal(repo.rows.size,baselineRows+1);const saved=[...repo.rows.values()].find(entry=>(entry.source.original as {type?:string}).type===type&&'title'in entry.draft&&entry.draft.title==='Synthetic '+type)!;const id=saved.id;assert.ok(reads.includes('/api/platform/personal/'+type+'/'+id),'independent GET before save confirmation');
   if(type==='media'||type==='career'){
    await page.getByRole('button',{name:type==='career'?'求职看板':'看板',exact:true}).click();
    const state=page.getByRole('combobox',{name:type==='media'?'Synthetic media的状态':'更新状态',exact:true});await state.selectOption(type==='media'?'in_progress':'interview');await expect(page.locator('[data-record-notice]')).toHaveText('已更新状态');
