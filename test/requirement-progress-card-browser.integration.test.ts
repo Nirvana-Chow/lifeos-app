@@ -164,6 +164,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  await expect(thoughts.getByRole('link',{name:'合成思考近期'})).toHaveAttribute('href','/personal/journal?record='+journalId);
  assert.ok(journalReads.length>0&&journalReads.every(path=>path.endsWith('/journal/recent-memos')));
  await expect(thoughts.getByRole('link',{name:'查看记录'})).toHaveAttribute('href','/personal/journal');
+ await expect(thoughts.getByRole('link',{name:'新增思考',exact:true})).toHaveCount(0);
  const thoughtRows=thoughts.getByRole('listitem');
  await expect(thoughtRows.first().getByRole('link')).toHaveText('合成新录入旧事');
  await expect(thoughtRows.first().locator('time').first()).toHaveAttribute('datetime',backdated.createdAt);
@@ -333,6 +334,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  const before=reads;
  await page.goto(origin+'/personal',{waitUntil:'domcontentloaded'});
  await expect(thoughts.getByText('暂无已核对的随手记或思考')).toBeVisible();
+ await expect(thoughts.getByRole('link',{name:'新增思考',exact:true})).toHaveAttribute('href','/personal/journal?compose=thought');
  await expect(pool).toHaveCount(0);
  await page.goto(origin+'/personal?page=requirements&guest=1',{waitUntil:'domcontentloaded',timeout:70000});
  await expect(pool).toHaveCount(0);
