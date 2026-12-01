@@ -110,7 +110,14 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
    await popup.getByRole('button',{name:'返回搜索结果',exact:true}).click();
    await expect(journal).toBeFocused();
    assert.equal(searchReads(),submitted,'Returning from detail rechecks the owner without rescanning');
-   await popup.getByLabel('开始日期',{exact:true}).fill('2025-12-31');
+   const filters=popup.getByText('筛选',{exact:true});
+   const startFilter=popup.getByLabel('开始日期',{exact:true});
+   await expect(startFilter).toBeHidden();
+   await filters.focus();
+   await page.keyboard.press('Enter');
+   await expect(startFilter).toBeVisible();
+   assert.equal(searchReads(),submitted,'Opening date filters does not read the search snapshot');
+   await startFilter.fill('2025-12-31');
    await popup.getByLabel('结束日期',{exact:true}).fill('2025-12-31');
    await field.press('Enter');
    await expect(popup.getByRole('button',{name:'Synthetic December diary 查看原记录',exact:true})).toBeVisible();
@@ -139,6 +146,8 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
    const after=searchReads();
    await trigger.press('Enter');
    await expect(field).toHaveValue('needle');
+   await expect(startFilter).toBeVisible();
+   await expect(startFilter).toHaveValue('2025-12-31');
    assert.equal(searchReads(),after,'Reopening a cancelled search keeps its draft without reading private results');
    await popup.getByRole('button',{name:'关闭',exact:true}).click();
    await expect(popup).toHaveCount(0);
@@ -159,6 +168,8 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
   await page.getByLabel('搜索标题与正文',{exact:true}).fill('unmatched');await page.getByLabel('搜索标题与正文',{exact:true}).press('Enter');await expect(page.getByText('没有匹配“unmatched”的记录。试试其他关键词。',{exact:true})).toBeVisible();assert.ok(page.url().includes('q=unmatched'));
   await page.goto(origin+'/personal/search?q=needle');const calendarLink=page.getByRole('link',{name:'Synthetic calendar 查看原记录',exact:true});await expect(calendarLink).toBeVisible();await calendarLink.focus();await page.keyboard.press('Enter');await expect(page.getByRole('heading',{name:'Synthetic calendar',exact:true})).toBeVisible();await expect(page.getByText('Calendar needle body',{exact:true})).toBeVisible();assert.ok(reads.includes('/api/platform/personal/calendar/'+calendar.id));await expect(page.getByText('来源 ID：'+calendar.source.id,{exact:true})).toBeVisible();await page.getByRole('link',{name:'返回搜索结果',exact:true}).click();await expect(calendarLink).toBeVisible();
   const keyword=page.getByLabel('搜索标题与正文',{exact:true}),start=page.getByLabel('开始日期',{exact:true}),end=page.getByLabel('结束日期',{exact:true});
+  await expect(start).toBeHidden();
+  await page.getByRole('search').getByText('筛选',{exact:true}).click();
   await start.fill('2025-12-31');await end.fill('2026-01-01');
   await page.getByRole('search').getByRole('button',{name:'搜索',exact:true}).click();
   const december=page.getByRole('link',{name:'Synthetic December diary 查看原记录',exact:true});
@@ -221,6 +232,7 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
    await page.locator('header').getByRole('button',{name:'搜索本人记录',exact:true}).click();
    const dialog=page.getByRole('dialog',{name:'搜索本人记录',exact:true});
    await dialog.getByRole('searchbox',{name:'搜索标题与正文',exact:true}).fill('Archive month-day');
+   await dialog.getByText('筛选',{exact:true}).click();
    await dialog.getByLabel('同月同日',{exact:true}).fill('02-29');
    await dialog.getByRole('button',{name:'搜索',exact:true}).click();
    const next=dialog.getByRole('button',{name:'下一页',exact:true});
