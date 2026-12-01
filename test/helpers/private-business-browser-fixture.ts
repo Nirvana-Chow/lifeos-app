@@ -223,7 +223,8 @@ export async function readyHeading(page:Page,heading:string){
   await expect(page.getByRole('button',{name:'新建待办',exact:true})).toHaveCount(0);
   if(heading==='健康'||heading==='人物'){
    await expect(page.locator('[data-personal-record-module]').getByRole('alert')).toHaveText('此模块尚未开放。');
-   await expect(page.getByRole('button',{name:'新增'+heading,exact:true})).toBeDisabled();
+   if(heading==='健康')await expect(page.getByRole('button',{name:'新增身体测量',exact:true})).toBeDisabled();
+   else await expect(page.getByRole('button',{name:'新增人物',exact:true})).toHaveCount(0);
   }else if(heading==='财务'){
    await expect(page.getByRole('heading',{level:3,name:'财务记录尚未开放',exact:true})).toBeVisible();
    await expect(page.getByRole('button',{name:'记一笔',exact:true})).toBeDisabled();
