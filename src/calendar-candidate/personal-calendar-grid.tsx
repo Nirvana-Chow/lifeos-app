@@ -1,6 +1,6 @@
 'use client';
 
-import {useMemo} from 'react';
+import {useMemo,useRef} from 'react';
 import {Button} from '../ui-review/ui/button';
 import type {CalendarSnapshot} from './personal-client';
 import {calendarWeekStart, dateInCalendarZone, shiftCalendarDate, type CalendarOccurrence, type CalendarRecord} from './personal-projection';
@@ -31,14 +31,16 @@ function timing(record: CalendarRecord, day: string, zone: string) {
 
 type Item = {record: CalendarRecord; occurrence: CalendarOccurrence};
 
-export function PersonalCalendarGrid({snapshot, mode, day, today, selectDay, openRecord}: {
+export function PersonalCalendarGrid({snapshot, mode, day, today, selectDay, openRecord, blocked}: {
   snapshot: CalendarSnapshot;
   mode: 'month' | 'week';
   day: string;
   today: string | null;
   selectDay: (day: string) => void;
   openRecord: (record: CalendarRecord) => void;
+  blocked: boolean;
 }) {
+  const agendaHeading = useRef<HTMLHeadingElement>(null);
   const {from,to,timeZone} = snapshot.window;
   const start = mode === 'month' ? calendarWeekStart(from) : from;
   const weeks = mode === 'month' ? 6 : 1;
@@ -64,6 +66,13 @@ export function PersonalCalendarGrid({snapshot, mode, day, today, selectDay, ope
     return byDay;
   },[snapshot]);
   const selected = rows.get(day) ?? [];
+  const scheduledDates = mode === 'month'
+    ? [...rows].filter(([date]) => from <= date && date < to).sort(([a],[b]) => a.localeCompare(b))
+    : [];
+  function showDate(date: string) {
+    selectDay(date);
+    requestAnimationFrame(() => agendaHeading.current?.focus());
+  }
   return <div className={s.view}>
     <table className={s.calendar} aria-label={mode === 'month' ? from.slice(0,7) + ' 月历' : from + ' 起的周历'}>
       <thead><tr>{weekdays.map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
@@ -82,8 +91,24 @@ export function PersonalCalendarGrid({snapshot, mode, day, today, selectDay, ope
         </td>;
       })}</tr>)}</tbody>
     </table>
+    {mode === 'month' && <section className={s.monthDates} aria-labelledby="calendar-scheduled-dates">
+      <header>
+        <h3 id="calendar-scheduled-dates">本月有日程的日期</h3>
+        <Button variant="outline" type="button" disabled={blocked}
+          onClick={() => showDate(shiftCalendarDate(to,-1))}>月底</Button>
+      </header>
+      {scheduledDates.length ? <ul role="list">
+        {scheduledDates.map(([date, items]) => <li key={date}>
+          <Button className={s.monthDate} variant="outline" type="button" disabled={blocked}
+            aria-pressed={day === date} onClick={() => showDate(date)}>
+            <time dateTime={date}>{Number(date.slice(5,7))}月{Number(date.slice(8))}日</time>
+            <small>{items.length} 条</small>
+          </Button>
+        </li>)}
+      </ul> : <p>当前筛选下，本月没有日程。</p>}
+    </section>}
     {day >= from && day < to && <section className={s.agenda} aria-label="所选日期日程">
-      <header><h3><time dateTime={day}>{day}</time></h3><span>{timeZone} · {selected.length} 条</span></header>
+      <header><h3 ref={agendaHeading} tabIndex={-1}><time dateTime={day}>{day}</time></h3><span>{timeZone} · {selected.length} 条</span></header>
       {selected.length ? <ul>{selected.map(({record,occurrence}) => <li key={occurrence.occurrenceId}>
         <span>{timing(record,day,timeZone)}</span>
         <Button variant="ghost" type="button" onClick={() => openRecord(record)}>{record.fields.title}</Button>
