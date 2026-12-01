@@ -1,7 +1,7 @@
 'use client';
 import {useId,useMemo,useState} from 'react';
 import {BookOpen,Camera,Clapperboard,Music2,Tv} from 'lucide-react';
-import {isManualOnlyMediaKind,mediaStates,type MediaState} from './domain';
+import {mediaStates,type MediaState} from './domain';
 import {projectMediaBoard,mediaKindLabels,mediaKindFilterLabels,mediaStateLabel,mediaProgressLabel,mediaProgressPercent,type MediaEntry,type MediaKindFilter} from './projection';
 import styles from './media.module.css';
 const icons={book:BookOpen,film:Clapperboard,series:Tv,music:Music2,photography:Camera};
@@ -26,7 +26,7 @@ export function MediaBoard({records,onOpenRecord,onMoveRecord,disabled=false,sho
     {progress&&<p className={styles.progressText}>{progress}</p>}{percent!==null&&<progress className={styles.progress} aria-label={`${record.fields.title}进度`} max={100} value={percent}/>}
     {p.rating!==null&&<p className={styles.rating}>个人评分 {p.rating} / 10</p>}
     {p.finishedOn&&<p className={styles.date}>完成于 {p.finishedOn}</p>}
-    {onMoveRecord&&<label className={styles.move}>更新状态<select aria-label={`${record.fields.title}的状态`} disabled={disabled||record.readOnly||isManualOnlyMediaKind(p.mediaKind)} value={p.state} onChange={event=>onMoveRecord(record.id,event.target.value as MediaState)}>{mediaStates.map(state=><option key={state} value={state}>{mediaStateLabel(p.mediaKind,state)}</option>)}</select></label>}
+    {onMoveRecord&&<label className={styles.move}>更新状态<select aria-label={`${record.fields.title}的状态`} disabled={disabled} value={p.state} onChange={event=>onMoveRecord(record.id,event.target.value as MediaState)}>{mediaStates.map(state=><option key={state} value={state}>{mediaStateLabel(p.mediaKind,state)}</option>)}</select></label>}
    </li>;})}</ul>}
   </section>)}</div>}
  </section>;
