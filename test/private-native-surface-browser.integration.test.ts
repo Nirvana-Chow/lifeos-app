@@ -31,14 +31,17 @@ export default function Page(){const path=usePathname();if(path.endsWith('/healt
  let output='';const collect=(chunk:Buffer)=>{output=(output+String(chunk)).slice(-3000);};child.stdout.on('data',collect);child.stderr.on('data',collect);
  const origin=await new Promise<string>((accept,reject)=>{const timer=setTimeout(()=>reject(Error('fixture-start-timeout')),30000);const check=()=>{const match=output.match(/http:\/\/127\.0\.0\.1:\d+/);if(match){clearTimeout(timer);child.stdout.off('data',check);accept(match[0]);}};child.stdout.on('data',check);child.once('exit',()=>{clearTimeout(timer);reject(Error('fixture-start-exit'));});check();});
  browserServer=await chromium.launchServer({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});browserProcess=trackAuthThemeProcess(browserServer.process());browser=await chromium.connect(browserServer.wsEndpoint());
+ const isOverviewMemosRead=(request:{url:string;pageUrl:string})=>request.url===origin+recentMemosPath&&request.pageUrl===origin+'/personal';
  for(const [width,theme] of [[1365,'light'],[390,'dark']] as const){
-  const page=await browser.newPage({viewport:{width,height:900},colorScheme:theme}),requests:{method:string;path:string;pagePath:string}[]=[],errors:string[]=[];
+  const page=await browser.newPage({viewport:{width,height:900},colorScheme:theme}),requests:{method:string;url:string;pageUrl:string}[]=[],errors:string[]=[];
   page.setDefaultTimeout(5000);page.on('pageerror',error=>errors.push(error.message));
   await page.route('**/api/platform/**',async route=>{
-   const request=route.request(),path=new URL(request.url()).pathname;
-   requests.push({method:request.method(),path,pagePath:new URL(request.frame().url()).pathname});
-   if(request.method()!=='GET')return route.abort();
-   if(path===recentMemosPath)return route.fulfill({json:{scope:'recent-memos-v1',ownerId:'personal-review-user',spaceId:'personal-review-space',rows:[],classificationPending:false}});
+   const request=route.request();
+   const observed={method:request.method(),url:request.url(),pageUrl:request.frame().url()};
+   requests.push(observed);
+   if(observed.method!=='GET'||new URL(observed.url).origin!==origin)return route.abort();
+   if(isOverviewMemosRead(observed))return route.fulfill({json:{scope:'recent-memos-v1',ownerId:'personal-review-user',spaceId:'personal-review-space',rows:[],classificationPending:false}});
+   const path=new URL(observed.url).pathname;
    const body=path==='/api/platform/personal/status'?{scope:'personal-manual-candidate',ownerId:'personal-review-user',spaceId:'personal-review-space',storageVerified:true,storageReviewEnabled:true,writable:true,allowedTypes:['todo','journal','project','domain','topic']}:path==='/api/platform/personal/finance/status'?{scope:'personal-finance-v1',configured:false,writable:false}:path==='/api/platform/personal/calendar/status'?{scope:'personal-calendar-v1',configured:false,writable:false}:null;
    if(!body)return route.abort();
    await route.fulfill({status:200,headers:{'cache-control':'private, no-store'},json:body});
@@ -54,9 +57,9 @@ export default function Page(){const path=usePathname();if(path.endsWith('/healt
    await page.reload({waitUntil:'domcontentloaded'});await readyHeading(page,heading);
   }
   assert.deepEqual(errors,[]);assert.ok(requests.length>0);assert.ok(requests.every(request=>request.method==='GET'));
-  await expect.poll(()=>requests.some(request=>request.pagePath==='/personal'&&request.path===recentMemosPath)).toBe(true);
-  const unexpectedReads=requests.filter(request=>!request.path.endsWith('/status')&&
-   !(request.pagePath==='/personal'&&request.path===recentMemosPath));
+  await expect.poll(()=>requests.some(isOverviewMemosRead)).toBe(true);
+  const unexpectedReads=requests.filter(request=>!isOverviewMemosRead(request)&&
+   !(new URL(request.url).origin===origin&&new URL(request.url).pathname.endsWith('/status')));
   assert.deepEqual(unexpectedReads,[],'closed surfaces must not request business snapshots');
   const ownerId='personal-review-user',spaceId='personal-review-space',ownerEmail='synthetic@example.test';
   const sourcePin={accountId:'synthetic-account',calendarId:'ordinary',identityEpoch:'one'};
