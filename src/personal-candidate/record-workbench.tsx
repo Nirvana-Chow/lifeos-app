@@ -96,6 +96,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  const [editor,setEditor]=useState<{entry:PublicEntry|null;fields:RecordFields;initial:string;fromNovelShelf?:boolean;thought?:true;thoughtNeedsReview?:boolean;thoughtNeedsAuthorization?:boolean}|null>(null),[history,setHistory]=useState<PublicEntry[]>([]),[mutation,setMutation]=useState<PersonalState|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  const draftCache=useRef<{scope:string;editor:NonNullable<typeof editor>;history:PublicEntry[]}|null>(null);
  const root=useRef<HTMLDivElement>(null),journalBody=useRef<HTMLTextAreaElement>(null),session=useRef<PersonalMutationSession|null>(null),current=useRef<Status|null>(null),generation=useRef(0),editorRef=useRef(editor),busyRef=useRef(false);editorRef.current=editor;busyRef.current=busy;
+ const personCreateTrigger=useRef<HTMLButtonElement|null>(null);
  const health=useHealthBrowse(type==='health',root);
  const exerciseDetail=useRef<{id:string;scope:string;url:string}|null>(null);
  const exerciseTrigger=useRef<string|null>(null),exerciseClosePending=useRef(false);
@@ -431,7 +432,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   },journalAutosaveDelayMs);
   return cancelAutosaveTimer;
  },[writeJournal,type,journalAutosave,journalComposing,editor,verified,status,blocked,journalRevisionChanged,mutation?.phase]);
- function create(kind?:PortfolioKind){
+ function create(kind?:PortfolioKind,trigger?:HTMLButtonElement){
   if(blocked||awaitingJournalDay||!status?.writable||!leave())return;
   const fields=type==='health'?emptyHealthFields(health.kind,zone()):careerSection==='resume'?emptyRecordFields('career',zone(),'resume'):fresh(type,kind);
   if(type==='journal'&&writeJournal&&journalDay)fields.occurredOn=journalDay;
@@ -446,6 +447,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     fields.personal=personal;
    }
   }
+  if(type==='person')personCreateTrigger.current=trigger??null;
   setEditor({entry:null,fields,initial:JSON.stringify(fields),fromNovelShelf:type==='media'&&mediaKind==='novel'});
   setHistory([]);
   setNotice('');
@@ -543,11 +545,10 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
      {group.options.map(([kind,label])=><option key={kind} value={kind}>{label}</option>)}
     </optgroup>)}
    </select></label>}
-   {type==='person'&&<div className={s.views} aria-label="人物视图"><Button variant={view==='table'?'secondary':'ghost'} aria-pressed={view==='table'} disabled={!status} onClick={()=>{setLinkedProfile(undefined);setView('table');}}>人物列表</Button><Button variant={view==='overview'?'secondary':'ghost'} aria-pressed={view==='overview'} disabled={!status} onClick={()=>setView('overview')}>人物概览</Button></div>}{type==='health'&&status&&<HealthViewControls section={health.section} view={health.view} onView={health.setView}/>}{['media','career','portfolio'].includes(type)&&<div className={s.views} aria-label="视图"><Button variant={view==='table'?'secondary':'ghost'} onClick={()=>setView('table')}>表格</Button>{type!=='portfolio'&&careerSection!=='resume'&&<Button variant={view==='board'?'secondary':'ghost'} onClick={()=>setView('board')}>{type==='career'?'求职看板':'看板'}</Button>}{type==='career'&&careerSection!=='career'&&<Button variant={view==='resume'?'secondary':'ghost'} onClick={()=>setView('resume')}>简历</Button>}{type==='portfolio'&&<Button variant={view==='overview'?'secondary':'ghost'} onClick={()=>setView('overview')}>概览</Button>}</div>}<Button variant="outline" disabled={blocked||dirty} onClick={()=>void refresh()}>刷新</Button>{type==='person'?status?.writable&&<details className={s.personActions}><summary>更多操作</summary><Button type="button" variant="ghost" size="sm" disabled={blocked} onClick={event=>{
-   const disclosure=event.currentTarget.closest('details');
-   if(disclosure){disclosure.open=false;disclosure.querySelector('summary')?.focus();}
-   create();
-  }}>新增人物</Button></details>:<Button disabled={!status?.writable||blocked||awaitingJournalDay||(type==='media'&&(mediaKind==='music'||mediaKind==='photography'))} onClick={()=>create()}>新增{type==='health'?healthKindLabels[health.kind]:title}</Button>}</div>;
+   {type==='person'&&<div className={s.views} aria-label="人物视图"><Button variant={view==='table'?'secondary':'ghost'} aria-pressed={view==='table'} disabled={!status} onClick={()=>{setLinkedProfile(undefined);setView('table');}}>人物列表</Button><Button variant={view==='overview'?'secondary':'ghost'} aria-pressed={view==='overview'} disabled={!status} onClick={()=>setView('overview')}>人物概览</Button></div>}{type==='health'&&status&&<HealthViewControls section={health.section} view={health.view} onView={health.setView}/>}{['media','career','portfolio'].includes(type)&&<div className={s.views} aria-label="视图"><Button variant={view==='table'?'secondary':'ghost'} onClick={()=>setView('table')}>表格</Button>{type!=='portfolio'&&careerSection!=='resume'&&<Button variant={view==='board'?'secondary':'ghost'} onClick={()=>setView('board')}>{type==='career'?'求职看板':'看板'}</Button>}{type==='career'&&careerSection!=='career'&&<Button variant={view==='resume'?'secondary':'ghost'} onClick={()=>setView('resume')}>简历</Button>}{type==='portfolio'&&<Button variant={view==='overview'?'secondary':'ghost'} onClick={()=>setView('overview')}>概览</Button>}</div>}<Button variant="outline" disabled={blocked||dirty} onClick={()=>void refresh()}>刷新</Button>
+   {type==='person'
+    ?status?.writable===true&&verified!==false&&<Button type="button" disabled={blocked} onClick={event=>create(undefined,event.currentTarget)}>新增人物</Button>
+    :<Button disabled={!status?.writable||blocked||awaitingJournalDay||(type==='media'&&(mediaKind==='music'||mediaKind==='photography'))} onClick={()=>create()}>新增{type==='health'?healthKindLabels[health.kind]:title}</Button>}</div>;
  const recovery=mutation?.phase==='uncertain'&&<div className={s.recovery}>
   {mutation.pending?<Button type="button" variant="outline" disabled={!mayRetry(mutation.pending.type)}
    onClick={()=>void retry()}>继续上次保存（{recordLabels[mutation.pending.type]}）</Button>:<p>保留的请求无法核对，请保留当前页面。</p>}
@@ -578,7 +579,16 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    {thoughtRequested&&status&&!blocked&&!thoughtLaunched.current&&!thoughtAllowed&&
     <p role="status">当前没有新增思考权限。</p>}
   </div>{feedback}<details className={s.personActions}><summary>管理日记</summary>{toolbar}{records}</details></>:<>{toolbar}{feedback}{records}</>}
-  <Dialog open={!!editor&&verified!==false} onOpenChange={open=>{if(!open)closeEditor();}}><DialogContent container={root.current} className={s.dialog} showCloseButton={!blocked} onCloseAutoFocus={type==='health'?event=>{
+  <Dialog open={!!editor&&verified!==false} onOpenChange={open=>{if(!open)closeEditor();}}><DialogContent container={root.current} className={s.dialog} showCloseButton={!blocked} onCloseAutoFocus={event=>{
+   if(type==='person'){
+    const trigger=personCreateTrigger.current;
+    personCreateTrigger.current=null;
+    if(!trigger?.isConnected||trigger.disabled)return;
+    event.preventDefault();
+    trigger.focus({preventScroll:true});
+    return;
+   }
+   if(type!=='health')return;
    const id=exerciseTrigger.current;
    if(!id)return;
    event.preventDefault();
@@ -587,7 +597,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     if(editorRef.current)return;
     root.current?.querySelector<HTMLElement>('[data-exercise-record="'+CSS.escape(id)+'"]')?.focus({preventScroll:true});
    });
-  }:undefined}><DialogTitle>{editor?.entry?'编辑':'新增'}{editor?.thought?'思考':title}</DialogTitle><DialogDescription className={s.description}>{editor?.thought?'保存后可在最近思考和记录中查看。':careerSection==='resume'?'引用已保存的职业经历与项目成果，整理和预览简历版本。':recordModuleDescriptions[type]}</DialogDescription>{fields&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!status?.writable} className={s.form}><label>{type==='person'?'姓名':'标题'}<Input required maxLength={240} value={fields.title} onChange={event=>setFields({...fields,title:event.target.value})}/></label>{writeJournal&&type==='journal'&&!editor?.thought&&<Button type="button" variant="outline" size="sm" disabled={fields.text.length>0}
+  }}><DialogTitle>{editor?.entry?'编辑':'新增'}{editor?.thought?'思考':title}</DialogTitle><DialogDescription className={s.description}>{editor?.thought?'保存后可在最近思考和记录中查看。':careerSection==='resume'?'引用已保存的职业经历与项目成果，整理和预览简历版本。':recordModuleDescriptions[type]}</DialogDescription>{fields&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!status?.writable} className={s.form}><label>{type==='person'?'姓名':'标题'}<Input required maxLength={240} value={fields.title} onChange={event=>setFields({...fields,title:event.target.value})}/></label>{writeJournal&&type==='journal'&&!editor?.thought&&<Button type="button" variant="outline" size="sm" disabled={fields.text.length>0}
    onClick={()=>{
     if(fields.text.length>0)return;
     setFields({...fields,text:journalRoutineTemplate});

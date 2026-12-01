@@ -67,7 +67,7 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
  for(const type of modules)for(const [width,theme] of [[1365,'light'],[390,'dark']] as const){
   const page=await browser.newPage({viewport:{width,height:900},colorScheme:theme,timezoneId:'Asia/Shanghai',extraHTTPHeaders:type==='person'||type==='media'?{'x-fixture-owner':'confirmed'}:undefined}),errors:string[]=[],reads:string[]=[],writes:string[]=[];page.on('pageerror',error=>errors.push(error.message));page.on('dialog',dialog=>dialog.accept());
   const config:PersonalConfig={ownerId:'record-browser-owner',ownerEmail:'record@example.invalid',spaceId:'record-browser-space',databaseName:'lifeos_platform_test_local',allowedTypes:['todo','journal','project','domain','topic'],approval:'personal-manual-v1',baseURL:origin,healthEnabled:true,peopleEnabled:true,mediaEnabled:true,careerEnabled:true,portfolioEnabled:true};
-  let writable=true;
+  let writable=true,denyPersonStatus=false;
   const repo=new MemoryPort();repo.readCurrentSnapshot=async owner=>structuredClone([...repo.rows.values()].filter(row=>row.ownerId===owner));const service=new PersonalService(repo,config);
   const resumeIds:string[]=[];if(type==='career')for(const variant of ['A','B']){const result=await service.mutate(config.ownerId,'career',null,{spaceId:config.spaceId,confirmed:true,fields:{title:'Synthetic resume '+variant,text:'Internal saved resume '+variant,occurredOn:null,personal:emptyCareerPersonal('resume')}},'resume-fixture-'+variant);resumeIds.push(result.entry.id);}
   if(type==='media'){
@@ -86,7 +86,10 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    }
   }
   await page.route('**/*',async route=>{const request=route.request(),url=new URL(request.url());if(url.origin!==origin)return route.abort();if(url.pathname==='/api/platform/status'&&(type==='person'||type==='media'))return route.fulfill({status:200,json:{}});if(!url.pathname.startsWith('/api/platform/personal/'))return route.continue();const headers=new Headers(request.headers());headers.set('host',url.host);if(request.method()==='GET')reads.push(url.pathname);else writes.push(request.method());
-   if(url.pathname.endsWith('/status'))return route.fulfill({status:200,json:{...config,scope:'personal-manual-candidate',storageVerified:true,writable}});
+   if(url.pathname.endsWith('/status')){
+    if(type==='person'&&denyPersonStatus)return route.fulfill({status:403,json:{error:{message:'合成人物授权已失效。'}}});
+    return route.fulfill({status:200,json:{...config,scope:'personal-manual-candidate',storageVerified:true,writable}});
+   }
    try{const body=request.postData(),response=await handlePersonalRequest(new Request(url,{method:request.method(),headers,...(body?{body}:{})}),config.ownerId,origin,service,{assertOwner:async()=>{},assertWritable:async()=>{}});assert.ok(response);return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});}catch(error:any){return route.fulfill({status:error.status??503,json:{error:{code:error.code??'UNAVAILABLE',message:error.message}}});}
   });
   if(type==='health'){
@@ -98,14 +101,20 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
   if(type==='person'){
    await expect(page.getByRole('button',{name:'人物概览',exact:true})).toHaveAttribute('aria-pressed','true');
    await expect(page.getByRole('region',{name:'人物概览'}).getByText('暂无已确认人物。')).toBeVisible();
+   const add=page.getByRole('button',{name:'新增人物',exact:true});
+   await expect(add).toBeVisible();
+   await expect(page.locator('summary').filter({hasText:'更多操作'})).toHaveCount(0);
+   await add.focus();
+   await page.keyboard.press('Enter');
+   const creation=page.getByRole('dialog',{name:'新增人物',exact:true});
+   await expect(creation.getByLabel('姓名',{exact:true})).toBeFocused();
+   await page.keyboard.press('Escape');
+   await expect(creation).toHaveCount(0);
+   await expect(add).toBeFocused();
+   assert.deepEqual(writes,[]);
    await page.getByRole('button',{name:'人物列表',exact:true}).click();
    await expect(page.getByRole('cell',{name:'暂无已确认人物。'})).toBeVisible();
-   await expect(page.getByRole('button',{name:'新增人物',exact:true})).toHaveCount(0);
-   const more=page.locator('summary').filter({hasText:'更多操作'});
-   await more.focus();
-   await page.keyboard.press('Enter');
-   await page.keyboard.press('Tab');
-   await expect(page.getByRole('button',{name:'新增人物',exact:true})).toBeFocused();
+   await expect(add).toBeVisible();
   }
   if(type==='media'){
    if(width>1000){
@@ -239,12 +248,10 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
     await expect(overview.getByRole('heading',{name:namesake,exact:true})).toHaveCount(1);
     await expect(detail).toHaveAttribute('aria-label',label!);
     await search.focus();
-    for(const name of ['人物列表','人物概览','刷新']){
+    for(const name of ['人物列表','人物概览','刷新','新增人物']){
      await page.keyboard.press('Tab');
      await expect(page.getByRole('button',{name,exact:true})).toBeFocused();
     }
-    await page.keyboard.press('Tab');
-    await expect(page.locator('summary').filter({hasText:'更多操作'})).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(detail).toBeFocused();
     await page.keyboard.press('Enter');
@@ -292,6 +299,15 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    await expect(page.getByRole('button',{name:'新增人物',exact:true})).toHaveCount(0);
    await expect(page.getByRole('region',{name:'人物概览'}).getByText('合成关系乙',{exact:true})).toBeVisible();
    assert.deepEqual(writes,['POST','PATCH']);
+   denyPersonStatus=true;
+   await page.getByRole('button',{name:'刷新',exact:true}).click();
+   await expect(page.getByRole('alert').filter({hasText:'合成人物授权已失效。'})).toBeVisible();
+   await expect(page.getByRole('button',{name:'新增人物',exact:true})).toHaveCount(0);
+   await expect(overview).toHaveCount(0);
+   assert.deepEqual(writes,['POST','PATCH']);
+   denyPersonStatus=false;
+   await page.getByRole('button',{name:'刷新',exact:true}).click();
+   await expect(overview.getByText('合成关系乙',{exact:true})).toBeVisible();
 
    await page.screenshot({path:join(evidence,type+'-'+width+'-'+theme+'.png'),fullPage:true});
    const account=page.getByRole('button',{name:'账号与更多操作',exact:true});
