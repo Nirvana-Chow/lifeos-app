@@ -1,20 +1,21 @@
 'use client';
 import type {PublicEntry} from '../platform/contracts';
 import {RelationFields} from '../personal-candidate/relation-fields';
-import {mediaKinds,mediaStates,mediaProviders,type MediaPersonal,type MediaKind} from './domain';
-import {mediaKindLabels,mediaStateLabels} from './projection';
+import {mediaKinds,mediaStates,mediaProviders,isManualOnlyMediaKind,type MediaPersonal,type MediaKind} from './domain';
+import {mediaKindLabels,mediaStateLabel} from './projection';
 import styles from './media.module.css';
 const providerLabels={manual:'手动来源',openlibrary:'Open Library（书籍资料）',tmdb:'TMDB（手动链接）',imdb:'IMDb（手动链接）',douban:'豆瓣（手动链接）'};
 const numeric=(value:string)=>value===''?null:Number(value);
 export function MediaFields({value,onChange,options,disabled=false}:{value:MediaPersonal;onChange:(value:MediaPersonal)=>void;options:Record<string,PublicEntry[]>;disabled?:boolean}){
+ const manualOnly=isManualOnlyMediaKind(value.mediaKind);
  function changeKind(kind:MediaKind){const progress=value.progress.unit==='percent'?value.progress:{current:null,total:null,unit:null};onChange({...value,mediaKind:kind,isbn:kind==='book'?value.isbn:null,progress,external:value.external.provider==='manual'?value.external:{provider:'manual',id:null,url:null}});}
  return <fieldset disabled={disabled} className={styles.fields}>
-  <legend>阅读 / 观影</legend>
+  <legend>{manualOnly?mediaKindLabels[value.mediaKind]:'阅读 / 观影'}</legend>
   <div className={styles.grid}>
    <label>作品类型<select name="mediaKind" value={value.mediaKind} onChange={event=>changeKind(event.target.value as MediaKind)}>{mediaKinds.map(kind=><option key={kind} value={kind}>{mediaKindLabels[kind]}</option>)}</select></label>
-   <label>阅读 / 观看状态<select name="mediaState" value={value.state} onChange={event=>onChange({...value,state:event.target.value as MediaPersonal['state']})}>{mediaStates.map(state=><option key={state} value={state}>{mediaStateLabels[state]}</option>)}</select></label>
+   <label>{manualOnly?'记录状态':'阅读 / 观看状态'}<select name="mediaState" value={value.state} onChange={event=>onChange({...value,state:event.target.value as MediaPersonal['state']})}>{mediaStates.map(state=><option key={state} value={state}>{mediaStateLabel(value.mediaKind,state)}</option>)}</select></label>
   </div>
-  <label>{value.mediaKind==='book'?'作者':'导演 / 创作者'}（每行一位）<textarea name="mediaCreators" rows={2} maxLength={4820} value={value.creators.join('\n')} onChange={event=>onChange({...value,creators:event.target.value.split('\n')})}/></label>
+  <label>{value.mediaKind==='book'?'作者':value.mediaKind==='photography'?'摄影者':manualOnly?'创作者':'导演 / 创作者'}（每行一位）<textarea name="mediaCreators" rows={2} maxLength={4820} value={value.creators.join('\n')} onChange={event=>onChange({...value,creators:event.target.value.split('\n')})}/></label>
   <div className={styles.grid}>
    <label>开始日期<input name="mediaStartedOn" type="date" value={value.startedOn??''} onChange={event=>onChange({...value,startedOn:event.target.value||null})}/></label>
    <label>完成日期<input name="mediaFinishedOn" type="date" value={value.finishedOn??''} onChange={event=>onChange({...value,finishedOn:event.target.value||null})}/></label>
@@ -30,10 +31,10 @@ export function MediaFields({value,onChange,options,disabled=false}:{value:Media
   </div></details>
   <details><summary>作品来源与关联</summary><div className={styles.detailBody}>
    {value.mediaKind==='book'&&<label>ISBN<input name="mediaISBN" maxLength={40} inputMode="text" value={value.isbn??''} onChange={event=>onChange({...value,isbn:event.target.value||null})}/></label>}
-   <label>资料来源<select name="mediaProvider" value={value.external.provider} onChange={event=>onChange({...value,external:{provider:event.target.value as MediaPersonal['external']['provider'],id:null,url:null}})}>{mediaProviders.filter(provider=>provider==='manual'||provider==='douban'||(value.mediaKind==='book'?provider==='openlibrary':provider==='tmdb'||provider==='imdb')).map(provider=><option key={provider} value={provider}>{providerLabels[provider]}</option>)}</select></label>
+   <label>资料来源<select name="mediaProvider" value={value.external.provider} onChange={event=>onChange({...value,external:{provider:event.target.value as MediaPersonal['external']['provider'],id:null,url:null}})}>{mediaProviders.filter(provider=>provider==='manual'||!manualOnly&&(provider==='douban'||(value.mediaKind==='book'?provider==='openlibrary':provider==='tmdb'||provider==='imdb'))).map(provider=><option key={provider} value={provider}>{providerLabels[provider]}</option>)}</select></label>
    <label>来源标识<input name="mediaExternalId" maxLength={120} value={value.external.id??''} onChange={event=>onChange({...value,external:{...value.external,id:event.target.value||null}})}/></label>
    <label>作品来源网址<input name="mediaExternalURL" type="url" maxLength={2048} value={value.external.url??''} onChange={event=>onChange({...value,external:{...value.external,url:event.target.value||null}})}/></label>
-   <p className={styles.hint}>来源链接用于保留出处。当前不会自动读取第三方账号或同步已读、已看记录。</p>
+   <p className={styles.hint}>{manualOnly?'来源链接用于保留出处。':'来源链接用于保留出处。当前不会自动读取第三方账号或同步已读、已看记录。'}</p>
    <RelationFields value={value.links} options={options} onChange={links=>onChange({...value,links})}/>
   </div></details>
  </fieldset>;

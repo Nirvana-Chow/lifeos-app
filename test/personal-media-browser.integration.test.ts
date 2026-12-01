@@ -30,5 +30,29 @@ export default function Page(){const [fields,setFields]=useState<MediaPersonalFi
  await page.getByLabel('作品名称',{exact:true}).fill('内部合成电影');await page.getByRole('combobox',{name:'作品类型',exact:true}).selectOption('film');await page.getByRole('combobox',{name:'阅读 / 观看状态',exact:true}).selectOption('wish');await page.getByRole('button',{name:'内部添加',exact:true}).click();await page.getByRole('combobox',{name:'筛选作品',exact:true}).selectOption('book');await expect(page.getByRole('button',{name:'打开作品：内部合成电影',exact:true})).toHaveCount(0);await page.getByRole('combobox',{name:'筛选作品',exact:true}).selectOption('all');await page.getByLabel('搜索作品',{exact:true}).fill('电影');await expect(page.getByRole('button',{name:'打开作品：内部合成书籍',exact:true})).toHaveCount(0);await page.getByLabel('搜索作品',{exact:true}).fill('');
  await mkdir(join(source,'.review-results'),{recursive:true});await page.screenshot({path:join(source,'.review-results/personal-media-desktop-light.png'),fullPage:true});
  await page.setViewportSize({width:390,height:844});await page.evaluate(()=>{document.documentElement.dataset.lifeosTheme='dark';});const facts=await page.getByRole('combobox',{name:'阅读 / 观看状态',exact:true}).evaluate(node=>({font:parseFloat(getComputedStyle(node).fontSize),height:node.getBoundingClientRect().height}));assert.ok(facts.font>=16&&facts.height>=44,JSON.stringify(facts));assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await page.screenshot({path:join(source,'.review-results/personal-media-mobile-dark.png'),fullPage:true});
+ const kindSelector=page.getByRole('combobox',{name:'作品类型',exact:true});
+ await page.getByText('作品来源与关联',{exact:true}).click();
+ for(const [kind,title] of [['music','内部合成音乐'],['photography','内部合成摄影']] as const){
+  await kindSelector.selectOption(kind);
+  await page.getByLabel('作品名称',{exact:true}).fill(title);
+  const state=page.getByRole('combobox',{name:'记录状态',exact:true});
+  await expect(state.getByRole('option',{name:'未开始',exact:true})).toHaveCount(1);
+  await state.selectOption('wish');
+  const provider=page.getByRole('combobox',{name:'资料来源',exact:true});
+  await expect(provider.getByRole('option')).toHaveCount(1);
+  await expect(provider).toHaveValue('manual');
+  await page.getByLabel('作品来源网址',{exact:true}).fill('https://example.invalid/reference');
+  await page.getByRole('button',{name:'内部添加',exact:true}).click();
+  await page.getByRole('combobox',{name:'筛选作品',exact:true}).selectOption(kind);
+  const action=page.getByRole('button',{name:'打开作品：'+title,exact:true});
+  await expect(action).toBeVisible();
+  await action.click();
+  const results=JSON.parse(await page.getByLabel('内部已保存字段',{exact:true}).innerText());
+  const current=results.find((record:{fields:{title:string}})=>record.fields.title===title);
+  assert.equal(current.fields.personal.mediaKind,kind);
+  assert.equal(current.fields.personal.external.url,'https://example.invalid/reference');
+ }
+ await kindSelector.selectOption('film');
+ await page.getByRole('combobox',{name:'筛选作品',exact:true}).selectOption('all');
  await page.getByLabel('只读验证',{exact:true}).check();await expect(page.getByRole('combobox',{name:'阅读 / 观看状态',exact:true})).toBeDisabled();await expect(page.getByRole('combobox',{name:'内部合成书籍的状态',exact:true})).toBeDisabled();await expect(page.getByRole('button',{name:'打开作品：内部合成书籍',exact:true})).toBeEnabled();assert.deepEqual(errors,[]);
 });

@@ -153,11 +153,44 @@ test('record discovery exposes discriminated metadata, nullable dates, pins and 
 
 test('new record alternatives construct complete writes from their advertised schema',async()=>{
  const f=await fixture();try{
-  for(const [suffix,discriminator,want] of [['Media','mediaKind',['book','film','series']],['Career','careerKind',['education','employment','achievement','resume','opportunity']],['Portfolio','portfolioKind',['account','asset','investment']]] as const){
+  for(const [suffix,discriminator,want] of [['Media','mediaKind',['book','film','series','music','photography']],['Career','careerKind',['education','employment','achievement','resume','opportunity']],['Portfolio','portfolioKind',['account','asset','investment']]] as const){
    const descriptor=f.descriptors.find(op=>op.id==='create'+suffix)!;assert.ok(descriptor,'new type must be advertised');
    const branches=descriptor.inputSchema.properties.fields.properties.personal.oneOf;
    assert.deepEqual(branches.map((s:Schema)=>s.properties[discriminator].const),want);
    for(const branch of branches){const args=fromSchema(descriptor.inputSchema);args.fields.personal=fromSchema(branch);args.idempotencyKey='synthetic-new-'+args.fields.personal[discriminator];assertMatches(descriptor.inputSchema,args);const result=await f.client.callTool({name:'lifeos_call',arguments:{operationId:descriptor.id,arguments:args}});assert.equal(result.isError,false,JSON.stringify(result));assert.equal((result.structuredContent as any).readback.ok,true);}
+  }
+ }finally{await f.close();}
+});
+
+test('manual media kinds keep the existing discovery scopes and independent current-record readback',async()=>{
+ const f=await fixture();try{
+  const call=async(operationId:string,args:unknown)=>
+   (await f.client.callTool({name:'lifeos_call',arguments:{operationId,arguments:args}})).structuredContent as any;
+  const create=f.descriptors.find(op=>op.id==='createMedia')!.inputSchema;
+  const update=f.descriptors.find(op=>op.id==='updateMedia')!.inputSchema;
+  const alternatives=create.properties.fields.properties.personal.oneOf as Schema[];
+  for(const kind of ['music','photography']){
+   const branch=alternatives.find(option=>option.properties.mediaKind.const===kind);
+   assert.ok(branch);
+   const fields={...fromSchema(create).fields,personal:fromSchema(branch)};
+   fields.personal.external={provider:'manual',id:null,url:'https://example.invalid/owner-reference'};
+   const invalid={...fields,personal:{...fields.personal,external:{provider:'douban',id:'123',url:null}}};
+   assert.equal(validator.getValidator(create)({fields:invalid,idempotencyKey:'invalid-'+kind}).valid,false);
+   assert.equal(validator.getValidator(update)({id:'00000000-0000-4000-8000-000000000001',fields:invalid,expectedRevision:1,idempotencyKey:'invalid-update-'+kind}).valid,false);
+   assert.equal(f.writes.length,kind==='music'?0:2);
+   const saved=await call('createMedia',{fields,idempotencyKey:'synthetic-manual-create-'+kind});
+   assert.equal(saved.ok,true);
+   const entry=saved.readback.data.entry;
+   assert.equal(entry.fields.personal.mediaKind,kind);
+   const args={id:entry.id,fields:{...entry.fields,text:'Updated synthetic '+kind},expectedRevision:entry.revision,idempotencyKey:'synthetic-manual-update-'+kind};
+   assertMatches(update,args);
+   const edited=await call('updateMedia',args);
+   assert.equal(edited.ok,true);
+   assert.equal(edited.readback.ok,true);
+   assert.equal(edited.readback.data.entry.revision,2);
+   assert.equal(edited.readback.data.entry.sourceId,entry.sourceId);
+   const current=await call('getMedia',{id:entry.id});
+   assert.deepEqual(current.data.entry,edited.readback.data.entry);
   }
  }finally{await f.close();}
 });

@@ -1,11 +1,12 @@
 import {object,PlatformError,validateId,validateRevision} from '../platform/domain.ts';
 import {validateCalendarDate} from '../calendar-candidate/domain.ts';
 
-export const mediaKinds=['book','film','series'] as const;
+export const mediaKinds=['book','film','series','music','photography'] as const;
 export const mediaStates=['wish','in_progress','completed','paused'] as const;
 export const mediaProviders=['manual','openlibrary','tmdb','imdb','douban'] as const;
 export type MediaKind=typeof mediaKinds[number];
 export type MediaState=typeof mediaStates[number];
+export const isManualOnlyMediaKind=(kind:MediaKind)=>kind==='music'||kind==='photography';
 export type MediaReference={id:string;sourceId:string;revision:number};
 export type MediaLinks={project:MediaReference|null;domain:MediaReference|null;topics:MediaReference[]};
 export type MediaPersonal={
@@ -32,6 +33,7 @@ function reference(value:unknown):MediaReference|null{if(value===null)return nul
 function links(value:unknown):MediaLinks{const v=complete(value,['project','domain','topics']);if(!Array.isArray(v.topics)||v.topics.length>20)return invalid('关联主题最多20个。');const topics=v.topics.map(value=>reference(value)??invalid('主题引用无效。'));if(new Set(topics.map(pin=>pin.id)).size!==topics.length)return invalid('关联主题不能重复。');return{project:reference(v.project),domain:reference(v.domain),topics};}
 function external(value:unknown,kind:MediaKind):MediaPersonal['external']{
  const v=complete(value,['provider','id','url']);if(!mediaProviders.includes(v.provider as any))return invalid('请选择支持的资料来源。');const provider=v.provider as MediaPersonal['external']['provider'],id=nullableText(v.id,120),url=nullableText(v.url,2048);
+ if(isManualOnlyMediaKind(kind)&&provider!=='manual')return invalid('音乐和摄影仅支持手工来源。');
  if(provider==='openlibrary'&&kind!=='book'||(provider==='tmdb'||provider==='imdb')&&kind==='book')return invalid('资料来源与作品类型不一致。');
  const patterns={openlibrary:/^OL\d+[WM]$/,tmdb:/^\d+$/,imdb:/^tt\d+$/,douban:/^\d+$/};if(id&&provider!=='manual'&&!patterns[provider].test(id))return invalid('来源标识格式无效。');
  if(url){let parsed:URL;try{parsed=new URL(url);}catch{return invalid('请填写完整的作品来源网址。');}if(!['https:','http:'].includes(parsed.protocol)||parsed.username||parsed.password)return invalid('作品网址只接受无登录信息的 HTTP(S) 链接。');

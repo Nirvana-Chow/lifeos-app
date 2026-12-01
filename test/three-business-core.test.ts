@@ -80,6 +80,42 @@ test('owner HTTP create update snapshot and history reuse the shared service for
   assert.equal((await send(type+'/'+id)).body.entry.revision,2);assert.deepEqual((await send(type+'/'+id+'/history')).body.items.map((row:{revision:number})=>row.revision),[2,1]);assert.equal((await send(type+'/snapshot')).body.total,1);
  }
 });
+test('owner HTTP media preserves manual music and photography across create, update and current readback',async()=>{
+ const {repo}=setup();
+ let ownerId:string=config.ownerId;
+ const handler=createPersonalPlatformHandler({repository:repo,sessions:{read:async()=>({userId:ownerId,email:config.ownerEmail})},config,storageVerified:true,assertWritable:async()=>{}});
+ const send=async(path:string,method='GET',input?:unknown)=>{
+  const response=await handler(new Request(config.baseURL+'/api/platform/personal/'+path,{
+   method,headers:{host:'three.example.test',origin:config.baseURL,'content-type':'application/json','idempotency-key':crypto.randomUUID()},
+   ...(input?{body:JSON.stringify(input)}:{})
+  }));
+  return{status:response.status,body:await response.json()};
+ };
+ for(const kind of ['music','photography'] as const){
+  const personal={...emptyMediaPersonal(kind),external:{provider:'manual' as const,id:null,url:'https://example.invalid/reference'}};
+  const before=snapshot(repo);
+  const rejected=await send('media','POST',body({...personal,external:{provider:'douban',id:'123',url:null}}));
+  assert.equal(rejected.status,400);
+  assert.deepEqual(snapshot(repo),before);
+  const created=await send('media','POST',body(personal));
+  assert.equal(created.status,201);
+  const entry=created.body.entry;
+  const path='media/'+entry.id;
+  const changed={...body(personal),fields:{...fields(personal),text:'Updated synthetic '+kind},expectedRevision:entry.revision};
+  assert.equal((await send(path,'PATCH',changed)).status,200);
+  const current=(await send(path)).body.entry;
+  assert.equal(current.revision,2);
+  assert.equal(current.source.id,entry.source.id);
+  assert.equal(current.draft.text,'Updated synthetic '+kind);
+  assert.deepEqual(current.draft.personal,personal);
+  ownerId='synthetic-foreign';
+  assert.equal((await send(path)).status,403);
+  ownerId=config.ownerId;
+  assert.equal((await send(path,'DELETE')).status,405);
+ }
+ assert.equal((await send('media/snapshot')).body.total,2);
+});
+
 test('new reference adapters preserve native organization pins and reject wrong owner space source or stale portfolio pins atomically',async()=>{
  const {repo,service,save}=setup(),project=await save('project',{type:'project',stage:'active',purpose:null,nextStep:'',domain:null,topics:[]});
  await save('media',{...emptyMediaPersonal(),links:{project:pin(project),domain:null,topics:[]}});

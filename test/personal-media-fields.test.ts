@@ -21,17 +21,17 @@ function component(file:string):Record<string,any>{
  },module,module.exports);
  return module.exports;
 }
-function findKind(node:unknown):React.ReactElement<any>|null{
+function findSelect(node:unknown,name:string):React.ReactElement<any>|null{
  if(!React.isValidElement(node))return null;
  const element=node as React.ReactElement<any>;
- if(element.type==='select'&&element.props.name==='mediaKind')return element;
- for(const child of React.Children.toArray(element.props.children)){const found=findKind(child);if(found)return found;}
+ if(element.type==='select'&&element.props.name===name)return element;
+ for(const child of React.Children.toArray(element.props.children)){const found=findSelect(child,name);if(found)return found;}
  return null;
 }
 const {MediaFields}=component('../src/personal-media/fields.tsx');
 function changeKind(value:MediaPersonal,kind:MediaKind):MediaPersonal{
  let changed:MediaPersonal|null=null;
- const tree=MediaFields({value,onChange:(next:MediaPersonal)=>{changed=next;},options:{}}),selector=findKind(tree);
+ const tree=MediaFields({value,onChange:(next:MediaPersonal)=>{changed=next;},options:{}}),selector=findSelect(tree,'mediaKind');
  assert.ok(selector,'the real MediaFields kind selector is available');
  selector.props.onChange({target:{value:kind}});
  assert.ok(changed,'the real MediaFields onChange emits the edited personal fields');
@@ -53,4 +53,20 @@ test('MediaFields clears Douban platform links when crossing book and film/serie
 test('MediaFields keeps inert manual source references when a work kind changes',()=>{
  const value:MediaPersonal={...domain.emptyMediaPersonal('book'),external:{provider:'manual',id:'owner-note',url:'https://example.invalid/owner-reference'}};
  const changed=changeKind(value,'film');assert.deepEqual(changed.external,value.external);assert.doesNotThrow(()=>domain.validateMediaPersonal(changed));
+});
+
+test('manual interest editors expose only the manual provider and preserve inert links between kinds',()=>{
+ const source={provider:'manual',id:'owner-note',url:'https://example.invalid/reference'} as const;
+ for(const kind of ['music','photography'] as const){
+  const draft=changeKind({...domain.emptyMediaPersonal('book'),external:source},kind);
+  const tree=MediaFields({value:draft,onChange:()=>{},options:{}});
+  const provider=findSelect(tree,'mediaProvider');
+  assert.ok(provider);
+  assert.deepEqual(React.Children.toArray(provider.props.children).map(node=>React.isValidElement<{value:string}>(node)?node.props.value:undefined),['manual']);
+  assert.equal(domain.validateMediaPersonal(draft).external.url,source.url);
+  const platform={...domain.emptyMediaPersonal('film'),external:{provider:'tmdb',id:'1',url:'https://www.themoviedb.org/movie/1'}} as const;
+  const changed=changeKind({...platform},kind);
+  assert.deepEqual(changed.external,{provider:'manual',id:null,url:null});
+  assert.doesNotThrow(()=>domain.validateMediaPersonal(changed));
+ }
 });
