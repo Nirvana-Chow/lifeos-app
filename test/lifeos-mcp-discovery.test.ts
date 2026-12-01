@@ -176,6 +176,11 @@ test('bridge preserves the published media schemas and refuses handcrafted new m
    assert.ok(descriptor);
    assert.equal(createHash('sha256').update(JSON.stringify(descriptor.inputSchema)).digest('hex'),hash,id);
   }
+  const discovery=await f.handler(new Request(origin+'/api/platform/agent/v2/capabilities',{
+   headers:{host:new URL(origin).host,authorization:'Bearer synthetic-injected-key'},
+  }));
+  assert.equal(discovery.status,200);
+  assert.equal((await discovery.json()).mediaWriteKinds,undefined);
   for(const kind of ['music','photography']){
    for(const operationId of ['createMedia','updateMedia']){
     const operation=agentOperations.find(op=>op.id===operationId)!;

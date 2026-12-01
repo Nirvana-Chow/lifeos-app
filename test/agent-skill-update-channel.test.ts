@@ -102,10 +102,10 @@ test('release advances beyond the previous published source sequence',()=>{
   assert.ok(Number.isSafeInteger(manifest.releaseSequence)&&manifest.releaseSequence>2026111404);
 });
 
-test('compatibility bridge retains the exact previously published Skill package',()=>{
+test('the media compatibility and write releases share a fixed Skill package',()=>{
  const release=buildSkillRelease();
  const manifest=JSON.parse(release.manifestBytes.toString());
- assert.equal(manifest.releaseSequence,2026120101);
- assert.equal(manifest.releaseId,'sha256:ccd512f763fb2ea26620fd5a2e55ddc3ad1d4290c487ccb3c226cdcf073356be');
- assert.equal(release.manifestSha256,'1498ffe9ee8addae966b93880e339b63c07d577cb89021285d4f4adac5e63f56');
+ assert.equal(manifest.releaseSequence,2026120201);
+ assert.equal(manifest.releaseId,'sha256:fee05b2c081dbdbbfd6478b875adbd21e53491d55d1cb800a5415fbcdcba3bdc');
+ assert.equal(release.manifestSha256,'52a0beb0a6c86ce016893ac9b69c60bddec2d389d675af2975b57ae24d6e4cd0');
 });
