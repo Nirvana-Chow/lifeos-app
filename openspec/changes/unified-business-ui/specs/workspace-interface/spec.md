@@ -29,13 +29,13 @@ The system SHALL resolve registered business destinations exactly behind the exi
 
 ### Requirement: Keep owner pages focused on their purpose
 
-The system SHALL group domain and project actions with Todo, limit Journal to journal records and editing, and keep account and security controls in Settings. Primary navigation SHALL hide unfinished business entries and links to generic internal record management.
+The system SHALL keep the primary Todo views focused on tasks, provide separate destinations for projects and domains, limit Journal to journal records and editing, and keep account and security controls in Settings. Primary navigation SHALL hide unfinished business entries and links to generic internal record management.
 
 #### Scenario: Navigate between tasks, journal and settings
 
 - **WHEN** the owner navigates between Overview, Todo, Journal and Settings
 - **THEN** the primary workspace uses consistent branding and navigation and the journal bookmark retains the same appearance preference
-- **AND** journal pages contain journal records and their actions, while Todo contains domain and project actions
+- **AND** journal pages contain journal records and their actions, and Todo offers direct access to task details in the current workspace
 - **AND** settings content is centered and adapts to the available width
 
 #### Scenario: Edit a single field or expanded detail
@@ -113,7 +113,9 @@ The system SHALL continue the existing shared workspace with persistent owner re
 
 #### Scenario: Create and move a matter
 - **WHEN** the owner creates a todo or moves a board card
-- **THEN** project/domain choices are visible and optional, topic controls are absent from new-todo UI and existing topic links survive other edits
+- **THEN** new tasks may use existing labels without a project or domain
+- **AND** the primary Todo filters and task cards omit project and domain controls, and board columns continue to represent task status
+- **AND** the detail editor offers optional project selection in its association disclosure and preserves existing domain, project and label references across unrelated edits
 - **AND** completion precedes title, reordered/hidden columns keep stable field identities, and status changes use the original writer/CAS/receipt/readback
 - **AND** keyboard/mobile move alternatives and cancel/conflict/unknown recovery remain available
 - **AND** browser-only layout preferences are not represented as shared record ranking
@@ -174,11 +176,12 @@ The system SHALL expose the existing owner-gated requirements destination, prese
 - **AND** the informational page does not expose task creation and anonymous access remains denied
 
 ### Requirement: Browse categories before creating them
-The system SHALL group Todo, Projects and Areas in the task workspace and provide shared sortable, resizable ReUI category tables with explicit search/filter and separate view-tasks, edit and create actions.
+The system SHALL retain the separate Projects and Areas destinations and provide shared sortable, resizable ReUI category tables with explicit search/filter and separate view-tasks, edit and create actions.
 
 #### Scenario: Open a saved project or domain
 - **WHEN** the owner opens Projects or Areas
 - **THEN** saved category rows are shown before a creation form and row actions retain stable identities
+- **AND** the explicit view-tasks action opens the Todo view scoped to the selected project or domain and provides a way to clear that scope
 - **AND** partial snapshots do not claim full task counts, changed references remain visible and edits use the existing revision-aware editor
 
 ### Requirement: Lightweight topic settings

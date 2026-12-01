@@ -134,6 +134,9 @@ test('OPT-IN the four business records use one authorized shell when explicitly 
    if(name==='portfolio'){
     const finance=nav.getByRole('link',{name:'财务',exact:true});
     await finance.click();
+   }else if(width===1365){
+    await nav.getByRole('link',{name:name==='media'?'兴趣学习':'职业成长',exact:true}).click();
+    if(name==='resume')await page.locator('aside.lo-sidebar').getByRole('link',{name:businessPaths[name],exact:true}).click();
    }else{
     const tab=nav.getByRole('button',{name:name==='media'?'兴趣学习':'职业成长',exact:true});
     if(await tab.isVisible())await tab.click();

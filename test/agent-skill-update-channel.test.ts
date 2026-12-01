@@ -11,6 +11,7 @@ const options=(pin:string,apiVersion=2)=>({trustedManifestSha256:pin,apiVersion}
 test('release pins the actual public artifact and returns only verified-not-installed metadata',()=>{
   const release=buildSkillRelease();
   assert.deepEqual(release.archive,buildSkillArtifact());
+  assert.equal(release.archive[9],255,'gzip must not identify the publishing OS');
   assert.deepEqual(release.manifestBytes,buildSkillRelease().manifestBytes);
   assert.equal(release.manifestSha256,sha(release.manifestBytes));
   const manifest=JSON.parse(Buffer.from(release.manifestBytes).toString());
@@ -95,8 +96,8 @@ test('archive structure and per-file integrity are checked without extraction',(
   rejected(()=>Buffer.alloc(512*1024+1));
 });
 
-test('release metadata gives a positive monotonic source sequence',()=>{
+test('release advances beyond the previous published source sequence',()=>{
   const release=buildSkillRelease();
   const manifest=JSON.parse(release.manifestBytes.toString());
-  assert.ok(Number.isSafeInteger(manifest.releaseSequence)&&manifest.releaseSequence>0);
+  assert.ok(Number.isSafeInteger(manifest.releaseSequence)&&manifest.releaseSequence>2026111404);
 });

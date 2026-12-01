@@ -72,4 +72,8 @@ test('flat project cards keep the existing project detail link and hide the doma
  assert.doesNotMatch(textContent(classification),/领域/);
  assert.equal(find(classification,'a')?.props.href,projectDetailHref('p'));
  assert.deepEqual(f.writes,[]);
+ const primaryTodo=f.update({showClassification:false});
+ assert.equal(find(primaryTodo.children,'dl'),undefined);
+ find(primaryTodo.children,'select')?.props.onChange({target:{value:'in_progress'}});
+ assert.deepEqual(f.writes,[[{id:'synthetic-task',revision:2},'in_progress']]);
 });

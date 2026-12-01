@@ -49,7 +49,7 @@ import { TaskTable, statusLabels } from "./task-table";
 import {projectDetailHref} from '../personal-candidate/project-detail-href';
 import {TaskProjectGantt} from './task-project-gantt';
 import {TaskBoard} from "./task-board";
-import { TaskTitleField } from "./task-grid";
+import { TaskLabels, TaskTitleField } from "./task-grid";
 import type {
   LifeOSWorkspaceProps,
   TaskRow,
@@ -185,7 +185,6 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
   const financeLink=props.desktopNavigation ? ownerModules.links.find(link=>link.id==='finance') : undefined;
   const portfolioLink=props.desktopNavigation ? ownerModules.links.find(link=>link.id==='portfolio') : undefined;
   const financeDestination=financeLink??portfolioLink;
-  const developmentDestination=ownerModules.links.find(link=>link.id==='development-projects');
   const selectedModule=moduleGroups.find(group=>group.id===chosenModule);
   const settingsNavigationActive=settingsSection&&!selectedModule;
   const routeModule=moduleGroups.find(group=>group.links.some(link=>
@@ -194,16 +193,17 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
   const activeModule=settingsNavigationActive?undefined:selectedModule??routeModule??moduleGroups.find(group=>group.id==='daily');
   const moduleSwitch=(compact=false)=>(
     <nav aria-label="切换模块" className={compact?workspaceStyles.mobileModules:workspaceStyles.headerModules}>
-      {moduleGroups.map(group=>group.id==='finance'&&financeDestination ? (
-        <Button key={group.id} asChild variant="ghost">
-          <a href={financeDestination.href} data-workspace-nav aria-current={routeModule?.id==='finance'?'page':undefined}>{group.label}</a>
-        </Button>
-      ) : group.id==='development-projects'&&developmentDestination ? (
-        <Button key={group.id} asChild variant="ghost">
-          <a href={developmentDestination.href} data-workspace-nav aria-current={routeModule?.id===group.id?'page':undefined}>{group.label}</a>
-        </Button>
-      ) : <Button key={group.id} variant="ghost" aria-pressed={group.id===activeModule?.id} data-workspace-nav
-        onClick={()=>chooseModule(group.id)}>{group.label}</Button>)}
+      {moduleGroups.map(group=>{
+        const opensPage=!compact&&!!routePath;
+        const firstPage=group.pages[0];
+        const destination=group.id==='finance'?financeDestination
+          :group.id==='development-projects'||opensPage&&!firstPage?group.links[0]:undefined;
+        if(destination)return <Button key={group.id} asChild variant="ghost">
+          <a href={destination.href} data-workspace-nav aria-current={routeModule?.id===group.id?'page':undefined}>{group.label}</a>
+        </Button>;
+        return <Button key={group.id} variant="ghost" aria-pressed={group.id===activeModule?.id} data-workspace-nav
+          onClick={()=>{if(opensPage&&firstPage)navigate(firstPage);else chooseModule(group.id);}}>{group.label}</Button>;
+      })}
     </nav>
   );
   const toolLinks=ownerModules.links.filter(link=>link.id==='storage-review'||link.id==='file-handoffs');
@@ -268,7 +268,11 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
     });
   }
   function pushUnifiedRoute(destination:string,trigger?:HTMLAnchorElement){
-    if(!props.unifiedRoute||window.location.pathname+window.location.search===destination)return;
+    if(!props.unifiedRoute)return;
+    if(window.location.pathname+window.location.search===destination){
+      if(chosenModule&&trigger?.closest('header.lo-header'))chooseModule(null);
+      return;
+    }
     rememberRoutePosition(trigger);
     pendingRoutePush.current=true;
     setMobileOpen(false);
@@ -739,7 +743,19 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
       </div>
     </>
   );
+  const flatTaskView=props.flatTaskLabels===true&&page==="tasks";
   function taskCard(task: TaskRow, board = false, overview = false) {
+    const title = <TaskTitleField
+      task={task}
+      writable={canWrite}
+      blocked={settingsOpen || !!classificationPlanId || mobileOpen || !!props.saving || !!props.uncertain || pendingIds.has(task.id)}
+      onSave={props.onSaveTask}
+      getTaskFields={props.getTaskFields}
+      draftMemory={props.taskCellDraftMemory}
+      className="lo-task-title"
+      onOpen={openTask}
+      openDetailsOnClick
+    />;
     return (
       <article
         className={board ? "lo-board-card" : overview ? "lo-task-row lo-overview-task" : "lo-task-row"}
@@ -763,19 +779,9 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
             <span className="lo-unchecked" />
           )}
         </Button>
-        <TaskTitleField
-          task={task}
-          writable={canWrite}
-          blocked={settingsOpen || !!classificationPlanId || mobileOpen || !!props.saving || !!props.uncertain || pendingIds.has(task.id)}
-          onSave={props.onSaveTask}
-          getTaskFields={props.getTaskFields}
-          draftMemory={props.taskCellDraftMemory}
-          className="lo-task-title"
-          onOpen={openTask}
-          openDetailsOnClick
-        />
+        {flatTaskView?<div className="lo-task-label-title">{title}<TaskLabels labels={task.labels}/></div>:title}
         <span className="lo-task-date">{task.dueOn ?? "—"}</span>
-        {!board && (
+        {!board && !flatTaskView && (
           task.project ? <a className="lo-task-project" href={projectDetailHref(task.project.id)}>{task.project.title}</a>
             : <span className="lo-task-project">—</span>
         )}
@@ -783,7 +789,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
           {statusLabels[task.status]}
         </Badge>
         <div className="lo-task-actions">
-          <Button variant="ghost" className="lo-icon-button" aria-label={`展开详情：${task.title}`} title="展开详情" onClick={event => openTask(task,event.currentTarget)}><ArrowUpRight size={17}/></Button>
+          <Button variant="ghost" className="lo-icon-button" aria-label={`展开详情：${task.title}`} title="展开详情" data-task-detail-focus onClick={event => openTask(task,event.currentTarget)}><ArrowUpRight size={17}/></Button>
         </div>
       </article>
     );
@@ -791,7 +797,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
   function taskContent() {
     if (state.status !== "ready")
       return <DataState state={state} onRefresh={onRefresh} />;
-    if (view === "gantt") return <TaskProjectGantt label="待办" rows={rows} renderTitle={task=><button type="button" aria-label={`查看待办 ${task.title}`} onClick={event=>openTask(task,event.currentTarget)}>{task.title}</button>} partial={data?.coverage==='partial'} onShowTable={()=>{if(props.onBeforeNavigate?.()===false)return;setView('table');}}/>;
+    if (view === "gantt") return <TaskProjectGantt label="待办" rows={rows} renderTitle={task=><button type="button" data-task-detail-focus aria-label={`查看待办 ${task.title}`} onClick={event=>openTask(task,event.currentTarget)}>{task.title}</button>} partial={data?.coverage==='partial'} onShowTable={()=>{if(props.onBeforeNavigate?.()===false)return;setView('table');}}/>;
     const emptyMessage = filterActive ? "没有符合条件的待办"
       : page === "inbox" && tasks.some(task => task.inInbox === null) ? "收件箱分类尚未提供"
       : data?.coverage === "partial" ? "当前已加载范围暂无待办" : "暂无待办";
@@ -800,6 +806,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
         <TaskTable
           viewPreferenceScope={props.viewPreferenceScope}
           flatProjects
+          flatLabels={flatTaskView}
           tasks={rows}
           emptyMessage={emptyMessage}
           writable={canWrite}
@@ -824,17 +831,27 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
       );
     if (view === "list")
       return (
-        <div className="lo-task-list">
+        <div className={flatTaskView?"lo-task-list lo-flat-task-list":"lo-task-list"}>
           <div className="lo-list-columns">
             <span>待办</span>
             <span>到期日</span>
-            <span>项目</span>
+            {!flatTaskView&&<span>项目</span>}
             <span>状态</span>
           </div>
           <div className="lo-list-rows">{rows.map((task) => taskCard(task))}</div>
         </div>
       );
-    return <TaskBoard flatProjects tasks={rows} writable={canWrite} blocked={settingsOpen||!!classificationPlanId||mobileOpen||!!props.saving||!!props.uncertain} pendingTaskIds={props.pendingTaskIds} scope={props.viewPreferenceScope} onSetTaskStatus={props.onSetTaskStatus} renderCard={task=>taskCard(task,true)}/>;
+    return <TaskBoard
+      flatProjects
+      showClassification={!flatTaskView}
+      tasks={rows}
+      writable={canWrite}
+      blocked={settingsOpen||!!classificationPlanId||mobileOpen||!!props.saving||!!props.uncertain}
+      pendingTaskIds={props.pendingTaskIds}
+      scope={props.viewPreferenceScope}
+      onSetTaskStatus={props.onSetTaskStatus}
+      renderCard={task=>taskCard(task,true)}
+    />;
   }
   function keepFocusedWorkspaceField(event: Event) {
     const field=document.activeElement;
@@ -1118,7 +1135,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
                 </label>
                 <label>到期<select aria-label="到期筛选" value={filter.due ?? "all"} onChange={event=>setFilter({...filter,due:event.target.value as TaskFilter['due']})}><option value="all">全部日期</option><option value="today">今日到期</option><option value="overdue">已逾期</option></select></label>
                 <label>收件箱<select aria-label="收件箱筛选" value={filter.inboxOnly?'inbox':'all'} onChange={event=>setFilter({...filter,inboxOnly:event.target.value==='inbox'})}><option value="all">全部待办</option><option value="inbox" disabled={metrics.inbox === null}>收件箱{metrics.inbox === null?'（未提供分类）':''}</option></select></label>
-                <label>
+                {!flatTaskView && <label>
                   项目
                   <select
                     value={filter.projectId ?? ""}
@@ -1136,7 +1153,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
                       </option>
                     ))}
                   </select>
-                </label>
+                </label>}
                 <Button
                   variant="ghost"
                   onClick={() => setFilter(defaultFilter)}

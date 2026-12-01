@@ -329,9 +329,8 @@ test('OPT-IN development projects respects owner binding and preserves the caree
  await expect(page.getByLabel('简历版本')).toHaveValue(resumeId);
  await expect(page.getByRole('button',{name:fields.title,exact:true})).toHaveCount(0);
  await page.setViewportSize({width:1365,height:900});
- const careerNavigation=page.locator('header').getByRole('button',{name:'职业成长',exact:true});
+ const careerNavigation=page.locator('header').getByRole('link',{name:'职业成长',exact:true});
  await careerNavigation.click();
- await page.locator('aside.lo-sidebar').getByRole('link',{name:'职业',exact:true}).click();
  await expect(page).toHaveURL(career);
  await expect(page.getByRole('button',{name:resumeFields.title,exact:true})).toHaveCount(0);
  await page.getByRole('button',{name:fields.title,exact:true}).click({timeout:30000});

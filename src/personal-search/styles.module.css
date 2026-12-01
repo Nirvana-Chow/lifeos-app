@@ -33,9 +33,27 @@
   text-decoration: underline;
   text-underline-offset: 0.2em;
 }
+.queryControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.filters > summary {
+  width: fit-content;
+  min-height: 44px;
+  padding-block: 10px;
+  line-height: 24px;
+  color: var(--primary);
+  cursor: pointer;
+}
+.filters > summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+.filters > .hint { margin-top: 8px; }
 @media (max-width: 480px) {
   .dialog { padding: 1rem; }
-  .dialog .controls > button { width: 100%; }
   .dialog .form input { font-size: 16px; }
 }
 

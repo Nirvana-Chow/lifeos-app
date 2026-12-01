@@ -132,6 +132,33 @@ test('OPT-IN signed-in mobile routes keep the shared shell, layout preference an
    await page.goBack({waitUntil:'domcontentloaded'});
    await checkBox('/personal/finance','财务');
   });
+  await run('followup desktop module opens its first available page',async()=>{
+   await readyHome();
+   try{
+    await header.getByRole('button',{name:'切换到桌面版'}).click();
+    const modules=header.getByRole('navigation',{name:'切换模块'});
+    const interests=modules.getByRole('link',{name:'兴趣学习',exact:true});
+    await expect(interests).toHaveAttribute('href','/personal/media',{timeout:4000});
+    await interests.focus();
+    await page.keyboard.press('Enter');
+    await checkBox('/personal/media','书影音','desktop');
+    await expect(interests).toHaveAttribute('aria-current','page');
+    await expect(page.locator('aside').getByRole('link',{name:'做饭',exact:true})).toBeVisible();
+    await header.getByRole('button',{name:'切换到手机版'}).click();
+    await openDrawer();
+    await drawer.getByRole('button',{name:'生活与关系',exact:true}).click();
+    await drawer.getByRole('button',{name:'关闭导航',exact:true}).click();
+    await header.getByRole('button',{name:'切换到桌面版'}).click();
+    const historyLength=await page.evaluate(()=>history.length);
+    await interests.click();
+    await expect(page.locator('aside').getByRole('link',{name:'做饭',exact:true})).toBeVisible();
+    assert.equal(await page.evaluate(()=>history.length),historyLength);
+    await modules.getByRole('button',{name:'日常',exact:true}).click();
+    await checkBox('/personal','总览','desktop');
+   }finally{
+    await page.evaluate(()=>localStorage.removeItem('lifeos-ui-workspace-layout'));
+   }
+  });
   await run('followup requirements from settings drawer',async()=>{
    await readyHome();
    await header.getByRole('button',{name:'打开设置'}).click();
@@ -237,7 +264,10 @@ test('OPT-IN signed-in mobile routes keep the shared shell, layout preference an
   });
   await run('legacy linked project editor',async()=>{
    await go('/personal?page=tasks');await awaitMobile('待办');
-   await main.getByRole('link',{name:'查看项目：合成移动项目',exact:true}).click();
+   await main.getByRole('button',{name:'查看待办详情：合成移动待办',exact:true}).click();
+   const taskDetail=page.getByRole('dialog',{name:'待办详情',exact:true});
+   await taskDetail.getByText('关联',{exact:true}).click();
+   await taskDetail.getByRole('link',{name:'合成移动项目',exact:true}).click();
    const path='/personal/edit?type=project&id='+project.id;
    await checkBox(path,'项目');
    await expect(main.getByLabel('标题',{exact:true})).toHaveValue('合成移动项目',{timeout:25000});

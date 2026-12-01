@@ -131,9 +131,7 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   });
   await page.goto(origin+'/personal');
   const modules = page.locator('header').getByRole('navigation',{name:'切换模块',exact:true});
-  const sidebar = page.locator('aside').getByRole('navigation',{name:'主导航',exact:true});
-  await modules.getByRole('button',{name:'身体基础',exact:true}).click();
-  await sidebar.getByRole('link',{name:'健康',exact:true}).click();
+  await modules.getByRole('link',{name:'身体基础',exact:true}).click();
   await expect(page).toHaveURL(origin+'/personal/health');
   const nav = page.getByRole('navigation',{name:'健康分区'});
   const body = nav.getByRole('link',{name:'身体指标',exact:true});
