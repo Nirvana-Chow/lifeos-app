@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import type {InboxDraft} from '../src/platform/domain.ts';
 import {MemoryPort} from './helpers/platform.ts';
 import {PersonalService,personalEntryType} from '../src/personal-candidate/service.ts';
 import {readPersonalConfig,type PersonalConfig,type PersonalType} from '../src/personal-candidate/config.ts';
@@ -80,40 +82,74 @@ test('owner HTTP create update snapshot and history reuse the shared service for
   assert.equal((await send(type+'/'+id)).body.entry.revision,2);assert.deepEqual((await send(type+'/'+id+'/history')).body.items.map((row:{revision:number})=>row.revision),[2,1]);assert.equal((await send(type+'/snapshot')).body.total,1);
  }
 });
-test('owner HTTP media preserves manual music and photography across create, update and current readback',async()=>{
- const {repo}=setup();
+test('media bridge reads both stored origins and rejects all four extended-kind mutation paths without changes',async()=>{
+ const {repo,service,save}=setup();
  let ownerId:string=config.ownerId;
  const handler=createPersonalPlatformHandler({repository:repo,sessions:{read:async()=>({userId:ownerId,email:config.ownerEmail})},config,storageVerified:true,assertWritable:async()=>{}});
- const send=async(path:string,method='GET',input?:unknown)=>{
+ const send=async(path:string,method='GET',input?:unknown,key=crypto.randomUUID())=>{
   const response=await handler(new Request(config.baseURL+'/api/platform/personal/'+path,{
-   method,headers:{host:'three.example.test',origin:config.baseURL,'content-type':'application/json','idempotency-key':crypto.randomUUID()},
+   method,headers:{host:'three.example.test',origin:config.baseURL,'content-type':'application/json','idempotency-key':key},
    ...(input?{body:JSON.stringify(input)}:{})
   }));
   return{status:response.status,body:await response.json()};
  };
+ const legacy=await save('media',emptyMediaPersonal());
  for(const kind of ['music','photography'] as const){
   const personal={...emptyMediaPersonal(kind),external:{provider:'manual' as const,id:null,url:'https://example.invalid/reference'}};
-  const before=snapshot(repo);
-  const rejected=await send('media','POST',body({...personal,external:{provider:'douban',id:'123',url:null}}));
-  assert.equal(rejected.status,400);
-  assert.deepEqual(snapshot(repo),before);
-  const created=await send('media','POST',body(personal));
-  assert.equal(created.status,201);
-  const entry=created.body.entry;
-  const path='media/'+entry.id;
-  const changed={...body(personal),fields:{...fields(personal),text:'Updated synthetic '+kind},expectedRevision:entry.revision};
-  assert.equal((await send(path,'PATCH',changed)).status,200);
-  const current=(await send(path)).body.entry;
-  assert.equal(current.revision,2);
-  assert.equal(current.source.id,entry.source.id);
-  assert.equal(current.draft.text,'Updated synthetic '+kind);
-  assert.deepEqual(current.draft.personal,personal);
+  const raw=body(personal);
+  const originalSeed=await save('media',emptyMediaPersonal());
+  const source=repo.rows.get(originalSeed.id)!.source;
+  const created={...repo.rows.get(originalSeed.id)!,draft:{...raw.fields,disposition:'reference'} as InboxDraft,
+   source:{...source,original:{marker:'personal-manual-v1',spaceId:config.spaceId,type:'media',input:raw}}};
+  const convertedSeed=await save('media',emptyMediaPersonal());
+  const converted={...repo.rows.get(convertedSeed.id)!,draft:created.draft,revision:2,updatedAt:'2026-12-02T00:00:00Z'};
+  // Explicit synthetic rows from before the compatibility gate.
+  const key=crypto.randomUUID();
+  const canonical=(value:unknown):string=>Array.isArray(value)?'['+value.map(canonical).join(',')+']':value&&typeof value==='object'?'{'+Object.entries(value).sort(([a],[b])=>a.localeCompare(b,'en')).map(([field,item])=>JSON.stringify(field)+':'+canonical(item)).join(',')+'}':JSON.stringify(value);
+  const digest=createHash('sha256').update(canonical({action:'personal-manual-v1',owner:config.ownerId,spaceId:config.spaceId,type:'media',id:null,raw})).digest('hex');
+  const {ownerId:_,...receiptEntry}=created;
+  repo.historyRows=repo.historyRows.filter(entry=>entry.id!==created.id);
+  await repo.transaction(config.ownerId,key,async tx=>{
+   await tx.write(created,raw,true);
+   await tx.write(converted,raw,false);
+   await tx.saveReceipt({digest,result:{entry:receiptEntry,duplicate:false}});
+  });
+  const snapshotRows=(await send('media/snapshot')).body.items;
+  for(const entry of [created,converted]){
+   const path='media/'+entry.id,current=await send(path);
+   assert.equal(current.status,200);
+   assert.equal(current.body.entry.source.id,entry.source.id);
+   assert.equal(current.body.entry.draft.personal.mediaKind,kind);
+   assert.deepEqual(snapshotRows.find((row:{id:string})=>row.id===entry.id),current.body.entry);
+   const history=await send(path+'/history');
+   assert.equal(history.status,200);
+   assert.deepEqual(history.body.items.map((row:{revision:number})=>row.revision),entry.revision===2?[2,1]:[1]);
+   assert.equal(history.body.items[0].draft.personal.mediaKind,kind);
+  }
   ownerId='synthetic-foreign';
-  assert.equal((await send(path)).status,403);
+  assert.equal((await send('media/'+created.id)).status,403);
   ownerId=config.ownerId;
-  assert.equal((await send(path,'DELETE')).status,405);
+  const before=structuredClone({rows:repo.rows,history:repo.historyRows,receipts:repo.receipts,events:repo.events});
+  const replay=await send('media','POST',raw,key);
+  assert.equal(replay.status,200);
+  assert.equal(replay.body.duplicate,true);
+  assert.deepEqual(replay.body.entry,receiptEntry);
+  const cases=[
+   ['media','POST',raw],
+   ['media/'+legacy.id,'PATCH',{...raw,expectedRevision:1}],
+   ['media/'+created.id,'PATCH',{...raw,fields:{...raw.fields,text:'Changed'},expectedRevision:1}],
+   ['media/'+converted.id,'PATCH',{...body(emptyMediaPersonal('film')),expectedRevision:2}],
+  ] as const;
+  for(const [path,method,input] of cases){
+   const rejected=await send(path,method,input);
+   assert.equal(rejected.status,409,path);
+   assert.equal(rejected.body.error.code,'MEDIA_WRITE_DEFERRED');
+   assert.deepEqual({rows:repo.rows,history:repo.historyRows,receipts:repo.receipts,events:repo.events},before);
+  }
+  assert.equal((await send('media/'+created.id,'DELETE')).status,405);
  }
- assert.equal((await send('media/snapshot')).body.total,2);
+ const updated=await service.mutate(config.ownerId,'media' as PersonalType,legacy.id,{...body(emptyMediaPersonal('film')),expectedRevision:1},'synthetic-legacy-still-writable');
+ assert.equal(updated.entry.revision,2);
 });
 
 test('new reference adapters preserve native organization pins and reject wrong owner space source or stale portfolio pins atomically',async()=>{

@@ -27,7 +27,7 @@ import {CompactHealthRow,compactHealthVirtualizerOptions,exerciseHistoryRecord,p
 import {projectHealthTrend,type HealthMetric} from '../personal-health/projection';
 import {TrainingCalendar} from '../personal-health/xunji-log/calendar';
 import {HealthTrendView} from '../personal-health/trend';
-import {emptyMediaPersonal,type MediaPersonalFields,type MediaPersonal} from '../personal-media/domain';
+import {emptyMediaPersonal,isManualOnlyMediaKind,isMediaEntryReadOnly,type MediaPersonalFields,type MediaPersonal} from '../personal-media/domain';
 import {MediaFields} from '../personal-media/MediaFields';
 import {MediaBoard} from '../personal-media/MediaBoard';
 import {MediaGallery} from '../personal-media/gallery';
@@ -370,7 +370,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   cancelAutosaveTimer();
   const active=session.current,token=generation.current;
   if(!editor||status?.writable!==true||!active||blocked||verified===false||novelTopicRequired||
-   (editor.thought&&!thoughtSaveReady))return;
+   (editor.thought&&!thoughtSaveReady)||readOnlyMediaEditor)return;
   const autosave=mode==='autosave';
   if(autosave&&(!editor.entry||verifiedRef.current!==true||!current.current?.writable||
    editorRef.current!==editor||document.visibilityState!=='visible'||busyRef.current||
@@ -434,7 +434,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   return cancelAutosaveTimer;
  },[writeJournal,type,journalAutosave,journalComposing,editor,verified,status,blocked,journalRevisionChanged,mutation?.phase]);
  function create(kind?:PortfolioKind,trigger?:HTMLButtonElement){
-  if(blocked||awaitingJournalDay||!status?.writable||!leave())return;
+  if(blocked||awaitingJournalDay||!status?.writable||readOnlyMediaShelf||!leave())return;
   const fields=type==='health'?emptyHealthFields(health.kind,zone()):careerSection==='resume'?emptyRecordFields('career',zone(),'resume'):fresh(type,kind);
   if(type==='journal'&&writeJournal&&journalDay)fields.occurredOn=journalDay;
   if(type==='media'){
@@ -457,7 +457,9 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   if(!active||!bound||!bound.writable||busyRef.current||editorRef.current||['saving','uncertain'].includes(active.getSnapshot().phase))return;
   busyRef.current=true;setBusy(true);setError('');setNotice('');
   try{const data=await json(type+'/'+id);if(token!==generation.current||active!==session.current||!current.current||keyOf(bound)!==keyOf(current.current))return;
-   const entry=ownerRecord(data.entry,type,bound.spaceId),fields=recordStageFields(type,recordFields(entry,type),state);
+   const entry=ownerRecord(data.entry,type,bound.spaceId);
+   if(type==='media'&&isMediaEntryReadOnly(entry))return;
+   const fields=recordStageFields(type,recordFields(entry,type),state);
    await active.submit(makePersonalCommand({ownerId:bound.ownerId,spaceId:bound.spaceId},type,entry.id,fields,'record-'+crypto.randomUUID(),true,entry.revision));
    if(token!==generation.current||active!==session.current)return;
    if(active.getSnapshot().phase==='saved'){setNotice('已更新状态');await refresh();}
@@ -508,7 +510,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   const visibleIds=new Set(rows.map(row=>row.id));
   return allPeople.filter(person=>visibleIds.has(person.id)&&(!linkedProfile||person.id===linkedProfile));
  },[allPeople,rows,linkedProfile]);
- const mediaEntries=useMemo(()=>type==='media'?tableRows.map(entry=>({id:entry.id,revision:entry.revision,fields:recordFields(entry,type) as MediaPersonalFields})):[],[tableRows,type]);
+ const mediaEntries=useMemo(()=>type==='media'?tableRows.map(entry=>({id:entry.id,revision:entry.revision,fields:recordFields(entry,type) as MediaPersonalFields,readOnly:isMediaEntryReadOnly(entry)})):[],[tableRows,type]);
  const mediaBoardKind=mediaKind==='reading'||mediaKind==='novel'?'book':mediaKind;
  const careerEntries=useMemo(()=>type==='career'?entries.map(entry=>({id:entry.id,sourceId:entry.source.id,revision:entry.revision,fields:recordFields(entry,type) as CareerPersonalFields})):[],[entries,type]);
  const resumes=careerEntries.filter(row=>row.fields.personal.careerKind==='resume'&&rows.some(entry=>entry.id===row.id)),selectedResume=resumes.find(row=>row.id===resumeId)??resumes[0]??null;
@@ -532,6 +534,8 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  const careerRecord=type==='career'&&editor?.entry?{id:editor.entry.id,sourceId:editor.entry.source.id,revision:editor.entry.revision,fields:recordFields(editor.entry,'career') as CareerPersonalFields}:null;
  const fields=editor?.fields,links=fields?.personal?.type==='journal'?fields.personal.links:emptyLinks();
  const media=fields?.personal;
+ const readOnlyMediaShelf=type==='media'&&isManualOnlyMediaKind(mediaKind);
+ const readOnlyMediaEditor=type==='media'&&!!editor?.entry&&isMediaEntryReadOnly(editor.entry);
  const novelTopicRequired=editor?.fromNovelShelf===true&&
   (media?.type!=='media'||!matchesMediaBrowse(media,'novel',options.topic));
  const setFields=(fields:RecordFields)=>{
@@ -563,7 +567,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    <Button variant="outline" disabled={blocked||dirty} onClick={()=>void refresh()}>刷新</Button>
    {type==='person'
     ?status?.writable===true&&verified!==false&&<Button type="button" disabled={blocked} onClick={event=>create(undefined,event.currentTarget)}>新增人物</Button>
-    :<Button disabled={!status?.writable||blocked||awaitingJournalDay} onClick={event=>create(undefined,event.currentTarget)}>新增{type==='health'?healthKindLabels[health.kind]:title}</Button>}</div>;
+    :!readOnlyMediaShelf&&<Button disabled={!status?.writable||blocked||awaitingJournalDay} onClick={event=>create(undefined,event.currentTarget)}>新增{type==='health'?healthKindLabels[health.kind]:title}</Button>}</div>;
  const recovery=mutation?.phase==='uncertain'&&<div className={s.recovery}>
   {mutation.pending?<Button type="button" variant="outline" disabled={!mayRetry(mutation.pending.type)}
    onClick={()=>void retry()}>继续上次保存（{recordLabels[mutation.pending.type]}）</Button>:<p>保留的请求无法核对，请保留当前页面。</p>}
@@ -574,6 +578,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   {!(type==='journal'&&editor)&&<>{mutation?.error&&<p role="alert">{mutation.error}</p>}{recovery}</>}
  </>;
  const records=<>
+  {status&&readOnlyMediaShelf&&<p className={s.description}>音乐与摄影记录当前只读。</p>}
   {status&&type==='media'&&mediaKind==='novel'&&<p className={s.description}>此处显示已关联「网文」或「小说」主题的书籍。</p>}
   {status&&type==='health'&&health.view!=='training'&&<HealthSourceNote showNutrition={health.section==='body'}/>}
   {status&&view==='overview'&&type==='person'?<div className={s.contentView}><PeopleOverview people={people} allPeople={allPeople} onOpen={openById} journals={relatedJournals} journalEnabled={status.allowedTypes.includes('journal')} onBeforeNavigate={leave}/></div>
@@ -613,7 +618,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     if(editorRef.current)return;
     root.current?.querySelector<HTMLElement>('[data-exercise-record="'+CSS.escape(id)+'"]')?.focus({preventScroll:true});
    });
-  }}><DialogTitle>{editor?.entry?'编辑':'新增'}{editor?.thought?'思考':title}</DialogTitle><DialogDescription className={s.description}>{editor?.thought?'保存后可在最近思考和记录中查看。':careerSection==='resume'?'引用已保存的职业经历与项目成果，整理和预览简历版本。':recordModuleDescriptions[type]}</DialogDescription>{fields&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!status?.writable} className={s.form}><label>{type==='person'?'姓名':'标题'}<Input required maxLength={240} value={fields.title} onChange={event=>setFields({...fields,title:event.target.value})}/></label>{writeJournal&&type==='journal'&&!editor?.thought&&<Button type="button" variant="outline" size="sm" disabled={fields.text.length>0}
+  }}><DialogTitle>{readOnlyMediaEditor?'查看':editor?.entry?'编辑':'新增'}{editor?.thought?'思考':title}</DialogTitle><DialogDescription className={s.description}>{readOnlyMediaEditor?'这条记录当前只读。':editor?.thought?'保存后可在最近思考和记录中查看。':careerSection==='resume'?'引用已保存的职业经历与项目成果，整理和预览简历版本。':recordModuleDescriptions[type]}</DialogDescription>{fields&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!status?.writable||readOnlyMediaEditor} className={s.form}><label>{type==='person'?'姓名':'标题'}<Input required maxLength={240} value={fields.title} onChange={event=>setFields({...fields,title:event.target.value})}/></label>{writeJournal&&type==='journal'&&!editor?.thought&&<Button type="button" variant="outline" size="sm" disabled={fields.text.length>0}
    onClick={()=>{
     if(fields.text.length>0)return;
     setFields({...fields,text:journalRoutineTemplate});
@@ -656,7 +661,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    {!thoughtTopics.length&&thoughtAllowed&&<p className={s.description}>你可以先填写内容。<Link href="/personal/edit?type=topic" target="_blank" rel="noopener" prefetch={false}>打开标签录入</Link>，新建名为「思考」的标签，返回后重新核对。</p>}
    <Button type="button" variant="outline" onClick={()=>void recheckThoughtTopics()}>重新核对标签</Button>
   </div>}
-  <div className={s.actions}><Button type="button" variant="outline" onClick={closeEditor}>取消</Button><Button type="submit" disabled={novelTopicRequired||(editor?.thought&&!thoughtSaveReady)}>保存</Button></div></fieldset></form>}
+  {!readOnlyMediaEditor&&<div className={s.actions}><Button type="button" variant="outline" onClick={closeEditor}>取消</Button><Button type="submit" disabled={novelTopicRequired||(editor?.thought&&!thoughtSaveReady)}>保存</Button></div>}</fieldset></form>}
   {type==='journal'&&<>
    {journalSaveNotice&&<p role="status">{journalSaveNotice}</p>}
    {error&&<p role="alert" className={s.error}>{error}</p>}

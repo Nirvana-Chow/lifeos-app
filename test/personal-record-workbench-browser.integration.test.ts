@@ -85,6 +85,20 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
      title:'Synthetic catalog '+kind,text:'',occurredOn:null,personal:emptyMediaPersonal(kind),
     }},'catalog-fixture-'+kind);
    }
+   for(const kind of ['music','photography'] as const){
+    const first=(await service.mutate(config.ownerId,'media',null,{spaceId:config.spaceId,confirmed:true,fields:{
+     title:'Synthetic legacy source '+kind,text:'',occurredOn:null,personal:emptyMediaPersonal('book'),
+    }},'catalog-old-kind-'+kind)).entry;
+    const stored=repo.rows.get(first.id)!;
+    const personal={...emptyMediaPersonal(kind),external:{provider:'manual' as const,id:null,url:'https:example.invalid/source'}};
+    const fields={title:'Synthetic manual '+kind,text:'Saved before compatibility gate',occurredOn:null,personal};
+    const input={spaceId:config.spaceId,confirmed:true,fields};
+    const current={...stored,revision:2,draft:{...fields,disposition:'reference' as const}};
+    await repo.transaction(config.ownerId,'catalog-compatibility-seed-'+kind,async tx=>{
+     if(kind==='music')current.source={...current.source,original:{marker:'personal-manual-v1',spaceId:config.spaceId,type:'media',input}};
+     await tx.write(current,input,false);
+    });
+   }
   }
   await page.route('**/*',async route=>{const request=route.request(),url=new URL(request.url());if(url.origin!==origin)return route.abort();if(url.pathname==='/api/platform/status'&&(type==='person'||type==='media'))return route.fulfill({status:200,json:{}});if(!url.pathname.startsWith('/api/platform/personal/'))return route.continue();const headers=new Headers(request.headers());headers.set('host',url.host);if(request.method()==='GET')reads.push(url.pathname);else writes.push(request.method());
    if(url.pathname.endsWith('/status')){
@@ -148,10 +162,13 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    await expect(card('novel')).toBeVisible();
    await expect(card('book')).toHaveCount(0);
    await filter.selectOption('music');
-   await expect(page.getByRole('button',{name:'新增书影音',exact:true})).toBeEnabled();
-   await expect(board.getByRole('status')).toContainText('当前显示 0 部作品');
+   await expect(page.getByRole('button',{name:'新增书影音',exact:true})).toHaveCount(0);
+   await expect(board.getByRole('status')).toContainText('当前显示 1 部作品');
+   await expect(board.getByRole('combobox',{name:'Synthetic manual music的状态',exact:true})).toBeDisabled();
    await filter.selectOption('photography');
-   await expect(board.getByRole('status')).toContainText('当前显示 0 部作品');
+   await expect(page.getByRole('button',{name:'新增书影音',exact:true})).toHaveCount(0);
+   await expect(board.getByRole('status')).toContainText('当前显示 1 部作品');
+   await expect(board.getByRole('combobox',{name:'Synthetic manual photography的状态',exact:true})).toBeDisabled();
    await filter.selectOption('screen');
    await expect(card('book')).toHaveCount(0);
    await expect(card('film')).toBeVisible();
@@ -165,6 +182,7 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    await page.getByRole('button',{name:'新增书影音',exact:true}).click();
    const workType=page.getByRole('combobox',{name:'作品类型',exact:true});
    await expect(workType).toHaveValue('film');
+   await expect(workType.getByRole('option')).toHaveCount(3);
    await workType.selectOption('series');
    await expect(workType).toHaveValue('series');
    await page.getByRole('button',{name:'关闭',exact:true}).click();
@@ -185,21 +203,23 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    for(const kind of ['music','photography'] as const){
     const name='Synthetic manual '+kind;
     await filter.selectOption(kind);
-    await page.getByRole('button',{name:'新增书影音',exact:true}).click();
-    const editor=page.getByRole('dialog');
-    await expect(editor.getByRole('combobox',{name:'作品类型',exact:true})).toHaveValue(kind);
-    await editor.getByLabel('标题',{exact:true}).fill(name);
-    await editor.getByRole('button',{name:'保存',exact:true}).click();
-    await expect(page.locator('[data-record-notice]')).toHaveText('已保存');
-    const created=[...repo.rows.values()].find(entry=>'title'in entry.draft&&entry.draft.title===name);
-    assert.ok(created&&reads.includes('/api/platform/personal/media/'+created.id));
-    await gallery.getByRole('button',{name:'打开作品：'+name,exact:true}).click();
-    await expect(editor.getByRole('combobox',{name:'作品类型',exact:true})).toHaveValue(kind);
-    await editor.getByLabel('标题',{exact:true}).fill(name+' edited');
-    await editor.getByRole('button',{name:'保存',exact:true}).click();
-    await expect(gallery.getByRole('button',{name:'打开作品：'+name+' edited',exact:true})).toBeVisible();
-    assert.equal(repo.rows.get(created.id)?.revision,2);
+    await expect(page.getByRole('button',{name:'新增书影音',exact:true})).toHaveCount(0);
+    const record=gallery.getByRole('button',{name:'打开作品：'+name,exact:true});
+    const sourceLink=gallery.getByRole('link',{name:'查看来源：'+name+'（在新标签页打开）',exact:true});
+    await expect(sourceLink).toHaveAttribute('href','https://example.invalid/source');
+    await record.click();
+    const viewer=page.getByRole('dialog',{name:'查看书影音',exact:true});
+    await expect(viewer.getByLabel('标题',{exact:true})).toHaveValue(name);
+    await expect(viewer.getByLabel('标题',{exact:true})).toBeDisabled();
+    await expect(viewer.getByRole('combobox',{name:'作品类型',exact:true})).toHaveValue(kind);
+    await expect(viewer.getByRole('button',{name:'保存',exact:true})).toHaveCount(0);
+    const stored=[...repo.rows.values()].find(entry=>'title'in entry.draft&&entry.draft.title===name);
+    assert.ok(stored&&reads.includes('/api/platform/personal/media/'+stored.id));
+    assert.equal(stored.revision,2);
+    await page.keyboard.press('Escape');
+    await expect(record).toBeFocused();
    }
+   assert.deepEqual(writes,[]);
    await page.getByRole('button',{name:'表格',exact:true}).click();
    await filter.selectOption('all');
   }
@@ -276,8 +296,8 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    await expect(body).toHaveAttribute('aria-current','location');
   }
   await page.getByRole('button',{name:'Unsent synthetic '+type,exact:true}).click();const dialog=page.getByRole('dialog');assert.ok(await dialog.evaluate(element=>element.scrollWidth<=element.clientWidth+1));await page.getByRole('button',{name:'关闭',exact:true}).click();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);assert.deepEqual(errors,[]);
-  const expectedWrites=type==='media'?['POST','PATCH','POST','PATCH','POST','PATCH','PATCH']:
-   type==='health'?['POST','POST','PATCH']:type==='career'?['POST','PATCH','PATCH']:['POST','PATCH'];
+  const expectedWrites=type==='health'?['POST','POST','PATCH']:
+   type==='career'||type==='media'?['POST','PATCH','PATCH']:['POST','PATCH'];
   assert.deepEqual(writes,expectedWrites);
   assert.equal(repo.rows.get(id)!.revision,type==='career'||type==='media'?3:2);if(type==='media'||type==='career'||type==='portfolio')await page.getByRole('button',{name:type==='portfolio'?'概览':type==='career'?'求职看板':'看板',exact:true}).click();
   if(type==='person'){

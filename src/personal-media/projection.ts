@@ -2,7 +2,7 @@ import type {PublicEntry} from '../platform/contracts.ts';
 import {object,validateId,validateRevision} from '../platform/domain.ts';
 import {normalizeMediaPersonalFields,mediaStates,isManualOnlyMediaKind,type MediaPersonal,type MediaPersonalFields,type MediaState,type MediaKind} from './domain.ts';
 
-export type MediaEntry={id:string;revision:number;fields:MediaPersonalFields};
+export type MediaEntry={id:string;revision:number;fields:MediaPersonalFields;readOnly?:boolean};
 export type MediaRow=MediaEntry&{sourceId:string;title:string;summary:string[];entry:PublicEntry};
 export const mediaKindLabels:Record<MediaKind,string>={book:'书籍',film:'电影',series:'剧集',music:'音乐',photography:'摄影'};
 export type MediaKindFilter=MediaKind|'all'|'screen';

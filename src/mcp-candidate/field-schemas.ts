@@ -6,7 +6,7 @@ import {z} from 'zod';
 import {circumferenceSites} from '../personal-health/domain.ts';
 import {requirementWorkflowStates} from '../requirements-candidate/domain.ts';
 import type {FinanceDraft} from '../platform/domain.ts';
-import {mediaKinds,mediaStates,mediaProviders,isManualOnlyMediaKind,type MediaPersonal} from '../personal-media/domain.ts';
+import {legacyMediaKinds,mediaStates,mediaProviders,type MediaPersonal} from '../personal-media/domain.ts';
 import {applicationStates,type CareerPersonal} from '../personal-career/domain.ts';
 import {accountTypes,assetTypes,portfolioCurrencies,type PortfolioCurrency,type PortfolioPersonal} from '../personal-portfolio/model.ts';
 
@@ -49,15 +49,15 @@ const health=z.xor([
  z.strictObject({...healthBase,healthKind:z.literal('training'),activity:z.enum(['strength','cardio','other']),state:z.enum(['planned','completed']),startedAt:instant.nullable(),durationMinutes:nonnegative().nullable().describe('Minutes or null.'),distance:quantity(['km','mi'])}),
 ]);
 const address=text(2048).regex(/^https?:\/\//i).nullable().describe('HTTP(S) URL without username/password; this is record data, never an MCP request target. No automatic fetch.');
-const media=z.xor(mediaKinds.map(kind=>z.strictObject({
+const media=z.xor(legacyMediaKinds.map(kind=>z.strictObject({
  type:z.literal('media'),schemaVersion:z.literal(1),mediaKind:z.literal(kind),state:z.enum(mediaStates),creators:z.array(text(240)).max(20).describe('Distinct creators ignoring case; blank names normalize away.'),
  isbn:kind==='book'?text(40).nullable().describe('Valid ISBN-10 or ISBN-13 including checksum; spaces/hyphens are normalized.'):z.null(),
- external:z.strictObject({provider:isManualOnlyMediaKind(kind)?z.literal('manual'):z.enum(mediaProviders.filter(provider=>kind==='book'?provider!=='tmdb'&&provider!=='imdb':provider!=='openlibrary')),id:text(120).nullable(),url:address}).describe(isManualOnlyMediaKind(kind)?'Manual source reference only. This URL is a link and never an attachment or fetch target.':'Manual, OpenLibrary (book), TMDB/IMDb (film/series), or Douban. Native validation checks provider ID, official hostname/path, media kind and matching URL; external providers require HTTPS without port.'),
+ external:z.strictObject({provider:z.enum(mediaProviders.filter(provider=>kind==='book'?provider!=='tmdb'&&provider!=='imdb':provider!=='openlibrary')),id:text(120).nullable(),url:address}).describe('Manual, OpenLibrary (book), TMDB/IMDb (film/series), or Douban. Native validation checks provider ID, official hostname/path, media kind and matching URL; external providers require HTTPS without port.'),
  startedOn:optionalDate,finishedOn:optionalDate.describe('Cannot precede startedOn.'),rating:z.number().min(0).max(10).nullable(),
  progress:z.xor([
   z.strictObject({current:z.null(),total:z.null(),unit:z.null()}),
   z.strictObject({current:z.number().min(0).max(100).nullable(),total:z.literal(100).nullable(),unit:z.literal('percent')}),
-  ...(kind==='book'||kind==='series'?[z.strictObject({current:z.number().int().min(0).max(10_000_000).nullable(),total:z.number().int().min(1).max(10_000_000).nullable(),unit:z.literal(kind==='book'?'page':'episode')})]:[]),
+  ...(kind==='film'?[]:[z.strictObject({current:z.number().int().min(0).max(10_000_000).nullable(),total:z.number().int().min(1).max(10_000_000).nullable(),unit:z.literal(kind==='book'?'page':'episode')})]),
  ]).describe('Known current cannot exceed known total. Null unit requires both values null; percent total is 100 or null.'),links:completeRelations,
 }))) satisfies z.ZodType<MediaPersonal>;
 const careerDate=z.string().regex(/^\d{4}(?:-(?:0[1-9]|1[0-2])(?:-\d{2})?)?$/).nullable().describe('Real YYYY, YYYY-MM or YYYY-MM-DD; preserve known precision, never invent month/day. Year must be positive.');
