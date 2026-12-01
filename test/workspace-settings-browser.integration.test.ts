@@ -191,7 +191,7 @@ async function fixture(root:string,managedCallback=false,moduleNavigation=false)
   symlink(join(source,'components'),join(root,'components')),
  ]);
  await writeFile(join(root,'src/platform/runtime.ts'),'export const readPlatformMfaState=async()=>({kind:"ready"}); export const readPlatformPagePrincipal=async(headers?:Headers)=>headers?.has("x-fixture-denied")?null:({id:"synthetic-owner"}); export const readPlatformPasswordCapability=async()=>true; export const readPlatformLoginCapability=async()=>({sessionDuration:false});\n');
- if(moduleNavigation)await Promise.all(['journal','schedule','media','cooking','portfolio','[...section]'].map(name=>
+ if(moduleNavigation)await Promise.all(['journal','schedule','media','cooking','portfolio','career','resume','[...section]'].map(name=>
   cp(join(source,'app/personal',name),join(root,'app/personal',name),{recursive:true})));
  if(managedCallback){
   await cp(join(source,'app/account/mcp'),join(root,'app/account/mcp'),{recursive:true});
@@ -306,28 +306,32 @@ test('OPT-IN desktop modules and both Settings entry points follow the existing 
  await page.getByRole('dialog',{name:'账号操作'}).getByRole('button',{name:'刷新数据',exact:true}).click();
  await expect.poll(()=>overviewReads).toBeGreaterThan(manualReads);
  await page.keyboard.press('Escape');
- await expect(modules.getByRole('button')).toHaveText(expected.map(([name])=>name));
+ await expect(modules.getByRole('button').or(modules.getByRole('link'))).toHaveText(['日常','身体基础','兴趣学习','生活与关系','财务','职业成长']);
  const finance=modules.getByRole('link',{name:'财务',exact:true});
  await expect(finance).toHaveAttribute('href','/personal/finance');
  await expect(nav.getByRole('link',{name:'账户资产投资',exact:true})).toHaveCount(0);
  await expect(header.getByRole('button',{name:'搜索本人记录',exact:true})).toHaveAttribute('aria-haspopup','dialog');
  const mainNav=nav.getByRole('button').or(nav.getByRole('link'));
  for(const [module,items] of expected){
-  const tab=modules.getByRole('button',{name:module,exact:true});
+  await header.getByRole('button',{name:'LifeOS 总览',exact:true}).click();
+  await expect(page).toHaveURL(origin+'/personal');
+  const first=items[0];
+  const tab=modules.getByRole(first.length===2?'link':'button',{name:module,exact:true});
   await tab.focus();await tab.press('Enter');
-  await expect(tab).toHaveAttribute('aria-pressed','true');
+  if(first.length===2)await expect(page).toHaveURL(origin+first[1]);
+  else await expect(tab).toHaveAttribute('aria-pressed','true');
   await expect(mainNav).toHaveText(items.map(([label])=>label));
   for(const [label,href] of items)if(href)await expect(nav.getByRole('link',{name:label,exact:true})).toHaveAttribute('href',href);
  }
- const learning=modules.getByRole('button',{name:'兴趣学习',exact:true});
+ const learning=modules.getByRole('link',{name:'兴趣学习',exact:true});
+ await learning.click();
+ await expect(page).toHaveURL(origin+'/personal/media');
  for(const [label,path] of [['书影音','/personal/media'],['做饭','/personal/cooking']] as const){
-  await learning.click();
   const response=await fetch(origin+path,{redirect:'manual',signal:AbortSignal.timeout(45_000)});
   assert.equal(response.status,200);await response.text();
-  await nav.getByRole('link',{name:label,exact:true}).click();
+  if(label==='做饭')await nav.getByRole('link',{name:label,exact:true}).click();
   await expect(page).toHaveURL(origin+path);
   await expect(page.getByRole('heading',{name:label,exact:true,level:1})).toBeVisible();
-  await expect(learning).toHaveAttribute('aria-pressed','true');
   await expect(nav.getByRole('link',{name:label,exact:true})).toHaveAttribute('aria-current','page');
  }
  await header.getByRole('button',{name:'LifeOS 总览',exact:true}).click();
@@ -856,12 +860,11 @@ test('OPT-IN settings category returns to the requested panel after requirement 
  await categories.getByRole('button',{name:'需求池',exact:true}).click();await expect(page.getByLabel('搜索需求',{exact:true})).toBeVisible();
  await categories.getByRole('button',{name:'安全与密码',exact:true}).click();
  await expect(page).toHaveURL(origin+'/personal?page=settings&panel=security');await expect(page.getByLabel('原密码',{exact:true})).toBeVisible();
- const living=page.getByRole('navigation',{name:'切换模块',exact:true}).getByRole('button',{name:'兴趣学习',exact:true});
- await living.click();
- await expect(living).toHaveAttribute('aria-pressed','true');
- await expect(page.getByRole('navigation',{name:'主导航'}).getByRole('link',{name:'做饭'})).toBeVisible();
+ const daily=page.getByRole('navigation',{name:'切换模块',exact:true}).getByRole('button',{name:'日常',exact:true});
+ await daily.click();
+ await expect(page).toHaveURL(origin+'/personal');
+ await expect(page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'总览'})).toBeVisible();
  await expect(categories).toHaveCount(0);
- await expect(page.getByLabel('原密码',{exact:true})).toBeVisible();
  await page.locator('header').getByRole('button',{name:'打开设置'}).click();
  await expect(page).toHaveURL(origin+'/personal?page=settings');
  await expect(categories.getByRole('button',{name:'标签',exact:true})).toHaveCount(0);

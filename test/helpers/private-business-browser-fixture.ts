@@ -272,11 +272,11 @@ export async function assertWorkspaceModule(navigation:Locator,module:string,ite
  }
  await expect(navigation.locator('summary')).toHaveCount(0,options);
 }
-export async function assertPrivateFixtureNavigation(page:Page){
+export async function assertPrivateFixtureNavigation(page:Page,desktopModuleLinks=false){
  const drawerOpen=await page.getByRole('button',{name:'关闭导航',exact:true}).isVisible();
  const navigation=page.getByRole('navigation',{name:'主导航',exact:true});
  const switcher=(drawerOpen?page.getByRole('dialog',{name:'LifeOS',exact:true}):page.locator('header')).getByRole('navigation',{name:'切换模块',exact:true});
- await expect(switcher.getByRole('button')).toHaveText(['日常','兴趣学习']);
+ await expect(switcher.getByRole('button').or(switcher.getByRole('link'))).toHaveText(['日常','兴趣学习']);
  // The modal drawer hides the header from the accessibility tree until it closes.
  const headerSearch=page.locator('header button[aria-label="搜索本人记录"]');
  const searchInHeader=await headerSearch.count()>0;
@@ -286,6 +286,10 @@ export async function assertPrivateFixtureNavigation(page:Page){
   ['兴趣学习',[['做饭','/personal/cooking']]],
  ] as const;
  for(const [module,items] of modules){
+  if(desktopModuleLinks&&!drawerOpen&&module==='兴趣学习'){
+   await expect(switcher.getByRole('link',{name:module,exact:true})).toHaveAttribute('href','/personal/cooking');
+   continue;
+  }
   const button=switcher.getByRole('button',{name:module,exact:true});
   await button.click();
   await expect(switcher.getByRole('button',{pressed:true})).toHaveAccessibleName(module);
@@ -326,7 +330,7 @@ export async function verifyPrivateRouteBoundaries(f:PrivateFixture){
   for(const width of [1365,390]){await page.setViewportSize({width,height:width===1365?900:844});await page.goto(privateOrigin+'/personal',{waitUntil:'domcontentloaded'});
    await readyHeading(page,'总览');
    if(await page.getByRole('button',{name:'打开导航',exact:true}).isVisible())await page.getByRole('button',{name:'打开导航',exact:true}).click();
-   const navigation=await assertPrivateFixtureNavigation(page);
+   const navigation=await assertPrivateFixtureNavigation(page,true);
    await navigation.getByRole('button',{name:'待办',exact:true}).click();await readyHeading(page,'待办');
    for(const [id,path,heading] of [...privateDestinations.filter(r=>r[0]!=='journal'),privateDestinations.find(r=>r[0]==='journal')!]){await navigateDestination(page,id,path,heading);routes++;}
   }

@@ -185,7 +185,6 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
   const financeLink=props.desktopNavigation ? ownerModules.links.find(link=>link.id==='finance') : undefined;
   const portfolioLink=props.desktopNavigation ? ownerModules.links.find(link=>link.id==='portfolio') : undefined;
   const financeDestination=financeLink??portfolioLink;
-  const developmentDestination=ownerModules.links.find(link=>link.id==='development-projects');
   const selectedModule=moduleGroups.find(group=>group.id===chosenModule);
   const settingsNavigationActive=settingsSection&&!selectedModule;
   const routeModule=moduleGroups.find(group=>group.links.some(link=>
@@ -194,16 +193,17 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
   const activeModule=settingsNavigationActive?undefined:selectedModule??routeModule??moduleGroups.find(group=>group.id==='daily');
   const moduleSwitch=(compact=false)=>(
     <nav aria-label="切换模块" className={compact?workspaceStyles.mobileModules:workspaceStyles.headerModules}>
-      {moduleGroups.map(group=>group.id==='finance'&&financeDestination ? (
-        <Button key={group.id} asChild variant="ghost">
-          <a href={financeDestination.href} data-workspace-nav aria-current={routeModule?.id==='finance'?'page':undefined}>{group.label}</a>
-        </Button>
-      ) : group.id==='development-projects'&&developmentDestination ? (
-        <Button key={group.id} asChild variant="ghost">
-          <a href={developmentDestination.href} data-workspace-nav aria-current={routeModule?.id===group.id?'page':undefined}>{group.label}</a>
-        </Button>
-      ) : <Button key={group.id} variant="ghost" aria-pressed={group.id===activeModule?.id} data-workspace-nav
-        onClick={()=>chooseModule(group.id)}>{group.label}</Button>)}
+      {moduleGroups.map(group=>{
+        const opensPage=!compact&&!!routePath;
+        const firstPage=group.pages[0];
+        const destination=group.id==='finance'?financeDestination
+          :group.id==='development-projects'||opensPage&&!firstPage?group.links[0]:undefined;
+        if(destination)return <Button key={group.id} asChild variant="ghost">
+          <a href={destination.href} data-workspace-nav aria-current={routeModule?.id===group.id?'page':undefined}>{group.label}</a>
+        </Button>;
+        return <Button key={group.id} variant="ghost" aria-pressed={group.id===activeModule?.id} data-workspace-nav
+          onClick={()=>{if(opensPage&&firstPage)navigate(firstPage);else chooseModule(group.id);}}>{group.label}</Button>;
+      })}
     </nav>
   );
   const toolLinks=ownerModules.links.filter(link=>link.id==='storage-review'||link.id==='file-handoffs');
@@ -268,7 +268,11 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
     });
   }
   function pushUnifiedRoute(destination:string,trigger?:HTMLAnchorElement){
-    if(!props.unifiedRoute||window.location.pathname+window.location.search===destination)return;
+    if(!props.unifiedRoute)return;
+    if(window.location.pathname+window.location.search===destination){
+      if(chosenModule&&trigger?.closest('header.lo-header'))chooseModule(null);
+      return;
+    }
     rememberRoutePosition(trigger);
     pendingRoutePush.current=true;
     setMobileOpen(false);
