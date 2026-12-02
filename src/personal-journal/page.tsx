@@ -17,14 +17,23 @@ const LongNotes=dynamic(()=>import('../personal-article/workspace').then(module=
  loading:()=> <p role="status">正在打开长文笔记…</p>,
 });
 
+function replaceRecordsUrl(url:URL){
+ const state=window.history.state;
+ // Update Next's query state without losing LifeOS's history metadata.
+ window.history.replaceState(null,'',url.pathname+url.search+url.hash);
+ if(state)window.history.replaceState({...state,...window.history.state},'');
+}
+
 function RecordsContent({guard,mayLeave}:{guard:RefObject<(()=>boolean)|null>;mayLeave:()=>boolean}){
  const query=useSearchParams();
+ const record=query.get('record');
  const composeThought=query.get('compose')==='thought'&&!query.has('record');
  const ownerVerified=useOwnerPageVerification();
  const deviceActive=useDeviceSessionActive();
  const {links}=useOwnerModules(ownerVerified===true&&deviceActive,null);
  const articleAvailable=links.some(link=>link.id==='article');
  const [notesOpen,setNotesOpen]=useState(false);
+ const observedRecord=useRef(record);
  const journalGuard=useRef<(()=>boolean)|null>(null);
  const notesGuard=useRef<(()=>boolean)|null>(null);
  const selectedGuard=notesOpen?notesGuard:journalGuard;
@@ -41,8 +50,24 @@ function RecordsContent({guard,mayLeave}:{guard:RefObject<(()=>boolean)|null>;ma
  useEffect(()=>{
   if(composeThought&&notesOpen&&mayLeave())setNotesOpen(false);
  },[composeThought,notesOpen,mayLeave]);
+ useEffect(()=>{
+  if(observedRecord.current===record)return;
+  observedRecord.current=record;
+  if(!record||!notesOpen)return;
+  const url=new URL(window.location.href);
+  if(url.searchParams.get('record')!==record)return;
+  if(mayLeave()){setNotesOpen(false);return;}
+  url.searchParams.delete('record');
+  if(url.searchParams.get('compose')==='thought')url.searchParams.delete('compose');
+  replaceRecordsUrl(url);
+ },[mayLeave,notesOpen,record]);
  function selectNotes(open:boolean){
-  if(notesOpen!==open&&mayLeave())setNotesOpen(open);
+  if(notesOpen===open||!mayLeave())return;
+  if(open){
+   const url=new URL(window.location.href);
+   if(url.searchParams.get('record')!==record)replaceRecordsUrl(url);
+  }
+  setNotesOpen(open);
  }
  return <div className={s.page}>
   {(articleAvailable||notesOpen)&&<div role="group" aria-label="记录内容">
