@@ -150,6 +150,37 @@ test('closed or unverified cooking stays out of native and aggregate reads, and 
   assert.equal(f.repo.rows.size, 1);
 });
 
+test('denied cooking history and details return no data and never reach storage', async () => {
+  const f = fixture();
+  const send = f.start();
+  const created = await send('cooking', 'POST', command);
+  assert.equal(created.status, 201);
+  const id = created.body.entry.id;
+  const paths = ['cooking/snapshot', 'cooking/' + id];
+  const uncountedSnapshot = f.repo.readCurrentSnapshot!;
+  f.repo.readCurrentSnapshot = async owner => {
+    f.repo.reads++;
+    return uncountedSnapshot(owner);
+  };
+  for (const path of paths) assert.equal((await send(path)).status, 200);
+  const authorizedReads = f.repo.reads;
+  for (const [request, actor, status, code] of [
+    [send, null, 401, 'LOGIN_REQUIRED'],
+    [send, {userId:'other-synthetic-owner',email:'other@example.test'}, 403, 'ACCOUNT_NOT_ALLOWED'],
+    [f.start({enabled:false}), {userId:config.ownerId,email:config.ownerEmail}, 404, 'PERSONAL_MODULE_UNAVAILABLE'],
+  ] as const) {
+    f.setActor(actor);
+    for (const path of paths) {
+      const denied = await request(path);
+      assert.equal(denied.status, status);
+      assert.deepEqual(Object.keys(denied.body), ['error']);
+      assert.equal(denied.body.error.code, code);
+      assert.equal(denied.cache, 'private, no-store');
+    }
+    assert.equal(f.repo.reads, authorizedReads);
+  }
+});
+
 test('aggregate reads withhold cooking records if the owner session expires during storage access', async t => {
   for (const path of ['overview?today=2024-02-29', 'search?q=合成菜名', 'export']) {
     await t.test(path, async () => {

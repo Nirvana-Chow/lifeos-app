@@ -142,19 +142,25 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
  if(process.env.RUN_COOKING_LOG_BROWSER_TESTS==='1')await t.test('cooking record survives an unknown response and a browser refresh',async()=>{
   const ownerId='synthetic-cooking',ownerEmail='cooking-fixture@example.invalid',spaceId='synthetic-space';
   const repository=new MemoryPort();
-  let sessionValid=true;
-  repository.readCurrentSnapshot=async owner=>structuredClone([...repository.rows.values()].filter(row=>row.ownerId===owner));
-  const handle=createPersonalPlatformHandler({
-   config:{ownerId,ownerEmail,spaceId,databaseName:'synthetic',allowedTypes:['todo','journal'],approval:'personal-manual-v1',baseURL:origin,cookingEnabled:true},
+  let sessionValid=true,otherAccount=false,cookingEnabled=true;
+  repository.readCurrentSnapshot=async owner=>{
+   repository.reads++;
+   return structuredClone([...repository.rows.values()].filter(row=>row.ownerId===owner));
+  };
+  const createHandler=(enabled:boolean)=>createPersonalPlatformHandler({
+   config:{ownerId,ownerEmail,spaceId,databaseName:'synthetic',allowedTypes:['todo','journal'],approval:'personal-manual-v1',baseURL:origin,
+    ...(enabled ? {cookingEnabled:true} : {})},
    repository,storageVerified:true,assertWritable:async()=>{},
-   sessions:{read:async headers=>sessionValid&&headers.get('x-synthetic-fixture')==='cooking'?{userId:ownerId,email:ownerEmail}:null},
+   sessions:{read:async headers=>sessionValid&&headers.get('x-synthetic-fixture')==='cooking'
+    ? (otherAccount ? {userId:'synthetic-other',email:'other@example.invalid'} : {userId:ownerId,email:ownerEmail}) : null},
   });
+  const handle=createHandler(true),closedHandle=createHandler(false);
   await page.unroute(origin+'/api/platform/personal/status');
   const posts:{key:string;body:string}[]=[];
   let loseNextResponse=true;
   const nativeRequest=async (route:Route)=>{
    const req=route.request(),headers=await req.allHeaders(),body=req.postData();
-   const response=await handle(new Request(req.url(),{method:req.method(),headers:{...headers,host:new URL(origin).host},...(body?{body}:{})}));
+   const response=await (cookingEnabled ? handle : closedHandle)(new Request(req.url(),{method:req.method(),headers:{...headers,host:new URL(origin).host},...(body?{body}:{})}));
    if(req.method()==='POST'&&new URL(req.url()).pathname==='/api/platform/personal/cooking'){
     posts.push({key:headers['idempotency-key']??'',body:body??''});
     if(loseNextResponse&&response.status===201){loseNextResponse=false;await route.abort();return;}
@@ -195,6 +201,11 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
   assert.equal(posts.length,2);
   assert.ok(posts[0]!.key);
   assert.deepEqual(posts[0],posts[1]);
+  const legacy=await handle(new Request(origin+'/api/platform/personal/cooking',{
+   method:'POST',headers:{host:new URL(origin).host,origin,'content-type':'application/json','idempotency-key':'synthetic-unlinked-cooking','x-synthetic-fixture':'cooking'},
+   body:JSON.stringify({spaceId,confirmed:true,fields:{title:'合成旧记录',text:'没有来源的合成笔记',occurredOn:'2031-05-06',personal:{type:'cooking',schemaVersion:1,recipe:null}}}),
+  }));
+  assert.equal(legacy.status,201);
   await page.reload();
   const history=page.getByRole('region',{name:'做过的菜'});
   const saved=history.getByRole('button',{name:/西红柿炒鸡蛋.*2031-05-07/});
@@ -208,6 +219,18 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
   await saved.focus();
   await page.keyboard.press('Tab');
   await expect(originalRecipe).toBeFocused();
+  const legacyRow=history.getByRole('listitem').filter({hasText:'合成旧记录'});
+  await expect(legacyRow.getByText('这条记录没有关联菜谱来源。',{exact:true})).toBeVisible();
+  await expect(legacyRow.getByRole('link')).toHaveCount(0);
+  await legacyRow.getByRole('button').click();
+  const editor=page.getByRole('region',{name:'这次做饭'});
+  await expect(editor.getByText('这条记录没有关联菜谱来源。',{exact:true})).toBeVisible();
+  await expect(editor.getByLabel('做饭笔记（选填）')).toHaveValue('没有来源的合成笔记');
+  await saved.click();
+  const linkedSource=editor.getByRole('link',{name:'查看关联原菜谱',exact:true});
+  await expect(linkedSource).toHaveAttribute('href',pin.sourceUrl);
+  await expect(editor.getByLabel('做饭笔记（选填）')).toHaveValue('合成试做：下次少放盐。');
+  const historyURL=page.url();
   let sourceRequest:{url:string;referer:string|undefined}|undefined;
   const context=page.context();
   await context.route(pin.sourceUrl,async route=>{
@@ -215,6 +238,7 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
    await route.fulfill({contentType:'text/plain',body:'Synthetic recipe source'});
   });
   try{
+   await linkedSource.focus();
    const [sourcePage]=await Promise.all([page.waitForEvent('popup'),page.keyboard.press('Enter')]);
    try{
     await expect(sourcePage).toHaveURL(pin.sourceUrl);
@@ -222,9 +246,13 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
     assert.deepEqual(sourceRequest,{url:pin.sourceUrl,referer:undefined});
    }finally{await sourcePage.close();}
   }finally{await context.unroute(pin.sourceUrl);}
+  await page.bringToFront();
+  await expect(page).toHaveURL(historyURL);
+  await expect(editor.getByLabel('菜名',{exact:true})).toHaveValue('西红柿炒鸡蛋');
+  await expect(editor.getByLabel('做饭日期',{exact:true})).toHaveValue('2031-05-07');
+  await expect(editor.getByLabel('做饭笔记（选填）')).toHaveValue('合成试做：下次少放盐。');
   assert.equal(posts.length,2,'following the saved source must not write a cooking record');
-  await saved.click();
-  await expect(page.getByLabel('做饭笔记（选填）')).toHaveValue('合成试做：下次少放盐。');
+  assert.equal(repository.historyRows.length,2);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
   await expect(page.getByText('照片待接入。',{exact:true})).toBeVisible();
   await expect(page.locator('input[type=file]')).toHaveCount(0);
@@ -242,12 +270,38 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
    assert.equal(await desktop.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
    if(process.env.LIFEOS_COOKING_EVIDENCE_DIR)await desktop.screenshot({path:join(resolve(process.env.LIFEOS_COOKING_EVIDENCE_DIR),'history-desktop-light.png'),fullPage:true});
   }finally{await desktop.close();}
+  for(const [status,match] of [
+   [401,/请重新登录/],[403,/没有读取做饭记录的权限/],[404,/做饭记录尚未开放/],
+  ] as const){
+   const reads=repository.reads;
+   sessionValid=status!==401;
+   otherAccount=status===403;
+   cookingEnabled=status!==404;
+   const [denied]=await Promise.all([
+    page.waitForResponse(response=>response.url().startsWith(origin+'/api/platform/personal/cooking/')&&response.status()===status),
+    legacyRow.getByRole('button').click(),
+   ]);
+   assert.equal(Object.hasOwn(await denied.json(),'entry'),false);
+   await expect(page.getByRole('alert')).toHaveText(match);
+   await expect(history).toHaveCount(0);
+   await expect(editor).toHaveCount(0);
+   assert.equal(repository.reads,reads,'denial must stop before the cooking repository is read');
+   sessionValid=true;
+   otherAccount=false;
+   cookingEnabled=true;
+   await page.getByRole('button',{name:'重新读取',exact:true}).click();
+   await expect(saved).toBeVisible();
+   await expect(editor).toHaveCount(0);
+   await saved.click();
+   await expect(editor.getByLabel('做饭笔记（选填）')).toHaveValue('合成试做：下次少放盐。');
+  }
   await page.getByLabel('做饭笔记（选填）').fill('这个修改没有得到授权。');
   sessionValid=false;
   await page.getByRole('button',{name:'确认保存',exact:true}).click();
   await expect(history).toHaveCount(0);
   await expect(page.getByLabel('菜名',{exact:true})).toHaveCount(0);
-  assert.equal(repository.historyRows.length,1);
+  assert.equal(repository.historyRows.length,2);
+  await expect(page.getByRole('alert')).toHaveText(/请重新登录/);
   assert.deepEqual(errors,[]);
   assert.deepEqual(remote,[]);
 

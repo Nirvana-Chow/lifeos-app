@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadCookingHistory, readCookingRecord } from '../src/cooking/log-client.ts';
-import { CookingScopeLost, cookingStatusPath, readCookingAccess, verifyCookingMutationAccess } from '../src/cooking/log-access.ts';
+import { CookingScopeLost, cookingStatusPath, verifyCookingMutationAccess } from '../src/cooking/log-access.ts';
 
 const access = {
   scope:'personal-manual-candidate',
@@ -40,7 +40,22 @@ test('a verified read-only owner can read history but cannot create a record', a
   const payloads = [readonly,blank,readonly];
   assert.deepEqual(await loadCookingHistory(async () => Response.json(payloads.shift()), abort),
     {access:{ownerId:access.ownerId,spaceId:access.spaceId,writable:false},rows:[]});
-  assert.equal(await readCookingAccess(async () => Response.json({error:{}},{status:403}), abort), null);
+});
+
+test('history distinguishes a lost session from denied or closed access at each read boundary', async () => {
+  for (const [status, message] of [
+    [401, /请重新登录/], [403, /没有读取做饭记录的权限/], [404, /做饭记录尚未开放/],
+  ] as const) {
+    for (const replies of [[], [access], [access, blank]]) {
+      const responses = [...replies.map(value => Response.json(value)), new Response(null, {status})];
+      const calls: string[] = [];
+      await assert.rejects(loadCookingHistory(async input => {
+        calls.push(String(input));
+        return responses.shift()!;
+      }, abort), error => error instanceof CookingScopeLost && message.test(error.message));
+      assert.deepEqual(calls, [cookingStatusPath, '/api/platform/personal/cooking/snapshot', cookingStatusPath].slice(0, replies.length + 1));
+    }
+  }
 });
 
 test('mutation authorization loss is distinguished from an ordinary retryable response', async () => {
@@ -90,4 +105,23 @@ test('editing binds the individually read record to the listed source and curren
   const wrongSource = {...fresh,source:{...fresh.source,id:'7c020000-0000-4000-8000-000000000003'}};
   await assert.rejects(readCookingRecord(async () => Response.json({entry:wrongSource}), loaded.access, expected, abort),
     /做饭记录无法核对/);
+});
+
+test('a denied detail never returns record fields or starts a follow-up read', async () => {
+  const expected = await loadCookingHistory(async input => Response.json(
+    input === cookingStatusPath ? access : {...blank, items:[entry], total:1},
+  ), abort).then(result => result.rows[0]!);
+  for (const [status, body, message] of [
+    [401, {entry}, /请重新登录/],
+    [403, {entry}, /没有读取做饭记录的权限/],
+    [404, {entry}, /不存在或当前账号无权查看/],
+    [404, {error:{code:'PERSONAL_MODULE_UNAVAILABLE'}}, /做饭记录尚未开放/],
+  ] as const) {
+    const calls: string[] = [];
+    await assert.rejects(readCookingRecord(async input => {
+      calls.push(String(input));
+      return Response.json(body, {status});
+    }, access, expected, abort), error => error instanceof CookingScopeLost && message.test(error.message));
+    assert.deepEqual(calls, ['/api/platform/personal/cooking/' + id]);
+  }
 });
