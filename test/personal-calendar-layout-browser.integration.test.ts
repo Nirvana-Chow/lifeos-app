@@ -11,7 +11,7 @@ import type {PersonalConfig} from '../src/personal-candidate/config.ts';
 import {MemoryPort} from './helpers/platform.ts';
 import {cleanupAuthThemeFixture,trackAuthThemeProcess,type FixtureProcess} from './helpers/auth-theme-fixture-lifecycle.ts';
 
-test('OPT-IN owner schedule keeps actual records across readable month and week views', {
+test('OPT-IN owner schedule keeps actual records across readable month, week and day views', {
   skip:process.env.RUN_PERSONAL_CALENDAR_LAYOUT_BROWSER!=='1'&&'Requires an isolated loopback Next and Chromium fixture',
   timeout:150_000,
 },async t=>{
@@ -131,6 +131,26 @@ test('OPT-IN owner schedule keeps actual records across readable month and week 
     const calendarWidth=(await month.boundingBox())!.width;
     console.log('CALENDAR_LAYOUT '+JSON.stringify({viewport:width,calendarWidth,theme}));
     assert.ok(calendarWidth<=width+1);
+
+    await views.getByRole('button',{name:'日视图',exact:true}).click();
+    await expect(page.getByLabel('查看日期',{exact:true})).toHaveValue('2030-11-01');
+    await expect(agenda.getByRole('heading',{name:'2030-11-01',exact:true})).toBeVisible();
+    await expect(agenda).toContainText('23:30 起');
+    await expect(month).toHaveCount(0);
+    await expect(monthDates).toHaveCount(0);
+    assert.ok(requests.some(({url})=>url.searchParams.get('from')==='2030-11-01'&&url.searchParams.get('to')==='2030-11-02'));
+    await page.getByRole('button',{name:'上一天',exact:true}).click();
+    await expect(agenda.getByRole('heading',{name:'2030-10-31',exact:true})).toBeVisible();
+    await expect(agenda.getByRole('button',{name:allDay.title,exact:true})).toBeVisible();
+    await expect(agenda.getByRole('button',{name:timed.title,exact:true})).toHaveCount(0);
+    await page.getByRole('button',{name:'下一天',exact:true}).click();
+    await expect(agenda.getByRole('heading',{name:'2030-11-01',exact:true})).toBeVisible();
+    await page.getByLabel('查看日期',{exact:true}).fill('2030-11-02');
+    await expect(agenda).toContainText('至 01:05');
+    await expect(agenda.getByRole('button',{name:allDay.title,exact:true})).toHaveCount(0);
+    await views.getByRole('button',{name:'月历',exact:true}).click();
+    await expect(month.getByRole('button',{name:'查看 2030-11-02 的日程',exact:true})).toHaveAttribute('aria-pressed','true');
+    await month.getByRole('button',{name:'查看 2030-11-01 的日程',exact:true}).click();
 
     await views.getByRole('button',{name:'周历',exact:true}).click();
     const week=page.getByRole('table',{name:'2030-10-28 起的周历',exact:true});
