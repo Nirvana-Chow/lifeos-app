@@ -27,7 +27,7 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
  const origin=await new Promise<string>((accept,reject)=>{const timer=setTimeout(()=>reject(Error('Synthetic Next fixture failed to start')),30000);server.once('exit',()=>{clearTimeout(timer);reject(Error(log));});server.stdout.on('data',chunk=>{log+=String(chunk);const match=log.match(/http:\/\/127\.0\.0\.1:\d+/);if(match){clearTimeout(timer);accept(match[0]);}});});
  const browser=await chromium.launch({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});t.after(()=>browser.close());
  for(const[width,theme]of[[1365,'light'],[390,'dark'],[430,'light']]as const){
-  const page=await browser.newPage({viewport:{width,height:900},colorScheme:theme,timezoneId:'Asia/Shanghai'}),errors:string[]=[],writes:string[]=[],outside:string[]=[],reads:string[]=[];page.on('pageerror',error=>errors.push(error.message));let expired=false,broken=false;
+  const page=await browser.newPage({viewport:{width,height:900},colorScheme:theme,timezoneId:'Asia/Shanghai'}),errors:string[]=[],writes:string[]=[],outside:string[]=[],reads:string[]=[];page.on('pageerror',error=>errors.push(error.message));let expired=false,broken=false,brokenOriginal=false;
   const discardPrompts:string[]=[];
   page.on('dialog',async dialog=>{
    if(dialog.type()==='beforeunload'){await dialog.accept();return;}
@@ -46,14 +46,14 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
   const entry=(await service.mutate(config.ownerId,'journal',null,{spaceId:config.spaceId,confirmed:true,fields:{title:'Synthetic search diary',text:'Original needle diary body',occurredOn:null}},'browser-search-journal')).entry;const calendar=(await service.mutate(config.ownerId,'calendar',null,{spaceId:config.spaceId,confirmed:true,fields:{...calendarFields,title:'Synthetic calendar',text:'Calendar needle body'}},'browser-search-calendar')).entry;const dated=(await service.mutate(config.ownerId,'journal',null,{spaceId:config.spaceId,confirmed:true,fields:{title:'Synthetic December diary',text:'Boundary needle prose',occurredOn:'2025-12-31'}},'browser-search-december')).entry;
   await service.mutate(config.ownerId,'calendar',null,{spaceId:config.spaceId,confirmed:true,fields:{...calendarFields,title:'Synthetic Shanghai calendar',text:'Boundary needle',personal:{...calendarFields.personal,schedule:{kind:'timed',startAt:'2025-12-31T16:00:00Z',endAt:'2025-12-31T17:00:00Z',timeZone:'UTC'}}}},'browser-search-shanghai');
   const todo=(await service.mutate(config.ownerId,'todo',null,{spaceId:config.spaceId,confirmed:true,fields:{title:'Synthetic workspace task',notes:'Keep as-is',dueOn:null,status:'open'}},'browser-search-workspace-task')).entry;
-  const archive=[];
+  const archiveIds:string[]=[];
   for(let index=0;index<51;index++){
    const row=(await service.mutate(config.ownerId,'journal',null,{spaceId:config.spaceId,confirmed:true,fields:{
     title:index===0?'Synthetic earliest leap diary':'Synthetic leap diary '+index,
     text:'Archive month-day prose',occurredOn:index===0?'2000-02-29':'2024-02-29',
    }},'browser-month-day-'+index)).entry;
    repo.rows.get(row.id)!.updatedAt=new Date(Date.UTC(2024,2,1,0,0,index)).toISOString();
-   archive.push(row);
+   archiveIds.push(row.id);
   }
   await service.mutate(config.ownerId,'journal',null,{spaceId:config.spaceId,confirmed:true,fields:{
    title:'Synthetic archive unknown date',text:'Archive month-day prose',occurredOn:null,
@@ -69,6 +69,7 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
    if(expired)return route.fulfill({status:401,json:{error:{code:'AUTH_REQUIRED'}}});
    if(url.pathname==='/api/platform/personal/status'||url.pathname==='/api/platform/status')return route.fulfill({status:200,json:{...config,scope:'personal-manual-candidate',storageVerified:true,writable:true}});
    if(url.pathname.endsWith('/search')&&broken)return route.fulfill({status:503,json:{error:{code:'UNAVAILABLE'}}});
+   if(brokenOriginal&&url.pathname==='/api/platform/personal/journal/'+archiveIds[0])return route.fulfill({status:503,json:{error:{code:'UNAVAILABLE'}}});
    const headers=new Headers(request.headers());headers.set('host',url.host);try{const response=await handler(new Request(url,{headers}));if(!response)return route.fulfill({status:404,json:{error:{code:'NOT_FOUND'}}});assert.equal(response.headers.get('cache-control'),'private, no-store');return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});}catch(error:any){return route.fulfill({status:error.status??503,json:{error:{code:error.code??'UNAVAILABLE'}}});}
   });
   const taskUrl=origin+'/personal?page=tasks', searchUrl=origin+'/personal/search';
@@ -215,7 +216,7 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
   await oldest.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading',{name:'Synthetic earliest leap diary',exact:true})).toBeVisible();
-  assert.ok(reads.includes('/api/platform/personal/journal/'+archive[0].id));
+  assert.ok(reads.includes('/api/platform/personal/journal/'+archiveIds[0]));
   assert.equal(new URL(page.url()).searchParams.get('searchPage'),'2');
   await page.getByRole('link',{name:'返回搜索结果',exact:true}).click();
   await expect(oldest).toBeVisible();
@@ -229,6 +230,19 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
   await expect(pagination).toContainText('第 2 页，共 2 页');
 
   if(width===390){
+   brokenOriginal=true;
+   await oldest.click();
+   const standaloneError=page.getByRole('region',{name:'本人记录搜索'}).getByRole('alert');
+   await expect(standaloneError).toContainText('无法核对完整搜索结果');
+   await standaloneError.getByRole('link',{name:'返回搜索结果',exact:true}).press('Enter');
+   await expect(oldest).toBeVisible();
+   await expect(keyword).toHaveValue('Archive month-day');
+   await expect(monthDay).toHaveValue('02-29');
+   await expect(start).toHaveValue('2000-01-01');
+   await expect(end).toHaveValue('2024-12-31');
+   await expect(pagination).toContainText('第 2 页，共 2 页');
+   brokenOriginal=false;
+
    await page.locator('header').getByRole('button',{name:'搜索本人记录',exact:true}).click();
    const dialog=page.getByRole('dialog',{name:'搜索本人记录',exact:true});
    await dialog.getByRole('searchbox',{name:'搜索标题与正文',exact:true}).fill('Archive month-day');
@@ -252,6 +266,36 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
    await dialog.getByRole('button',{name:'返回搜索结果',exact:true}).click();
    await expect(dialogOldest).toBeFocused();
    await expect(dialog.getByRole('link',{name:'在独立页面打开'})).toHaveAttribute('href','/personal/search?q=Archive+month-day&monthDay=02-29&searchPage=2');
+   const beforeFailure=searchReads();
+   brokenOriginal=true;
+   await dialogOldest.press('Enter');
+   const dialogError=dialog.getByRole('alert');
+   const returnFromError=dialogError.getByRole('button',{name:'返回搜索结果',exact:true});
+   await expect(dialogError).toContainText('无法核对完整搜索结果');
+   await expect(dialogOldest).toHaveCount(0);
+   await returnFromError.press('Enter');
+   await expect(dialogOldest).toBeFocused();
+   await expect(dialog.getByRole('navigation',{name:'搜索结果分页'})).toContainText('第 2 页，共 2 页');
+   assert.equal(searchReads(),beforeFailure,'Returning from a failed detail verifies the owner without rescanning');
+
+   await dialogOldest.press('Enter');
+   await expect(dialogError).toContainText('无法核对完整搜索结果');
+   brokenOriginal=false;
+   await dialogError.getByRole('button',{name:'重新读取',exact:true}).press('Enter');
+   await expect(dialog.getByRole('heading',{name:'Synthetic earliest leap diary',exact:true})).toBeVisible();
+   await dialog.getByRole('button',{name:'返回搜索结果',exact:true}).click();
+   await expect(dialogOldest).toBeFocused();
+
+   brokenOriginal=true;
+   await dialogOldest.press('Enter');
+   await expect(dialogError).toContainText('无法核对完整搜索结果');
+   expired=true;
+   await returnFromError.press('Enter');
+   await expect(dialogError).toContainText('本人会话已失效');
+   await expect(dialogOldest).toHaveCount(0);
+   await expect(returnFromError).toHaveCount(0);
+   brokenOriginal=false;
+   expired=false;
    await page.keyboard.press('Escape');
    await expect(dialog).toHaveCount(0);
   }
