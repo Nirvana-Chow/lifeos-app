@@ -121,6 +121,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  const beforeRows=structuredClone(repo.rows);
  let readsDisabled=false, emptySources=false, exerciseCreate=false, exerciseThought=false;
  let thoughtWrites=0,topicReads=0,loseThoughtReply=false,denyThoughtTopic=false;
+ let recentMemosGate:Promise<void>|undefined;
  const thoughtCommands:{key:string;body:string|null}[]=[];
  const journalReads:string[]=[];
  await page.route('**/api/platform/**',async route=>{
@@ -155,6 +156,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
   if(fixtureItem)return route.fulfill({json:{entry:fixtureItem}});
   if(mode==='denied'&&path.endsWith('/journal/recent-memos'))return route.fulfill({status:403,json:{}});
   if(readsDisabled&&(path.includes('/calendar')||path.endsWith('/journal/recent-memos')))return route.fulfill({status:503,json:{}});
+  if(recentMemosGate&&path.endsWith('/journal/recent-memos'))await recentMemosGate;
   const response=await handler(apiRequest());
   const result=await response.json();
   if(isThoughtWrite&&loseThoughtReply){
@@ -454,6 +456,22 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  assert.equal([...repo.rows.values()].filter(row=>'title'in row.draft&&row.draft.title==='Synthetic thought with retained command').length,1);
  await expect(page).toHaveURL(origin+'/personal');
  await expect(thoughts.getByRole('link',{name:'Synthetic thought with retained command',exact:true})).toBeVisible();
+
+ await addThought.click();
+ await expect(thoughtEditor).toBeVisible();
+ const recentMemosRecheck=Promise.withResolvers<void>();
+ recentMemosGate=recentMemosRecheck.promise;
+ try{
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(page.getByText('正在读取随手记…',{exact:true})).toBeAttached();
+  await page.keyboard.press('Escape');
+  await expect(thoughtEditor).toHaveCount(0);
+ }finally{
+  recentMemosGate=undefined;
+  recentMemosRecheck.resolve();
+ }
+ await expect(addThought).toBeFocused();
+ assert.equal(thoughtWrites,3);
  writable=false;
  await page.reload({waitUntil:'domcontentloaded'});
  await expect(thoughts.getByRole('link',{name:'Synthetic thought 390',exact:true})).toBeVisible();

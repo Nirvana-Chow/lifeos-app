@@ -104,12 +104,24 @@ export function DailyOverview({state,scope,showTasks,scheduleHref,journalHref,on
   const [thoughtWrite] = useSource(scope && journalHref ? scope : null,canAddThought);
   const [thought,setThought] = useState<{scope:string;date:string}|null>(null);
   const thoughtTrigger = useRef<HTMLButtonElement>(null);
+  const restoreThoughtFocus = useRef(false);
+  const setThoughtTrigger = useCallback((button:HTMLButtonElement|null)=>{
+    thoughtTrigger.current=button;
+    if(!button||!restoreThoughtFocus.current)return;
+    restoreThoughtFocus.current=false;
+    if(document.activeElement===document.body)button.focus({preventScroll:true});
+  },[]);
   const thoughtGuard = useRef<(()=>boolean)|null>(null);
   const mayLeave = useCallback(()=>thoughtGuard.current?.()!==false,[]);
   useActiveContentGuard(mayLeave);
   const dismissThought = useCallback(()=>{
     setThought(null);
-    requestAnimationFrame(()=>thoughtTrigger.current?.focus({preventScroll:true}));
+    requestAnimationFrame(()=>{
+      const button=thoughtTrigger.current;
+      if(button)button.focus({preventScroll:true});
+      // Foreground revalidation can temporarily remove the trigger.
+      else restoreThoughtFocus.current=true;
+    });
   },[]);
   const thoughtSaved = useCallback(()=>{
     dismissThought();
@@ -135,7 +147,7 @@ export function DailyOverview({state,scope,showTasks,scheduleHref,journalHref,on
     <OverviewPanel title="最近思考" action={journalHref && <div className="flex flex-wrap justify-end">
       <Button variant="ghost" asChild><a href={journalHref}>查看记录</a></Button>
       {scope&&memos.state==='ready'&&thoughtWrite.state==='ready'&&thoughtWrite.value&&
-        <Button ref={thoughtTrigger} type="button" variant="outline" aria-haspopup="dialog"
+        <Button ref={setThoughtTrigger} type="button" variant="outline" aria-haspopup="dialog"
           onClick={()=>setThought({scope,date:dateInCalendarZone(new Date().toISOString(),shanghai)})}>新增思考</Button>}
     </div>}>
       {memos.state === 'ready' ? memos.value.rows.length ? <ul className={`${s.rows} ${s.thoughts}`}>{memos.value.rows.map(row=><li key={row.id}>
