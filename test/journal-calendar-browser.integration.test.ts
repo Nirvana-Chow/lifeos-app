@@ -61,6 +61,7 @@ test('OPT-IN canonical journal calendar filters verified periods, preserves draf
     '/api/platform/personal/status':access,
     '/api/platform/personal/journal/snapshot':snapshot,
     '/api/platform/personal/topic/snapshot':{scope:'full-current-snapshot',items:[topic,activityTopic],total:2,truncated:false},
+    ['/api/platform/personal/topic/'+activityTopic.id]:{entry:activityTopic},
     '/api/platform/personal/overview':{items:[]},
     ['/api/platform/personal/journal/'+current.id]:{entry:detail},
     ['/api/platform/personal/journal/'+memo.id]:{entry:memo},
@@ -77,8 +78,37 @@ test('OPT-IN canonical journal calendar filters verified periods, preserves draf
   await expect(memos.getByRole('link',{name:'Synthetic diary 70',exact:true})).toBeVisible({timeout:30000});
   await expect(memos.getByRole('textbox')).toHaveCount(0);
   await expect(journal.getByText('北京时间 2026-11-13',{exact:true})).toBeVisible({timeout:30000});
+  const tagToggle=memos.getByRole('button',{name:'按标签查找',exact:true});
+  const tagBrowser=memos.getByRole('region',{name:'已核验的记录标签'});
+  const tagReads=apiReads.length;
+  await tagToggle.click();
+  const recordTag=tagBrowser.getByLabel('标签',{exact:true});
+  await expect(recordTag).toBeVisible();
+  await recordTag.selectOption(activityTopic.id);
+  await expect(tagBrowser.getByRole('link')).toHaveText(['Synthetic diary 2','Synthetic diary 1']);
+  await recordTag.selectOption(topic.id);
+  await expect(tagBrowser.getByRole('link')).toHaveText(['Synthetic diary 70']);
+  assert.deepEqual(apiReads.slice(tagReads),[
+   '/api/platform/personal/status','/api/platform/personal/topic/snapshot','/api/platform/personal/status',
+  ]);
+  await recordTag.selectOption(activityTopic.id);
+  const taggedOriginal=tagBrowser.getByRole('link',{name:'Synthetic diary 1',exact:true});
+  await taggedOriginal.click();
+  await expect(journal.getByRole('article',{name:'日记原文'})).toContainText('Synthetic current revision');
+  await journal.getByRole('button',{name:'关闭原文',exact:true}).click();
+  await expect(taggedOriginal).toBeFocused();
+  await expect(recordTag).toHaveValue(activityTopic.id);
+  await tagToggle.click();
+  topicsAllowed=false;
+  await tagToggle.click();
+  await expect(tagBrowser.getByRole('status')).toHaveText('当前无法核对记录标签。');
+  await expect(tagBrowser.getByRole('link')).toHaveCount(0);
+  await tagToggle.click();
+  topicsAllowed=true;
+  await journal.getByRole('button',{name:'重新读取历史',exact:true}).click();
+  await expect(memos.getByRole('link',{name:'Synthetic diary 70',exact:true})).toBeVisible();
   const positions=await page.getByRole('heading',{name:/^(Memos|日记|周期回顾)$/}).evaluateAll(headings=>headings.map(heading=>heading.getBoundingClientRect().top));
-  assert.equal(positions.length,3);assert.ok(positions[0]<positions[1]&&positions[1]<positions[2]&&positions[2]<900);
+  assert.equal(positions.length,3);assert.ok(positions[0]<positions[1]&&positions[1]<positions[2]&&positions[2]<900,JSON.stringify({width,positions}));
   await expect(journal.getByRole('link')).toHaveCount(3);
   await expect(journal.getByText('其余 19 条当天日记',{exact:true})).toBeVisible();
   await journal.getByText('其余 19 条当天日记',{exact:true}).click();
