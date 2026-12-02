@@ -120,15 +120,22 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  writable=false;
  const beforeRows=structuredClone(repo.rows);
  let readsDisabled=false, emptySources=false, exerciseCreate=false, exerciseThought=false;
- let thoughtWrites=0,topicReads=0;
+ let thoughtWrites=0,topicReads=0,loseThoughtReply=false,denyThoughtTopic=false;
+ const thoughtCommands:{key:string;body:string|null}[]=[];
  const journalReads:string[]=[];
  await page.route('**/api/platform/**',async route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
   if(path.includes('/journal/')||path.endsWith('/topic/snapshot'))journalReads.push(path);
   const isThoughtWrite=exerciseThought&&request.method()==='POST'&&path.endsWith('/personal/journal');
   assert.ok(request.method()==='GET'||isThoughtWrite||(exerciseCreate&&request.method()==='POST'&&path.endsWith('/personal/requirements')));
-  if(isThoughtWrite)thoughtWrites++;
-  if(path.endsWith('/topic/snapshot'))topicReads++;
+  if(isThoughtWrite){
+   thoughtWrites++;
+   thoughtCommands.push({key:request.headers()['idempotency-key'],body:request.postData()});
+  }
+  if(path.endsWith('/topic/snapshot')){
+   topicReads++;
+   if(denyThoughtTopic)return route.fulfill({status:403,json:{}});
+  }
   const apiRequest=()=>new Request(url,{method:request.method(),headers:{...request.headers(),host:url.host},body:request.postData()??undefined});
   if(path.endsWith('/requirements/snapshot')){
    reads++;
@@ -150,6 +157,11 @@ test('owner overview shows daily snippets without loading requirements, and Sett
   if(readsDisabled&&(path.includes('/calendar')||path.endsWith('/journal/recent-memos')))return route.fulfill({status:503,json:{}});
   const response=await handler(apiRequest());
   const result=await response.json();
+  if(isThoughtWrite&&loseThoughtReply){
+   assert.equal(response.status,201);
+   loseThoughtReply=false;
+   return route.abort();
+  }
   if(mode==='wrong-space'&&(path.endsWith('/personal/status')||path.endsWith('/journal/recent-memos')))result.spaceId='another-space';
   if(mode==='disabled'&&path.endsWith('/personal/status'))result.requirementsEnabled=false;
   if(emptySources&&path.endsWith('/journal/recent-memos')){result.rows=[];result.classificationPending=false;}
@@ -171,7 +183,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  await expect(thoughts.getByRole('link',{name:'合成思考近期'})).toHaveAttribute('href','/personal/journal?record='+journalId);
  assert.ok(journalReads.length>0&&journalReads.every(path=>path.endsWith('/journal/recent-memos')));
  await expect(thoughts.getByRole('link',{name:'查看记录'})).toHaveAttribute('href','/personal/journal');
- await expect(thoughts.getByRole('link',{name:'新增思考',exact:true})).toHaveCount(0);
+ await expect(thoughts.getByRole('button',{name:'新增思考',exact:true})).toHaveCount(0);
  const thoughtRows=thoughts.getByRole('listitem');
  await expect(thoughtRows.first().getByRole('link')).toHaveText('合成新录入旧事');
  await expect(thoughtRows.first().locator('time').first()).toHaveAttribute('datetime',backdated.createdAt);
@@ -345,7 +357,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  const before=reads;
  await page.goto(origin+'/personal',{waitUntil:'domcontentloaded'});
  await expect(thoughts.getByText('暂无已核对的随手记或思考')).toBeVisible();
- await expect(thoughts.getByRole('link',{name:'新增思考',exact:true})).toHaveAttribute('href','/personal/journal?compose=thought');
+ await expect(thoughts.getByRole('button',{name:'新增思考',exact:true})).toHaveAttribute('aria-haspopup','dialog');
  await expect(pool).toHaveCount(0);
  await page.goto(origin+'/personal?page=requirements&guest=1',{waitUntil:'domcontentloaded',timeout:70000});
  await expect(pool).toHaveCount(0);
@@ -355,7 +367,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  repo.rows.delete(topicId);
  exerciseThought=true;
  emptySources=false;
- const addThought=thoughts.getByRole('link',{name:'新增思考',exact:true});
+ const addThought=thoughts.getByRole('button',{name:'新增思考',exact:true});
  const thoughtEditor=page.getByRole('dialog',{name:'新增思考',exact:true});
  const titleInput=thoughtEditor.getByLabel('标题',{exact:true});
  const bodyInput=thoughtEditor.getByLabel('正文',{exact:true});
@@ -364,8 +376,20 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  for(const width of [1365,390]){
   await page.setViewportSize({width,height:900});
   await page.goto(origin+'/personal',{waitUntil:'domcontentloaded'});
-  await addThought.click();
+  const journalReadsBeforeOpen=journalReads.length;
+  await addThought.focus();
+  await page.keyboard.press('Enter');
   await expect(thoughtEditor).toBeVisible({timeout:30000});
+  await expect(page).toHaveURL(origin+'/personal');
+  await expect(titleInput).toBeFocused();
+  const overlay = page.locator('[data-slot="dialog-overlay"]');
+  await expect(overlay).toBeVisible();
+  await expect.poll(()=>overlay.evaluate(element=>{
+   const header=document.querySelector('header.lo-header')!.getBoundingClientRect();
+   return document.elementsFromPoint(header.x+header.width/2,header.y+header.height/2).includes(element);
+  })).toBe(true);
+  assert.ok(journalReads.slice(journalReadsBeforeOpen).every(path=>!path.endsWith('/journal/snapshot')),
+   'the homepage editor must not fetch the complete journal');
   await titleInput.fill('Synthetic thought '+width);
   await bodyInput.fill('Synthetic draft from the overview');
   await expect(saveThought).toBeDisabled();
@@ -374,6 +398,9 @@ test('owner overview shows daily snippets without loading requirements, and Sett
   await expect(tagLink).toHaveAttribute('target','_blank');
   assert.equal(thoughtWrites,0);
   if(width===1365){
+   page.once('dialog', dialog=>dialog.dismiss());
+   await page.keyboard.press('Escape');
+   await expect(bodyInput).toHaveValue('Synthetic draft from the overview');
    mode='wrong-space';
    const beforeTopic=topicReads;
    await thoughtEditor.getByRole('button',{name:'重新核对标签'}).click();
@@ -395,8 +422,38 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  assert.ok(saved);
  assert.equal(thoughtWrites,1);
  assert.ok(repo.rows.has(addedTagId));
- await page.goto(origin+'/personal',{waitUntil:'domcontentloaded'});
+ await expect(page).toHaveURL(origin+'/personal');
+ await expect(addThought).toBeFocused();
  await expect(thoughts.getByRole('link',{name:'Synthetic thought 390',exact:true})).toHaveAttribute('href','/personal/journal?record='+saved.id);
+
+ await addThought.click();
+ await titleInput.fill('Synthetic thought with retained command');
+ await bodyInput.fill('Retain this draft through write-access recheck.');
+ denyThoughtTopic=true;
+ await thoughtEditor.getByRole('button',{name:'重新核对标签'}).click();
+ await expect(thoughtEditor).toHaveCount(0);
+ assert.equal(await page.locator('textarea').evaluateAll(fields=>
+  fields.some(field=>field instanceof HTMLTextAreaElement&&field.value==='Retain this draft through write-access recheck.')),false);
+ assert.equal(thoughtWrites,1);
+ denyThoughtTopic=false;
+ await thoughts.getByRole('button',{name:'重新核对思考编辑权限',exact:true}).click();
+ await expect(bodyInput).toHaveValue('Retain this draft through write-access recheck.');
+ await thoughtEditor.getByRole('button',{name:'重新核对标签'}).click();
+ await tagInput.selectOption({label:'思考 · 版本 1'});
+
+ loseThoughtReply=true;
+ await saveThought.click();
+ const retry=thoughtEditor.getByRole('button',{name:'继续上次保存（日记）',exact:true});
+ await expect(retry).toBeVisible();
+ await page.keyboard.press('Escape');
+ await expect(retry).toBeVisible();
+ await retry.click();
+ await expect(thoughtEditor).toHaveCount(0);
+ assert.equal(thoughtWrites,3);
+ assert.deepEqual(thoughtCommands[2],thoughtCommands[1]);
+ assert.equal([...repo.rows.values()].filter(row=>'title'in row.draft&&row.draft.title==='Synthetic thought with retained command').length,1);
+ await expect(page).toHaveURL(origin+'/personal');
+ await expect(thoughts.getByRole('link',{name:'Synthetic thought with retained command',exact:true})).toBeVisible();
  writable=false;
  await page.reload({waitUntil:'domcontentloaded'});
  await expect(thoughts.getByRole('link',{name:'Synthetic thought 390',exact:true})).toBeVisible();

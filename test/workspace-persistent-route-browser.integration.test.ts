@@ -51,7 +51,7 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
   const page:Page=await browser.newPage({viewport:{width,height:900}});
   await page.context().addCookies([{name:'synthetic-owner',value:'1',url:origin}]);
   const documents:string[]=[],errors:string[]=[],writes:string[]=[];
-  let ownerId='synthetic-owner',spaceId=journalStatus.spaceId,mfaVerified=true;
+  let ownerId='synthetic-owner',spaceId=journalStatus.spaceId,mfaVerified=true,thoughtOverview=false;
   page.on('request',request=>{if(request.resourceType()==='document')documents.push(new URL(request.url()).pathname);});
   page.on('pageerror',error=>errors.push(error.message));
   const fixture=journalFixture(25,'2030-11-26','Synthetic journal body');
@@ -68,12 +68,18 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
    const path=url.pathname;
    if(path.endsWith('/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
    if(path.endsWith('/auth/get-session'))return route.fulfill({json:{user:{id:ownerId},session:{mfaVerified,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+600000).toISOString()}}});
-   const access={...journalStatus,ownerId,spaceId,scope:'personal-manual-candidate',writable:true,allowedTypes:['todo','journal']};
+   const access={...journalStatus,ownerId,spaceId,scope:'personal-manual-candidate',writable:true,allowedTypes:thoughtOverview?['todo','journal','topic']:['todo','journal']};
    if(path.endsWith('/status'))return route.fulfill({json:access});
    if(path.endsWith('/overview')||path.endsWith('/workspace-snapshot')){
     const tasks=tasksForSpace();
     const includeAccess=path==='/api/platform/personal/todo/workspace-snapshot'&&url.searchParams.get('include')==='access';
     return route.fulfill({json:{...(includeAccess?{access}:{}),scope:path.endsWith('/overview')?'full-current-snapshot':'task-workspace-current-snapshot',truncated:false,total:tasks.length,items:tasks,today:url.searchParams.get('today'),observedAt:'2030-11-26T00:00:00.000Z'}});
+   }
+   if(thoughtOverview&&path.endsWith('/journal/recent-memos')){
+    return route.fulfill({json:{scope:'recent-memos-v1',ownerId,spaceId,rows:[],classificationPending:false}});
+   }
+   if(thoughtOverview&&path.endsWith('/topic/snapshot')){
+    return route.fulfill({json:{scope:'full-current-snapshot',truncated:false,total:0,items:[]}});
    }
    if(path.endsWith('/journal/snapshot')){
     const original={marker:'personal-manual-v1',type:'journal',spaceId,input:{spaceId,confirmed:true,
@@ -251,6 +257,26 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
     receivedFilters:['合成筛选词 保留日记导航与滚动','',''],returnTo:journalQuery,
    });
    console.log('WORKSPACE_SCOPE_AND_SESSION '+JSON.stringify({sameScopePreserved:true,ownerCleared:true,spaceCleared:true,returnTo:journalQuery}));
+  }
+  if(!before&&width===390){
+   thoughtOverview=true;
+   await page.goto(origin+'/personal?page=tasks',{waitUntil:'domcontentloaded'});
+   await expect(page.locator('[data-workspace-state="ready"]')).toHaveCount(1);
+   await capture();
+   await page.getByRole('button',{name:'LifeOS 总览',exact:true}).click();
+   await expect(page).toHaveURL(origin+'/personal');
+   await page.getByRole('button',{name:'新增思考',exact:true}).click();
+   const thought=page.getByRole('dialog',{name:'新增思考',exact:true});
+   const text=thought.getByRole('textbox',{name:'正文',exact:true});
+   await text.fill('合成首页草稿 · 不应丢失');
+   const discard=page.waitForEvent('dialog');
+   await page.evaluate(()=>{setTimeout(()=>history.back(),0);});
+   const prompt=await discard;
+   assert.equal(prompt.type(),'confirm');
+   await prompt.dismiss();
+   await expect(page).toHaveURL(origin+'/personal');
+   await expect(text).toHaveValue('合成首页草稿 · 不应丢失');
+   assert.equal((await compare()).sameDocument,true);
   }
   assert.deepEqual(errors,[]);
   assert.deepEqual(writes,[]);

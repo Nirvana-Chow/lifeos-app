@@ -1,10 +1,11 @@
 'use client';
 
-import Link from 'next/link';
-import {useEffect, useState, type ReactNode} from 'react';
+import dynamic from 'next/dynamic';
+import {useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
 import {readPersonalCalendarSnapshot, readPersonalCalendarStatus} from '../calendar-candidate/personal-client.ts';
 import {dateInCalendarZone, shiftCalendarDate} from '../calendar-candidate/personal-projection.ts';
 import {loadRecentMemos} from '../personal-journal/recent-memos.ts';
+import {useActiveContentGuard} from '../personal-candidate/workspace-route-context';
 import type {TaskRow, WorkspaceState} from './contract.ts';
 import {filterTasks, metricTaskFilter} from './selectors.ts';
 import {Button} from './ui/button';
@@ -13,6 +14,10 @@ import s from './daily-overview.module.css';
 
 type Source<T> = {state:'loading'|'unavailable'} | {state:'ready'; value:T};
 const shanghai = 'Asia/Shanghai';
+const ThoughtEditor = dynamic(
+  () => import('../personal-candidate/record-workbench').then(module => module.PersonalRecordWorkbench),
+  {loading:()=> <p role="status">正在打开思考编辑器…</p>},
+);
 const clock = new Intl.DateTimeFormat('zh-CN', {timeZone:shanghai,hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 
 async function upcoming(fetcher: typeof fetch, scope: string) {
@@ -47,15 +52,17 @@ async function canAddThought(fetcher:typeof fetch,scope:string) {
     status.allowedTypes.includes('journal')&&status.allowedTypes.includes('topic');
 }
 
-function useSource<T>(scope:string|null, read:(fetcher:typeof fetch,scope:string)=>Promise<T>): Source<T> {
+function useSource<T>(scope:string|null, read:(fetcher:typeof fetch,scope:string)=>Promise<T>) {
   const [result,setResult] = useState<{scope:string;state:Source<T>}|null>(null);
+  const reload = useRef<(()=>void)|null>(null);
+  const refreshAfterSave = useCallback(()=>reload.current?.(),[]);
   useEffect(()=>{
     if (!scope) {setResult(null);return;}
     const verified = scope;
     let pending: AbortController | undefined;
-    function refresh() {
+    function refresh(keepCurrent = false) {
       pending?.abort();
-      setResult({scope:verified,state:{state:'loading'}});
+      if (!keepCurrent || document.visibilityState === 'hidden') setResult({scope:verified,state:{state:'loading'}});
       if (document.visibilityState === 'hidden') return;
       const controller = new AbortController();
       pending = controller;
@@ -65,12 +72,20 @@ function useSource<T>(scope:string|null, read:(fetcher:typeof fetch,scope:string
         ()=>{if(!signal.aborted)setResult({scope:verified,state:{state:'unavailable'}});},
       );
     }
-    refresh();
-    window.addEventListener('focus',refresh);
-    document.addEventListener('visibilitychange',refresh);
-    return ()=>{pending?.abort();window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh);};
+    const onForeground = () => refresh();
+    reload.current=()=>refresh(true);
+    onForeground();
+    window.addEventListener('focus',onForeground);
+    document.addEventListener('visibilitychange',onForeground);
+    return ()=>{
+      reload.current=null;
+      pending?.abort();
+      window.removeEventListener('focus',onForeground);
+      document.removeEventListener('visibilitychange',onForeground);
+    };
   },[scope,read]);
-  return !scope ? {state:'unavailable'} : result?.scope===scope ? result.state : {state:'loading'};
+  const visible:Source<T> = !scope ? {state:'unavailable'} : result?.scope===scope ? result.state : {state:'loading'};
+  return [visible,refreshAfterSave] as const;
 }
 
 function OverviewPanel({title,action,children}: {title:string;action?:ReactNode;children:ReactNode}) {
@@ -84,9 +99,22 @@ export function DailyOverview({state,scope,showTasks,scheduleHref,journalHref,on
   state:WorkspaceState;scope:string|null;showTasks:boolean;scheduleHref?:string;journalHref?:string;
   onTasks:()=>void;renderTask:(row:TaskRow)=>ReactNode;
 }) {
-  const calendar = useSource(scope && scheduleHref ? scope : null,upcoming);
-  const memos = useSource(scope && journalHref ? scope : null,loadRecentMemos);
-  const thoughtWrite = useSource(scope && journalHref ? scope : null,canAddThought);
+  const [calendar] = useSource(scope && scheduleHref ? scope : null,upcoming);
+  const [memos,refreshMemos] = useSource(scope && journalHref ? scope : null,loadRecentMemos);
+  const [thoughtWrite] = useSource(scope && journalHref ? scope : null,canAddThought);
+  const [thought,setThought] = useState<{scope:string;date:string}|null>(null);
+  const thoughtTrigger = useRef<HTMLButtonElement>(null);
+  const thoughtGuard = useRef<(()=>boolean)|null>(null);
+  const mayLeave = useCallback(()=>thoughtGuard.current?.()!==false,[]);
+  useActiveContentGuard(mayLeave);
+  const dismissThought = useCallback(()=>{
+    setThought(null);
+    requestAnimationFrame(()=>thoughtTrigger.current?.focus({preventScroll:true}));
+  },[]);
+  const thoughtSaved = useCallback(()=>{
+    dismissThought();
+    refreshMemos();
+  },[dismissThought,refreshMemos]);
   const tasks = showTasks && state.status === 'ready' ? filterTasks(state.data.tasks, metricTaskFilter('pending')) : null;
   const partial = state.status === 'ready' && state.data.coverage === 'partial';
   return <div className={s.overview}>
@@ -106,8 +134,9 @@ export function DailyOverview({state,scope,showTasks,scheduleHref,journalHref,on
     </div>
     <OverviewPanel title="最近思考" action={journalHref && <div className="flex flex-wrap justify-end">
       <Button variant="ghost" asChild><a href={journalHref}>查看记录</a></Button>
-      {memos.state==='ready'&&thoughtWrite.state==='ready'&&thoughtWrite.value&&
-        <Button variant="outline" asChild><Link href={journalHref+'?compose=thought'} prefetch={false} data-workspace-nav>新增思考</Link></Button>}
+      {scope&&memos.state==='ready'&&thoughtWrite.state==='ready'&&thoughtWrite.value&&
+        <Button ref={thoughtTrigger} type="button" variant="outline" aria-haspopup="dialog"
+          onClick={()=>setThought({scope,date:dateInCalendarZone(new Date().toISOString(),shanghai)})}>新增思考</Button>}
     </div>}>
       {memos.state === 'ready' ? memos.value.rows.length ? <ul className={`${s.rows} ${s.thoughts}`}>{memos.value.rows.map(row=><li key={row.id}>
         <div className={s.thoughtHeading}>
@@ -119,6 +148,9 @@ export function DailyOverview({state,scope,showTasks,scheduleHref,journalHref,on
         </div>
         {row.text.trim() && row.text.trim() !== row.title.trim() && <p className={s.excerpt}>{row.text}</p>}
       </li>)}</ul> : <p className="lo-empty-compact">{memos.value.classificationPending?'部分记录分类待核对':'暂无已核对的随手记或思考'}</p> : <p className="lo-empty-compact" role="status">{memos.state === 'loading'?'正在读取随手记…':'随手记暂不可用'}</p>}
+      {thought&&<ThoughtEditor type="journal" writeJournal composeThought
+        journalDay={thought.date} navigationGuard={thoughtGuard} onJournalSaved={thoughtSaved}
+        thoughtPopup={{scope:thought.scope,onDismiss:dismissThought}}/>}
     </OverviewPanel>
   </div>;
 }
