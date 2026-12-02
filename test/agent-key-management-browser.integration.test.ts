@@ -36,7 +36,7 @@ const releaseGrantList=(page:Page)=>page.evaluate(async()=>{
   await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
 });
 
-async function startFixture(root: string) {
+async function startFixture(root: string, managed=false) {
   await mkdir(join(root, 'app/account/api-keys'), {recursive:true});
   await mkdir(join(root, 'app/account/password'), {recursive:true});
   await mkdir(join(root, 'app/personal/edit'), {recursive:true});
@@ -61,9 +61,11 @@ import {readWorkspaceLocation} from '../../src/workbench/private-navigation';
 export default async function Page({searchParams}:{searchParams:Promise<{page?:string;modal?:string;panel?:string}>}){const location=readWorkspaceLocation(await searchParams);return <LivePersonalWorkspace initialPage={location.page} initialModal={location.modal} initialSettingsPanel={location.panel} showApiKeys/>;}\n`),
     writeFile(join(root, 'app/login/page.tsx'), `export default function Page(){return <main><h1>合成登录</h1></main>;}\n`),
   ]);
+  if(managed)await cp(join(source,'app/personal/layout.tsx'),join(root,'app/personal/layout.tsx'));
   // Actual account route modules keep their server gates. The disposable
   // runtime supplies a fixed synthetic owner to those checks.
-  await writeFile(join(root,'src/platform/runtime.ts'), `import {MemoryPort} from '../../test/helpers/platform';
+  await writeFile(join(root,'src/platform/runtime.ts'), `import {headers} from 'next/headers';
+import {MemoryPort} from '../../test/helpers/platform';
 import {PersonalService,personalEntryType} from '../personal-candidate/service';
 import {readTaskWorkspaceSnapshot,taskWorkspaceSnapshotPath} from '../personal-candidate/task-workspace-read';
 import {handlePersonalRequest} from '../personal-candidate/http';
@@ -71,7 +73,9 @@ const repository=new MemoryPort();
 repository.readCurrentSnapshot=async owner=>structuredClone([...repository.rows.values()].filter(row=>row.ownerId===owner));
 const ownerId='synthetic-account-owner',spaceId='synthetic-account-space';
 const allowedTypes=['todo','journal','project','domain','topic'] as const;
-export const readPlatformPagePrincipal=async()=>({id:'synthetic-account-owner'});
+export const readPlatformPagePrincipal=async()=>({id:ownerId,userId:ownerId});
+export const readPlatformLoginCapability=async()=>((await headers()).get('cookie')??'').includes('synthetic-key-lock=1')?
+ {mode:'personal',enabled:true,ownerAlias:'owner',sessionDuration:true}:{mode:'closed',enabled:false};
 export const readPlatformPasswordCapability=async()=>true;
 export const readPlatformMfaState=async()=>({kind:'ready'});
 export const handlePlatformRequest=async(request:Request)=>{
@@ -688,4 +692,92 @@ test('OPT-IN API dialogs preserve one-time secrets, expiry, focus, uncertain res
     await page.close();
   }
 
+});
+
+test('OPT-IN actual Settings device lock releases key dialogs for password and MFA', {
+  skip: process.env.RUN_AGENT_KEY_BROWSER_TESTS !== '1' && 'Requires local Chromium and a synthetic Next.js fixture',
+  timeout: 90_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'lifeos-agent-key-browser-'));
+  const fixture = await startFixture(root,true).catch(async error => {
+    await rm(root, {recursive: true, force: true});
+    throw error;
+  });
+  const stopped = once(fixture, 'exit');
+  t.after(async () => {
+    fixture.kill('SIGTERM');
+    await stopped;
+    await rm(root, {recursive: true, force: true});
+  });
+  const origin = await new Promise<string>((accept, reject) => {
+    const timer = setTimeout(() => reject(Error('Synthetic key UI fixture did not start')), 30_000);
+    fixture.once('exit', code => {clearTimeout(timer); reject(Error('Synthetic key UI fixture exited: ' + code));});
+    fixture.stdout.on('data', (chunk: Buffer) => {
+      const match = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/);
+      if (match) {clearTimeout(timer); accept(match[0]);}
+    });
+  });
+  const browser = await chromium.launch({executablePath: process.env.LIFEOS_TEST_CHROMIUM_PATH});
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport:{width:390,height:844}});
+  await page.context().addCookies([{name:'synthetic-key-lock',value:'1',url:origin,httpOnly:true}]);
+
+  const binding={scope:'personal-manual-candidate',ownerId:'synthetic-account-owner',spaceId:'synthetic-account-space'};
+  const grant={id:'synthetic-device-lock-grant',name:'Synthetic lock key',scopes:['todo:read'],grantDigest:'a'.repeat(64),
+    status:'active',createdAt:'2026-01-01T00:00:00Z',expiresAt:new Date(Date.now()+86_400_000).toISOString()};
+  let locked=false, keyWrites=0, passwordAttempts=0, mfaAttempts=0;
+  await page.route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.origin!==origin)return route.abort();
+    const path=url.pathname;
+    if(path==='/api/platform/auth/get-session')return route.fulfill({json:locked?{session:null}:
+      {session:{mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:86_400,expiresAt:new Date(Date.now()+86_400_000).toISOString()}}});
+    if(path==='/api/platform/status')return route.fulfill({json:binding});
+    if(path==='/api/platform/auth/sign-in/email'){
+      passwordAttempts++;
+      assert.equal(request.postDataJSON().password,'synthetic-fixture-password');
+      return route.fulfill({json:{twoFactorRedirect:true}});
+    }
+    if(path==='/api/platform/auth/two-factor/verify-totp'){
+      mfaAttempts++;
+      assert.equal(request.postDataJSON().code,'123456');
+      locked=false;
+      return route.fulfill({json:{verified:true}});
+    }
+    if(path===keyEndpoint&&request.method()==='GET')return route.fulfill({json:{keys:[grant],
+      availableScopes:['todo:read','todo:write'],availableFileHandoff:'file-handoff-v1'}});
+    if(path.startsWith(keyEndpoint)){
+      keyWrites++;
+      return route.fulfill({status:409,json:{error:{code:'SYNTHETIC_UNEXPECTED_WRITE'}}});
+    }
+    return route.continue();
+  });
+
+  const url=origin+'/personal?page=settings&panel=api-keys';
+  await page.goto(url,{waitUntil:'domcontentloaded'});
+  await page.getByRole('button',{name:'撤销 Synthetic lock key'}).click({timeout:15_000});
+  await expect(page.getByRole('dialog',{name:'撤销密钥'})).toBeVisible();
+  locked=true;
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  const lockSurface=page.locator('main[data-lifeos-surface="auth"]').filter({hasText:'登录已到期或需要重新验证'});
+  await expect(lockSurface).toBeVisible();
+  // A plain locator ensures that an accidental aria-hidden on the auth surface does not mask pointer interception.
+  await lockSurface.locator('button').filter({hasText:/^重新登录$/}).click({timeout:3500});
+  await expect(page.getByRole('dialog',{name:'撤销密钥'})).toHaveCount(0);
+  const password=page.getByLabel('密码',{exact:true});
+  await password.click();
+  await expect(password).toBeFocused();
+  await password.fill('synthetic-fixture-password');
+  await page.getByRole('button',{name:'登录',exact:true}).click();
+  const code=page.getByLabel('验证器动态码',{exact:true});
+  await expect(page.getByRole('status').filter({hasText:'请输入验证器动态码'})).toBeVisible();
+  await code.click();
+  await expect(code).toBeFocused();
+  await code.fill('123456');
+  await page.getByRole('button',{name:'登录',exact:true}).click();
+  await expect(page).toHaveURL(url);
+  await expect(page.getByRole('button',{name:'撤销 Synthetic lock key'})).toBeVisible();
+  assert.equal(passwordAttempts,1);
+  assert.equal(mfaAttempts,1);
+  assert.equal(keyWrites,0);
 });
