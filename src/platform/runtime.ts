@@ -64,7 +64,7 @@ async function buildRuntime(config:PlatformConfig):Promise<Runtime>{
       return {binding:{ownerId:personal.ownerId,spaceId:personal.spaceId},writable};
      }};
    }catch{await learningReadPool?.end().catch(()=>undefined);learningReadPool=undefined;}
-   const records=createPersonalPlatformHandler({repository,classification,...(fileHandoff?{fileHandoff:{runtime:fileHandoff,authority:ownerAuthority}}:{}),config:personal,storageVerified:true,fileIndexManifest:process.env.LIFEOS_PERSONAL_FILE_INDEX_MANIFEST,sessions:{read:headers=>readOwnerPrincipal(readAuth,config,headers)},taskSnapshotValidation:{key:config.secret,readSession:headers=>readOwnerDataSession(readAuth,config,headers)},assertWritable:async()=>requirePersonalBusinessWrite(personal,process.env.LIFEOS_REVIEW_GIT_SHA??'')});
+   const records=createPersonalPlatformHandler({repository,classification,...(fileHandoff?{fileHandoff:{runtime:fileHandoff,authority:ownerAuthority}}:{}),config:personal,storageVerified:true,fileIndexManifest:process.env.LIFEOS_PERSONAL_FILE_INDEX_MANIFEST,sessions:{read:headers=>readPersonalOwnerPrincipal(readAuth,config,headers)},taskSnapshotValidation:{key:config.secret,readSession:headers=>readOwnerDataSession(readAuth,config,headers)},assertWritable:async()=>requirePersonalBusinessWrite(personal,process.env.LIFEOS_REVIEW_GIT_SHA??'')});
    return{...(learning?{learning}:{}),...(businessOAuth?{businessOAuth}:{}),pool:pool as SqlPool,...(ownerReadPool?{ownerReadPool:ownerReadPool as SqlPool}:{}),config,personal,auth,readAuth,ownerAuthority,passwordChangeAllowed,recovery,handler:request=>new URL(request.url).pathname==='/api/platform/personal/password'?account(request):records(request)};}
   try{const ai=readAISettingsRuntimeConfig(process.env,config.baseURL);if(ai){await verifyAISettingsPool(pool as SqlPool);aiSettings=new AISettingsService(new PostgresAISettingsRepository(pool as SqlPool),ai.masterKeyFile?loadAISecretVault(ai.masterKeyFile):null,{baseURL:config.baseURL,...ai});}}catch{aiSettingsUnavailableReason='AI 配置存储初始化未通过，其他记录服务不受此项影响。';}
   let calendar:CalendarService|undefined;try{if(readCalendarCandidateFlag(process.env)){await verifyCalendarPool(pool as SqlPool);calendar=new CalendarService(new PostgresCalendarRepository(pool as SqlPool));}}catch{/* The optional calendar remains unavailable; core records keep their verified adapter. */}
@@ -84,7 +84,19 @@ export async function readPlatformRecipeSelectionCapability(){
  try{const personal=(await runtime())?.personal;return personal?.cookingEnabled===true&&personal.recipeSelectionEnabled===true;}catch{return false;}
 }
 export async function getPlatformOwnerAuthority(){try{return (await runtime())?.ownerAuthority??null;}catch{return null;}}
-export async function readPlatformPagePrincipal(headers:Headers){const value=await runtime();return value?readOwnerPrincipal(value.readAuth??value.auth,value.config,headers):null;}
+async function readPersonalOwnerPrincipal(auth:ReturnType<typeof createPlatformAuth>,config:PlatformConfig,headers:Headers){
+ const state=await readOwnerMfaState(auth,config,headers);
+ if(state.kind==='unavailable')throw new Error('OWNER_AUTH_UNAVAILABLE');
+ return state.kind==='ready'?state.principal:null;
+}
+export async function readPlatformPagePrincipal(headers:Headers,{distinguishUnavailable=false}={}){
+ const value=await runtime();
+ if(!value)return null;
+ const auth=value.readAuth??value.auth;
+ return value.personal&&distinguishUnavailable
+  ?readPersonalOwnerPrincipal(auth,value.config,headers)
+  :readOwnerPrincipal(auth,value.config,headers);
+}
 const unavailable=()=>Response.json({error:{code:'PLATFORM_UNAVAILABLE',message:'此隔离候选尚未配置可用的身份与 PostgreSQL 服务。'}},{status:503,headers:{'Cache-Control':'private, no-store','Vary':'Cookie'}});
 export async function handlePlatformRequest(request:Request):Promise<Response>{const recoveryPath=new URL(request.url).pathname==='/api/platform/personal/recover-password';try{const value=await runtime();if(recoveryPath)return value?.recovery?value.recovery.handle(request):ownerRecoveryUnavailable();return value?value.handler(request):unavailable();}catch{return recoveryPath?ownerRecoveryUnavailable():unavailable();}}
 export async function readPlatformRecoveryCapability(){try{const value=await runtime();return value?.recovery?await value.recovery.capability():{enabled:false};}catch{return{enabled:false};}}

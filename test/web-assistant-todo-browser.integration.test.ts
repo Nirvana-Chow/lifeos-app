@@ -71,6 +71,7 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  const memoReads:{path:string;locked:boolean}[]=[];
  let model: 'approved-live' | 'synthetic-sdk-test' | null=null;
  let multi=false, locked=false, statusOwner=ownerId, assistantSpace=spaceId;
+ let pendingDevice:Promise<void>|null=null;
  const memoNetwork=await page.context().newCDPSession(page);
  await memoNetwork.send('Network.enable');
  memoNetwork.on('Network.requestWillBeSent',event=>{
@@ -128,7 +129,7 @@ test('the private site launches one scoped assistant on mobile and desktop and s
    if(denyCalendarReadback)return route.fulfill({status:503,json:{}});
    return route.fulfill({json:{entry:calendarEntry}});
   }
-  if(path==='/api/platform/status')return route.fulfill({json:{scope:'synthetic-owner'}});
+  if(path==='/api/platform/status')return route.fulfill({json:{scope:'personal-manual-candidate',ownerId,spaceId}});
   if(path.endsWith('/topic/snapshot'))return route.fulfill({json:{scope:'full-current-snapshot',total:1,truncated:false,items:[{
    id:topicId,kind:'inbox',revision:1,draft:{...normalizePersonalFields('topic',topicFields),disposition:'reference'},
    source:{id:topicSource,system:'website',externalId:topicId,version:1,asOf:observedAt,
@@ -136,7 +137,10 @@ test('the private site launches one scoped assistant on mobile and desktop and s
    createdAt:observedAt,updatedAt:observedAt,syncState:'draft',externalStatus:null,
   }]}});
   const access={scope:'personal-manual-candidate',ownerId,spaceId,storageVerified:true,writable:true,allowedTypes:multi?['todo','journal','topic']:['todo']};
-  if(path.endsWith('/auth/get-session'))return locked ? route.fulfill({status:401,json:{}}) : route.fulfill({json:{user:{id:ownerId},session:{mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+600000).toISOString()}}});
+  if(path.endsWith('/auth/get-session')){
+   await pendingDevice;
+   return locked ? route.fulfill({status:401,json:{}}) : route.fulfill({json:{user:{id:ownerId},session:{mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+600000).toISOString()}}});
+  }
   if(path.endsWith('/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
   if(path.endsWith('/status')&&request.method()==='GET')return route.fulfill({json:access});
   if(path.endsWith('/todo/workspace-snapshot')){
@@ -321,14 +325,24 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  await expect(memo.getByLabel('记录日期',{exact:true})).toHaveValue('');
  await expect(page).toHaveURL(url);
  await expect(memo.getByLabel('正文',{exact:true})).toHaveValue('随手记内容');
+ const holdDevice=Promise.withResolvers<void>();
+ pendingDevice=holdDevice.promise;
+ try{
+  const requestedDevice=page.waitForRequest(request=>request.url().endsWith('/api/platform/auth/get-session'));
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await requestedDevice;
+  await expect(page.getByRole('heading',{name:'正在核对登录状态…'})).toBeVisible();
+  await expect(memo).toHaveCount(0);
+ }finally{pendingDevice=null;holdDevice.resolve();}
+ await expect(memo.getByLabel('正文',{exact:true})).toHaveValue('随手记内容');
  locked=true;
  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
  await expect(unlock).toBeVisible();
  await expect(memo).toHaveCount(0);
  await visibility('hidden');
- const ownerRechecked=page.waitForResponse(response=>response.url().endsWith('/api/platform/status'));
+ const deniedSession=page.waitForResponse(response=>response.url().endsWith('/api/platform/auth/get-session')&&response.status()===401);
  await visibility('visible');
- await ownerRechecked;
+ await deniedSession;
  await expect(unlock).toBeVisible();
  await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
  assert.ok(memoReads.some(read=>read.path.endsWith('/topic/snapshot')&&!read.locked));

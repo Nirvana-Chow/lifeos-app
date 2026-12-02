@@ -1,6 +1,6 @@
 'use client';
 
-import {useCallback,useEffect, useRef, useState, type FormEvent} from 'react';
+import {useCallback,useEffect,useLayoutEffect, useRef, useState, type FormEvent} from 'react';
 import {FilePermissionPanel} from '../file-handoff/permission-panel';
 import {filePermissionStateSchema,type FilePermission} from '../file-handoff/permission-contracts';
 import {flushSync} from 'react-dom';
@@ -11,6 +11,7 @@ import {Input} from '../ui-review/ui/input';
 import {agentScopes, normalizeAgentScopes, type AgentScope} from '../agent-api/scopes';
 import {allPersonalBusinessPolicy,type BusinessDataPolicy} from '../agent-api/business-policy';
 import {estimateApiKeyExpiry, resolveApiKeyExpiry} from './account-api-key-expiry';
+import {useOwnerPageVerification} from './privacy';
 import styles from './account-api-keys.module.css';
 
 const endpoint = '/api/platform/account/api-keys';
@@ -111,6 +112,9 @@ const formatDate = (value: string) => new Intl.DateTimeFormat('zh-CN', {
 }).format(new Date(value));
 
 export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean; closeGuard?:{current:(()=>boolean)|null}}) {
+  const ownerActive = useOwnerPageVerification() !== false;
+  const activeOwner = useRef(ownerActive);
+  const ownerGeneration = useRef(0);
   const [list, setList] = useState<List>({kind: 'loading'});
   // A rendered list may remain visible while a new read has no authority yet.
   const currentList = useRef<List | null>(null);
@@ -135,6 +139,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   const [scopeMessage, setScopeMessage] = useState('');
   const [readingScopes, setReadingScopes] = useState(false);
   const scopeReadLock = useRef(false);
+  const scopeReadRequest = useRef<AbortController | null>(null);
   function updateScopeEdit(value: ScopeEdit | null) {scopeEditRef.current = value; setScopeEdit(value);}
   const [expiry, setExpiry] = useState('30');
   const [estimatedExpiry, setEstimatedExpiry] = useState<string | null>(null);
@@ -180,7 +185,28 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   const canSubmit = replacement ? hasCurrentGrant(writableList, replacement) :
     !!writableList || (list.kind === 'error' && !refreshing);
 
+  useLayoutEffect(() => {
+    activeOwner.current = ownerActive;
+    if (ownerActive) return;
+    ownerGeneration.current++;
+    currentList.current = null;
+    listRequest.current?.abort();
+    moreRequest.current?.abort();
+    moreRequest.current = null;
+    setLoadingMore(false);
+    scopeReadRequest.current?.abort();
+    scopeReadRequest.current = null;
+    scopeReadLock.current = false;
+    setReadingScopes(false);
+    setReveal(null);
+    setCopied(false);
+    setRevoking(null);
+    if (!actionLock.current && !uncertain) setDialogOpen(false);
+    setRefreshing(true);
+  }, [ownerActive]);
+
   useEffect(() => {
+    if (!ownerActive) return;
     const controller = new AbortController();
     listRequest.current = controller;
     const deadline = window.setTimeout(() => {
@@ -219,7 +245,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
       controller.abort();
       moreRequest.current?.abort();
     };
-  }, [loadVersion, publishList]);
+  }, [loadVersion, ownerActive, publishList]);
 
   useEffect(() => {
     pageActive.current = true;
@@ -269,7 +295,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
 
   function verifiedList() {
     const current = currentList.current;
-    return current?.kind === 'ready' ? current : null;
+    return activeOwner.current && current?.kind === 'ready' ? current : null;
   }
 
   function canActOnGrant(grant: Grant) {
@@ -277,7 +303,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   }
 
   function prepareCreate(trigger: HTMLButtonElement, grant: Grant | null = null) {
-    if (actionLocked() || uncertain || reveal ||
+    if (!activeOwner.current || actionLocked() || uncertain || reveal ||
         (grant ? !canActOnGrant(grant) : !verifiedList() && currentList.current?.kind !== 'error')) return;
     creator.current = trigger;
     creatorGrant.current = grant?.id ?? null;
@@ -293,7 +319,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
 
   function reload() {
     // The file dialog owns its retained write/readback until it closes.
-    if (fileLock.current) return;
+    if (!activeOwner.current || fileLock.current) return;
     currentList.current = null;
     listRequest.current?.abort();
     moreRequest.current?.abort();
@@ -337,7 +363,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const readyList = verifiedList();
-    if (actionLocked() || uncertain || reveal || !dialogOpen ||
+    if (!activeOwner.current || actionLocked() || uncertain || reveal || !dialogOpen ||
         (replacement ? !hasCurrentGrant(readyList, replacement) : !readyList && currentList.current?.kind !== 'error')) return;
     const data = new FormData(event.currentTarget);
     const expiration = resolveApiKeyExpiry(expiry, String(data.get('custom-expiry') ?? ''));
@@ -349,6 +375,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
       setMessage('请至少选择一项读取权限。');
       return;
     }
+    const generation = ownerGeneration.current;
     actionLock.current = true;
     setBusy(true);
     setMessage('');
@@ -381,7 +408,11 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
       if (!response.ok) throw Error();
       const result: {key: string; grant: Grant} = await response.json();
       if (typeof result.key !== 'string' || !result.key || !result.grant?.id || (result.grant.businessDataPolicy??null)!==policy) throw Error();
-      if (pageActive.current) setReveal(result);
+      if (activeOwner.current && generation === ownerGeneration.current && pageActive.current) setReveal(result);
+      else {
+        setDialogOpen(false);
+        setMessage('密钥已创建。请在列表中核对新密钥。');
+      }
       setCopied(false);
       setName('');
       setReplacement(null);
@@ -404,8 +435,10 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
 
   async function readCurrentScopes() {
     const pending = scopeEditRef.current;
-    if (!pending || scopeReadLock.current) return;
+    if (!activeOwner.current || !pending || scopeReadLock.current) return;
     const readFrom = verifiedList();
+    const controller = new AbortController();
+    scopeReadRequest.current = controller;
     scopeReadLock.current = true;
     setReadingScopes(true);
     try {
@@ -414,9 +447,11 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
       let cursor: string | undefined;
       let found: Grant | undefined;
       do {
-        const response = await fetch(endpoint + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), requestOptions);
+        const response = await fetch(endpoint + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''),
+          {...requestOptions, signal: controller.signal});
         if (!response.ok) throw Error();
         const page = await readGrantPage(response);
+        if (controller.signal.aborted) return;
         found = page.grants.find(grant => grant.id === pending.current.id);
         if (found) break;
         cursor = page.nextCursor;
@@ -439,13 +474,21 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
         setScopeMessage('权限已变化，已刷新当前权限并保留拟改权限。请核对后再次确认。');
       }
     } catch {
-      setScopeMessage(pending.phase === 'unknown' ? '结果未确认，暂时无法读回当前权限。原请求已保留，请重新读取。' : '暂时无法刷新当前权限，请重新读取后再确认。');
-    } finally {scopeReadLock.current = false; setReadingScopes(false);}
+      if (!controller.signal.aborted) setScopeMessage(pending.phase === 'unknown' ? '结果未确认，暂时无法读回当前权限。原请求已保留，请重新读取。' : '暂时无法刷新当前权限，请重新读取后再确认。');
+    } finally {
+      if (scopeReadRequest.current === controller) {
+        scopeReadRequest.current = null;
+        scopeReadLock.current = false;
+        setReadingScopes(false);
+      }
+    }
   }
 
   async function setScopes() {
     const edit = scopeEditRef.current;
     if (!edit || edit.phase !== 'editing' || !edit.current.grantDigest || !edit.proposed.length || !canActOnGrant(edit.current) || scopeReadLock.current) return;
+    const generation = ownerGeneration.current;
+    const sameOwnerCheck = () => activeOwner.current && generation === ownerGeneration.current;
     const frozen = Object.freeze({expectedGrantDigest:edit.current.grantDigest,scopes:normalizeAgentScopes(edit.proposed),...(edit.proposedPolicy!==undefined?{businessDataPolicy:edit.proposedPolicy}:{})});
     const pending: ScopeEdit = {...edit,phase:'saving',frozen};
     updateScopeEdit(pending);
@@ -456,7 +499,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
       });
       if (response.status === 409) {
         updateScopeEdit({...pending,phase:'conflict'});
-        await readCurrentScopes();
+        if (sameOwnerCheck()) await readCurrentScopes();
         return;
       }
       if ([400,401,403,404].includes(response.status)) {
@@ -466,12 +509,12 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
       }
       if (!response.ok) throw Error();
       const result: {grant: Grant} = await response.json();
-      if (result.grant?.id !== edit.current.id || !result.grant.grantDigest || !sameScopes(result.grant.scopes,frozen.scopes) || (result.grant.businessDataPolicy??null)!==(frozen.businessDataPolicy??null) || result.grant.expiresAt !== edit.current.expiresAt) throw Error();
+      if (!sameOwnerCheck() || result.grant?.id !== edit.current.id || !result.grant.grantDigest || !sameScopes(result.grant.scopes,frozen.scopes) || (result.grant.businessDataPolicy??null)!==(frozen.businessDataPolicy??null) || result.grant.expiresAt !== edit.current.expiresAt) throw Error();
       updateScopeEdit(null); setMessage('密钥权限已修改。'); reload();
     } catch {
       updateScopeEdit({...pending,phase:'unknown'});
-      setScopeMessage('结果未确认。原请求已保留，正在读取当前权限；不会自动重发。');
-      await readCurrentScopes();
+      setScopeMessage('结果未确认。原请求已保留；不会自动重发。');
+      if (sameOwnerCheck()) await readCurrentScopes();
     } finally {actionLock.current = false; setBusy(false);}
   }
 
@@ -499,7 +542,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   }
 
   async function copy() {
-    if (!reveal) return;
+    if (!activeOwner.current || !reveal) return;
     try {
       await navigator.clipboard.writeText(reveal.key);
       setCopied(true);
@@ -583,7 +626,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
           value={skillCopy.instructions} onFocus={event=>event.currentTarget.select()}/>
       </>}
     </section>
-    <Dialog open={dialogOpen} onOpenChange={open=>{if (!open) closeDialog();}}>
+    {ownerActive && <Dialog open={dialogOpen} onOpenChange={open=>{if (!open) closeDialog();}}>
       {/* Content-local Escape also covers the native layer-registration window. */}
       <DialogContent className={styles.keyDialog} data-lifeos-surface="personal" showCloseButton={false}
         onOpenAutoFocus={event=>{event.preventDefault(); nameInput.current?.focus();}}
@@ -634,8 +677,8 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
         </form>
         </>}
       </DialogContent>
-    </Dialog>
-    <Dialog open={!!scopeEdit} onOpenChange={open=>{if (!open) closeScopeEdit();}}>
+    </Dialog>}
+    {ownerActive && <Dialog open={!!scopeEdit} onOpenChange={open=>{if (!open) closeScopeEdit();}}>
       <DialogContent className={styles.keyDialog} data-lifeos-surface="personal" showCloseButton={false}
         onCloseAutoFocus={event=>{event.preventDefault(); (scopeTrigger.current?.isConnected ? scopeTrigger.current : newKeyButton.current)?.focus();}}
         onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeScopeEdit();}}}
@@ -658,8 +701,8 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
           </div>
         </>}
       </DialogContent>
-    </Dialog>
-    <Dialog open={!!revoking} onOpenChange={open => {if (!open && !actionLocked()) setRevoking(null);}}>
+    </Dialog>}
+    {ownerActive && <Dialog open={!!revoking} onOpenChange={open => {if (!open && !actionLocked()) setRevoking(null);}}>
       <DialogContent className={styles.keyDialog} data-lifeos-surface="personal" showCloseButton={false} onCloseAutoFocus={event => {
         event.preventDefault();
         if (revoker.current?.isConnected) revoker.current.focus();
@@ -671,6 +714,6 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
           <Button type="button" variant="destructive" disabled={rowActionsDisabled || !revoking || !hasCurrentGrant(writableList,revoking)} onClick={revoke}>{busy ? '正在撤销…' : '确认撤销'}</Button>
         </div>
       </DialogContent>
-    </Dialog>
+    </Dialog>}
   </div></Surface>;
 }

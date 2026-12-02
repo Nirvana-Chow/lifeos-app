@@ -36,7 +36,6 @@ import {
   Dialog,
   DialogContent,
   DialogTitle,
-  DialogTrigger,
   DialogDescription,
 } from "./ui/dialog";
 import {
@@ -69,7 +68,7 @@ import {useOwnerModules,OwnerModuleLinks} from './owner-module-navigation';
 import {WebAssistantHeaderButton} from '../web-assistant/web-assistant';
 import {PersonalSearchDialogTrigger} from '../personal-search/dialog';
 import {OwnerReleaseNotice} from './owner-release-notice';
-import {LogoutButton} from '../personal-candidate/privacy';
+import {LogoutButton,useOwnerPageVerification} from '../personal-candidate/privacy';
 import {RequirementsPage} from "./requirements-page";
 import {DailyOverview} from './daily-overview';
 import taskEditorStyles from "../personal-candidate/task-editor.module.css";
@@ -159,6 +158,7 @@ function DataState({
 type RouteFocus={control:HTMLElement|null;link:{region:'header.lo-header'|'aside.lo-sidebar';href:string}|null};
 
 export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
+  const ownerConcealed=useOwnerPageVerification()===false;
   const { access, onRefresh, unavailablePage, contentPage } = props;
   const state = visibleWorkspaceState(props.state, access);
   const ownerModules=useOwnerModules(access.authenticated===true,props.viewPreferenceScope??null);
@@ -217,6 +217,8 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
   const [storedTopicQuery,setTopicQuery]=useState('');
   const [filterScope,setFilterScope]=useState<string|null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
+  // A hidden Radix dialog still holds focus and pointer events until it closes.
+  if(ownerConcealed&&mobileOpen)setMobileOpen(false);
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(
     null,
   );
@@ -1055,15 +1057,8 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
             <>
               <div className="lo-task-toolbar">
                 {page === "tasks" && (props.renderTaskClassificationPreview
-                  ? access.authenticated !== false && <Dialog key={retainedPrivateScope}>
-                    {verifiedPrivateScope && data?.coverage === "complete" &&
-                      <DialogTrigger asChild><Button variant="outline">分类预览</Button></DialogTrigger>}
-                    <DialogContent container={portalContainer} className="flex max-h-[85dvh] flex-col sm:max-w-4xl">
-                      <DialogTitle>待办分类预览</DialogTitle>
-                      <DialogDescription>核对原待办、项目和标签</DialogDescription>
-                      <div className="min-h-0 overflow-y-auto">{props.renderTaskClassificationPreview()}</div>
-                    </DialogContent>
-                  </Dialog>
+                  ? (access.authenticated !== false || ownerConcealed) &&
+                    props.renderTaskClassificationPreview(portalContainer, !!verifiedPrivateScope && data?.coverage === "complete", retainedPrivateScope)
                   : verifiedPrivateScope && data?.coverage === "complete" &&
                     <Button asChild variant="outline"><a href="/personal/task-classification-preview">分类预览</a></Button>)}
                 <label className="lo-search">
@@ -1248,7 +1243,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
           <div className="lo-filing-slot" ref={filingSlot}/>
         </main>
       </div>
-      {access.authenticated !== false && classificationPlanId && props.renderClassification?.(classificationPlanId, () => {
+      {(access.authenticated !== false || ownerConcealed) && classificationPlanId && props.renderClassification?.(classificationPlanId, () => {
         if (props.classificationCloseGuard?.current?.()===false) return;
         const href=workspaceHref(page); window.history.replaceState(window.history.state,'',href); currentHref.current=href;currentHistoryState.current=window.history.state;setClassificationPlanId(null);
       }, id => {
@@ -1262,7 +1257,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
           showCloseButton={false}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            menuButton.current?.focus();
+            if(!ownerConcealed)menuButton.current?.focus();
           }}
         >
           <DialogTitle>LifeOS</DialogTitle>

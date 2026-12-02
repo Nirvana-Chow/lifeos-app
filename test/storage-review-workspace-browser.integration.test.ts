@@ -33,9 +33,9 @@ test('OPT-IN authoritative storage route in the personal workspace preserves she
  const compiler=JSON.parse(await readFile(join(source,'tsconfig.json'),'utf8'));
  await writeFile(join(root,'tsconfig.json'),JSON.stringify({...compiler,include:['app/**/*','next-env.d.ts']}));
  await writeFile(join(root,'src/platform/runtime.ts'),`
- export const readPlatformLoginCapability=async()=>({sessionDuration:true});
+ export const readPlatformLoginCapability=async()=>({mode:'personal' as const,enabled:true,sessionDuration:true,ownerAlias:'owner' as const});
  export const readPlatformPasswordCapability=async()=>false;
- export const readPlatformPagePrincipal=async(headers:Headers)=>headers.get('cookie')?.includes('storage-fixture=1')?{userId:'storage-synthetic-owner'}:null;
+ export const readPlatformPagePrincipal=async(headers:Headers,_options?:{distinguishUnavailable?:boolean})=>headers.get('cookie')?.includes('storage-fixture=1')?{userId:'storage-synthetic-owner'}:null;
  `);
  const next=join(source,'node_modules/next/dist/bin/next');
  // Compile the disposable server so the real script CSP applies to every browser visit.
@@ -89,9 +89,9 @@ test('OPT-IN authoritative storage route in the personal workspace preserves she
    if(path==='/api/platform/auth/get-session')return route.fulfill({json:{
     user:{id:ownerId},session:{mfaVerified,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+600000).toISOString()},
    }});
-   if(path==='/api/platform/status')return route.fulfill({status:denied?401:200,json:{}});
    if(path.endsWith('/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
    const access={scope:'personal-manual-candidate',ownerId,spaceId:currentSpace,storageVerified:true,writable:true,allowedTypes:['todo']};
+   if(path==='/api/platform/status')return route.fulfill({status:denied?401:200,json:access});
    if(path.endsWith('/status'))return route.fulfill({
     status:denied?401:unavailable?503:200,json:{...access,storageReviewEnabled:true},
    });
@@ -221,10 +221,10 @@ test('OPT-IN authoritative storage route in the personal workspace preserves she
    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
    await expect(page.getByRole('heading',{name:'登录已到期或需要重新验证'})).toBeVisible(gate);
    await expect(note).toBeHidden();
-   const reauth=page.getByRole('link',{name:'重新登录',exact:true});
-   assert.equal(new URL((await reauth.getAttribute('href'))!,origin).searchParams.get('return_to'),canonical);
+   await expect(page.getByRole('button',{name:'重新登录',exact:true})).toBeVisible(gate);
    mfaVerified=true;
    await page.getByRole('button',{name:'已完成登录，继续编辑'}).click();
+   await expect(page).toHaveURL(origin+canonical,gate);
    await expect(note).toHaveValue(raw,gate);
    await note.fill('合成旧空间草稿');
    unavailable=true;
@@ -233,13 +233,21 @@ test('OPT-IN authoritative storage route in the personal workspace preserves she
    await expect(note).toBeHidden();
    unavailable=false;alternate=true;currentSpace='storage-synthetic-other-space';
    await page.getByRole('button',{name:'重新核对'}).click();
+   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+   await expect(page.getByRole('button',{name:'重新登录',exact:true})).toBeVisible(gate);
+   await expect(note).toBeHidden();
+   denied=true;
+   const ownerDenied=page.waitForResponse(response=>response.url()===origin+'/api/platform/status'&&response.status()===401);
+   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+   await ownerDenied;
+   await expect(page.getByRole('button',{name:'重新登录',exact:true})).toBeVisible(gate);
+   await expect(note).toBeHidden();
+   denied=false;
+   await page.goto(origin+canonical,{waitUntil:'domcontentloaded'});
    await expect(page.getByText('清单为空。请选择「导入清单」。')).toBeVisible(gate);
    await expect(childRow).toHaveCount(0);
-   assert.equal((await page.locator('[data-storage-review-body]').textContent())?.includes('合成旧空间草稿'),false);
-   denied=true;
-   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
-   await expect(page.getByRole('button',{name:'重新核对'})).toBeVisible(gate);
-   await expect(childRow).toHaveCount(0);
+   await expect(page.getByRole('textbox',{name:'备注与处理要求',exact:true})).toHaveCount(0);
+   await expect(page.getByText('合成旧空间草稿',{exact:true})).toHaveCount(0);
   }
   denied=false;unavailable=false;alternate=false;currentSpace=spaceId;
   const direct=await page.goto(origin+canonical+'?review=storage-shell-v1',{waitUntil:'domcontentloaded'});

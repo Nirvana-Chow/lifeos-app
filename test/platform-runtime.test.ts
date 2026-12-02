@@ -93,6 +93,7 @@ test('three concurrent owner recipe writes retain identity checks outside the he
     return pool;
    },
    readOwnerPrincipal:async(pool:SyntheticPool)=>pool.readOwner(),
+   readOwnerMfaState:async(pool:SyntheticPool)=>({kind:'ready',principal:pool.readOwner()}),
   },
  };
  const source=readFileSync(new URL('../src/platform/runtime.ts',import.meta.url),'utf8');

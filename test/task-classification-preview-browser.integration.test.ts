@@ -36,10 +36,13 @@ test('task toolbar opens a private, read-only classification preview', {
     symlink(join(source, 'components'), join(root, 'components')),
   ]);
   await writeFile(join(root, 'src/platform/runtime.ts'), `
-    export const readPlatformPagePrincipal=async headers=>headers.get('cookie')?.includes('fixture-owner=1')?{id:'synthetic-owner'}:null;
+    import {headers} from 'next/headers';
+    export const readPlatformPagePrincipal=async headers=>headers.get('cookie')?.includes('fixture-owner=1')?{userId:'synthetic-owner'}:null;
     export const readPlatformPasswordCapability=async()=>false;
-    export const readPlatformLoginCapability=async()=>({sessionDuration:false});
+    export const readPlatformLoginCapability=async()=>(await headers()).get('cookie')?.includes('fixture-legacy=1')
+      ?{sessionDuration:false}:{mode:'personal',enabled:true,sessionDuration:true,ownerAlias:'owner'};
   `);
+  await writeFile(join(root, 'next.config.mjs'), 'export default {devIndicators:false};\n');
   const server = spawn(process.execPath, [join(source, 'node_modules/next/dist/bin/next'), 'dev',
     '--webpack', '--hostname', '127.0.0.1', '--port', '0'],
     {cwd: root, env: {PATH: process.env.PATH, NODE_ENV: 'development', NEXT_TELEMETRY_DISABLED: '1'}});
@@ -76,23 +79,61 @@ test('task toolbar opens a private, read-only classification preview', {
   for (const width of [390, 1365]) {
     const page = await browser.newPage({viewport: {width, height: 900}});
     await page.context().addCookies([{url: origin, name: 'fixture-owner', value: '1'}]);
+    if(width===1365)await page.context().addCookies([{url:origin,name:'fixture-legacy',value:'1'}]);
     let incomplete = false;
     let revised = false;
+    let ownerAllowed=true;
+    let currentSpace=space, holdOverview:Promise<void>|undefined;
+    const workspaceEntries=()=>entries.map((entry,index)=>{
+      const current=revised&&index===0?{...entry,revision:2}:entry;
+      if(currentSpace===space)return current;
+      return {...current, source:{...current.source,original:{...current.source.original,spaceId:currentSpace}},
+        draft:index===2?{...current.draft,title:'合成新空间待办'}:current.draft};
+    });
+    const authPosts:string[]=[],documents:string[]=[];
+    page.on('request',request=>{if(request.resourceType()==='document')documents.push(request.url());});
     let downloads = 0;
     page.on('download', () => {downloads++;});
     let writes = 0;
+    await page.route(origin+'/api/platform/status',route=>route.fulfill(ownerAllowed?{json:{
+      scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:currentSpace,
+    }}:{status:401,json:{}}));
+    await page.route(origin+'/api/platform/auth/**',route=>{
+      const path=new URL(route.request().url()).pathname;
+      if(path==='/api/platform/auth/get-session')return route.fulfill({json:{session:{
+        mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+180_000).toISOString(),
+      }}});
+      if(path.endsWith('/sign-in/email')){
+        authPosts.push(path);
+        return route.fulfill({json:{twoFactorRedirect:true}});
+      }
+      if(path.endsWith('/two-factor/verify-totp')){
+        authPosts.push(path);
+        assert.equal(route.request().postDataJSON().code,'123456');
+        ownerAllowed=true;
+        return route.fulfill({json:{user:{id:'synthetic-owner'}}});
+      }
+      return route.fulfill({status:404});
+    });
     await page.route('**/api/platform/personal/**', async route => {
       const request = route.request(), url = new URL(request.url());
       if (request.method() !== 'GET') {writes++; return route.abort();}
       if (url.pathname.endsWith('/availability')) return route.fulfill({json: {configured: true, loginAllowed: true, transport: 'ssh-loopback', origin}});
       if (url.pathname.endsWith('/status')) return route.fulfill({json: {scope: 'personal-manual-candidate',
-        storageVerified: true, writable: false, ownerId: 'synthetic-owner', spaceId: space, allowedTypes: ['todo', 'project', 'topic']}});
-      if (url.pathname.endsWith('/todo/workspace-snapshot')) return route.fulfill({json: {scope: 'task-workspace-current-snapshot',access:{scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:space,storageVerified:true,writable:false,allowedTypes:['todo','project','topic']},
+        storageVerified: true, writable: false, ownerId: 'synthetic-owner', spaceId: currentSpace, allowedTypes: ['todo', 'project', 'topic']}});
+      if (url.pathname.endsWith('/todo/workspace-snapshot')) return route.fulfill({json: {scope: 'task-workspace-current-snapshot',access:{scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:currentSpace,storageVerified:true,writable:false,allowedTypes:['todo','project','topic']},
         today: url.searchParams.get('today'), observedAt: '2030-01-01T00:00:00Z', truncated: false,
-        total: entries.length, items: entries}});
-      if (url.pathname.endsWith('/overview')) return route.fulfill({json: {scope: 'full-current-snapshot',
-        today: url.searchParams.get('today'), observedAt: '2030-01-01T00:00:00Z', truncated: incomplete,
-        total: entries.length, items: revised ? entries.map((entry, index) => index ? entry : {...entry, revision: 2}) : entries}});
+        total: entries.length, items: workspaceEntries()}});
+      if (url.pathname.endsWith('/overview')) {
+        const items=workspaceEntries(), pause=holdOverview;
+        const options={json:{scope:'full-current-snapshot',today:url.searchParams.get('today'),observedAt:'2030-01-01T00:00:00Z',
+          truncated:incomplete,total:items.length,items}};
+        if(pause){
+          await pause;
+          return route.fulfill(options).catch(()=>{});
+        }
+        return route.fulfill(options);
+      }
       return route.abort();
     });
     await page.goto(origin + '/personal?page=tasks');
@@ -117,6 +158,35 @@ test('task toolbar opens a private, read-only classification preview', {
     await independent.getByRole('checkbox', {name: '纳入预览'}).uncheck();
     await expect(independent.getByText('已排除')).toBeVisible();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    if(width===390){
+      ownerAllowed=false;
+      const denied=page.waitForResponse(response=>response.url()===origin+'/api/platform/status'&&response.status()===401);
+      await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+      await denied;
+      const relogin=page.getByRole('button',{name:'重新登录',exact:true});
+      await expect(relogin).toBeVisible();
+      await expect(page.locator('[data-slot="dialog-content"]').filter({hasText:'待办分类预览'})).toHaveCount(0);
+      await page.keyboard.press('Tab');
+      try{await expect(relogin).toBeFocused();}catch(error){
+        console.log('CLASSIFICATION_PREVIEW_LOCK_FOCUS',await page.evaluate(()=>({
+          active:document.activeElement?.outerHTML.slice(0,150),
+          events:getComputedStyle(document.body).pointerEvents,
+          guards:document.querySelectorAll('[data-radix-focus-guard]').length,
+        })));
+        throw error;
+      }
+      await relogin.click();
+      await expect(dialog).toHaveCount(0);
+      await page.getByLabel('密码',{exact:true}).fill('Synthetic-preview-password');
+      await page.getByLabel('验证器动态码',{exact:true}).fill('123456');
+      await page.getByRole('button',{name:'登录',exact:true}).click();
+      await expect(independent.getByText('建议项目 合成整理 · 建议标签 合成标签')).toBeVisible();
+      await expect(independent.getByText('已排除')).toBeVisible();
+      await expect(page).toHaveURL(origin+'/personal?page=tasks');
+      assert.deepEqual(documents,[origin+'/personal?page=tasks']);
+      assert.deepEqual(authPosts,['/api/platform/auth/sign-in/email','/api/platform/auth/two-factor/verify-totp']);
+      assert.equal(writes,0);
+    }
     const visibility = (state: 'hidden' | 'visible') => page.evaluate(state => {
       Object.defineProperty(document, 'visibilityState', {configurable: true, value: state});
       document.dispatchEvent(new Event('visibilitychange'));
@@ -160,6 +230,25 @@ test('task toolbar opens a private, read-only classification preview', {
     await expect(page.getByText('已重新核对范围，旧预览建议已清除。')).toBeVisible();
     await expect(independent.getByText('已排除')).toHaveCount(0);
     await expect(independent.getByText('建议项目 未归组 · 建议标签 无')).toBeVisible();
+    if(width===1365){
+      await independent.getByRole('checkbox',{name:'纳入预览'}).uncheck();
+      const stale=Promise.withResolvers<void>();
+      try{
+        holdOverview=stale.promise;
+        const started=page.waitForRequest(request=>new URL(request.url()).pathname==='/api/platform/personal/overview');
+        await dialog.getByRole('button',{name:'重新读取',exact:true}).click();
+        await started;
+        await visibility('hidden');
+        holdOverview=undefined;
+        currentSpace='other-synthetic-space';
+        await visibility('visible');
+        await expect(dialog).toHaveCount(0);
+      }finally{holdOverview=undefined;stale.resolve();}
+      await trigger.click();
+      await expect(independent.getByText('合成新空间待办',{exact:true})).toBeVisible();
+      await expect(independent.getByRole('checkbox',{name:'纳入预览'})).toBeChecked();
+      await expect(independent.getByText('已排除')).toHaveCount(0);
+    }
     incomplete = true;
     await page.getByRole('button', {name: '重新读取'}).click();
     await expect(page.getByText('无法核对完整待办快照。')).toBeVisible();

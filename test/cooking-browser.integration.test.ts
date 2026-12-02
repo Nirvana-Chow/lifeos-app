@@ -30,7 +30,7 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
   symlink(join(source,'components'),join(root,'components')),
  ]);
  await writeFile(join(root,'src/platform/runtime.ts'),"export const readPlatformPagePrincipal=async(h:Headers)=>h.get('x-synthetic-fixture')==='cooking'?{ownerId:'synthetic-cooking'}:null; export const readPlatformRecipeSelectionCapability=async()=>((await import('next/headers')).headers()).then(h=>h.get('x-synthetic-recipe-selection')==='enabled');");
- await writeFile(join(root,'app/personal/layout.tsx'),"import {headers} from 'next/headers';import {DeviceSessionGuard} from '../../src/session-duration/guard';export default async function Layout({children}:{children:React.ReactNode}){return (await headers()).get('x-synthetic-device-guard')==='enabled'?<DeviceSessionGuard>{children}</DeviceSessionGuard>:children;}");
+ await writeFile(join(root,'app/personal/layout.tsx'),"import {headers} from 'next/headers';import {DeviceSessionGuard} from '../../src/session-duration/guard';export default async function Layout({children}:{children:React.ReactNode}){return (await headers()).get('x-synthetic-device-guard')==='enabled'?<DeviceSessionGuard capability={{mode:'personal',enabled:true,sessionDuration:true,ownerAlias:'owner'}} mountedOwnerId=\"synthetic-cooking\">{children}</DeviceSessionGuard>:children;}");
 
  await writeFile(join(root,'app/login/page.tsx'),"export default function Login(){return <h1>Fixture login</h1>;}");
  const child=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],{
@@ -485,7 +485,7 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
    const held=Promise.withResolvers<void>(),unblock=Promise.withResolvers<void>(),resumed=Promise.withResolvers<void>(),unblockResume=Promise.withResolvers<void>();
    const positiveSession=()=>({session:{mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+300000).toISOString()}});
    await gatedPage.route(origin+'/api/platform/auth/get-session',route=>route.fulfill({json:expired?null:positiveSession()}));
-   await gatedPage.route(origin+'/api/platform/status',route=>route.fulfill({json:{}}));
+   await gatedPage.route(origin+'/api/platform/status',route=>route.fulfill({json:{scope:'personal-manual-candidate',ownerId:'synthetic-cooking',spaceId:'synthetic-space'}}));
    await gatedPage.route(origin+'/api/platform/personal/**',nativeRequest);
    await gatedPage.route(origin+'/api/platform/personal/status',async route=>{
     const wasHeld=hold;

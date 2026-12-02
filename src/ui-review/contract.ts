@@ -80,7 +80,7 @@ export type LifeOSWorkspaceProps = {
   /** Offer the device-local layout preference in the shared owner workspace. */
   desktopNavigation?: boolean;
   flatTaskLabels?: boolean;
-  renderTaskClassificationPreview?: () => ReactNode;
+  renderTaskClassificationPreview?: (container: HTMLElement | null, canOpen: boolean, scope: string | null) => ReactNode;
   /** Verified owner+space scope for browser-only layout preferences; absent disables persistence. */
   viewPreferenceScope?: string | null;
   state: WorkspaceState;

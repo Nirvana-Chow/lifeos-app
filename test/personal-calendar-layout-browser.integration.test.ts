@@ -22,12 +22,15 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
   await mkdir(path,{recursive:true});
   await Promise.all([
     cp(join(source,'src'),join(root,'src'),{recursive:true}),
-    ...['layout.tsx','globals.css','theme.css'].map(file=>cp(join(source,'app',file),join(root,'app',file))),
+    ...['layout.tsx','globals.css','theme.css','personal/layout.tsx','personal/schedule/page.tsx'].map(file=>cp(join(source,'app',file),join(root,'app',file))),
     cp(join(source,'postcss.config.mjs'),join(root,'postcss.config.mjs')),
     symlink(join(source,'node_modules'),join(root,'node_modules')),
     symlink(join(source,'components'),join(root,'components')),
   ]);
-  await writeFile(join(path,'page.tsx'),"import {PersonalCalendarPage} from '../../../src/calendar-candidate/personal-page';export default function Page(){return <PersonalCalendarPage/>;}");
+  await writeFile(join(root,'src/platform/runtime.ts'), `
+    export const readPlatformLoginCapability=async()=>({mode:'personal',enabled:true,sessionDuration:true,ownerAlias:'owner'});
+    export const readPlatformPagePrincipal=async()=>({userId:'synthetic-calendar-owner'});
+  `);
   const child=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],
     {cwd:root,detached:true,env:{PATH:process.env.PATH,NODE_ENV:'development',TZ:'PST8PDT',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe']});
   server=trackAuthThemeProcess(child,true);
@@ -64,13 +67,13 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
     endAt:'2030-11-02T01:05:00+08:00',timeZone:'Asia/Shanghai'},'calendar-layout-timed');
   const initial=structuredClone([...repository.rows.values()]);
   type Access='unavailable'|'anonymous'|'denied'|'closed'|'ready';
-  function makeHandler(access:Access){
+  function makeHandler(access:Access,writable=false){
     return createPersonalPlatformHandler({repository,config:{...config,calendarEnabled:access==='closed'?undefined:true},storageVerified:true,
       sessions:{read:async()=>{
         if(access==='unavailable')throw Error('Synthetic session store unavailable');
         if(access==='anonymous')return null;
         return {userId:access==='denied'?'synthetic-other-owner':config.ownerId,email:config.ownerEmail};
-      }},assertWritable:async()=>{throw Error('Read-only fixture');}});
+      }},assertWritable:async()=>{if(!writable)throw Error('Read-only fixture');}});
   }
   const handlers={
     unavailable:makeHandler('unavailable'),anonymous:makeHandler('anonymous'),denied:makeHandler('denied'),
@@ -96,6 +99,13 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
       if(!url.pathname.startsWith('/api/'))return route.continue();
       requests.push({method:request.method(),url});
       if(request.method()!=='GET')return route.abort();
+      if(url.pathname==='/api/platform/auth/get-session')return route.fulfill({json:{
+        session:{mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+180_000).toISOString()},
+      }});
+      if(url.pathname==='/api/platform/status'){
+        const response=await handlers.ready(new Request(request.url(),{headers:{host:url.host}}));
+        return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
+      }
       if(failDetailOnce&&url.pathname==='/api/platform/personal/calendar/'+timed.id){
         failDetailOnce=false;
         return route.fulfill({status:503,json:{error:{message:'合成单项读取暂不可用'}}});
@@ -254,4 +264,102 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
     assert.deepEqual(errors,[]);
   });
   assert.deepEqual([...repository.rows.values()],initial);
+
+  await t.test('schedule releases its modal during owner reauthentication and restores the same draft and request',async modalTest=>{
+    const page=await connectedBrowser.newPage({viewport:{width:390,height:844},hasTouch:true});
+    modalTest.after(()=>page.close());
+    const destination=origin+'/personal/schedule?from=calendar';
+    const ready=makeHandler('ready',true),writes:{key:string;body:string}[]=[],authPosts:string[]=[],documents:string[]=[];
+    let ownerAllowed=true,holdPreflight:Promise<void>|undefined;
+    page.on('request',request=>{if(request.resourceType()==='document')documents.push(request.url());});
+    await page.route(origin+'/api/platform/**',async route=>{
+      const request=route.request(),url=new URL(request.url()),method=request.method();
+      if(url.pathname==='/api/platform/auth/get-session'){
+        return route.fulfill({json:{session:{mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+180_000).toISOString()}}});
+      }
+      if(url.pathname==='/api/platform/auth/sign-in/email'&&method==='POST'){
+        authPosts.push(url.pathname);
+        return route.fulfill({json:{twoFactorRedirect:true}});
+      }
+      if(url.pathname==='/api/platform/auth/two-factor/verify-totp'&&method==='POST'){
+        authPosts.push(url.pathname);
+        assert.equal(request.postDataJSON().code,'123456');
+        ownerAllowed=true;
+        return route.fulfill({json:{user:{id:config.ownerId}}});
+      }
+      const headers=new Headers(await request.allHeaders());
+      headers.set('host',url.host);
+      const body=request.postData();
+      const input=new Request(url,{headers,method,...(body?{body}:{})});
+      const result=await (ownerAllowed?ready:handlers.anonymous)(input);
+      if(url.pathname==='/api/platform/personal/calendar/status'&&method==='GET')await holdPreflight;
+      if(url.pathname==='/api/platform/personal/calendar'&&method==='POST'){
+        writes.push({key:headers.get('idempotency-key')??'',body:body??''});
+      }
+      return route.fulfill({status:result.status,headers:Object.fromEntries(result.headers),body:await result.text()});
+    });
+    await page.goto(destination,{waitUntil:'domcontentloaded',timeout:60_000});
+    await page.getByRole('button',{name:'新建日程',exact:true}).click();
+    const title='合成待恢复日程',body='合成日程原草稿';
+    const editor=page.getByRole('dialog',{name:'新建日程',exact:true});
+    await editor.getByLabel('名称',{exact:true}).fill(title);
+    await editor.getByRole('textbox',{name:'正文',exact:true}).fill(body);
+    const relogin=page.getByRole('button',{name:'重新登录',exact:true});
+    const expiry=async()=>{
+      ownerAllowed=false;
+      const denied=page.waitForResponse(response=>response.url()===origin+'/api/platform/status'&&response.status()===401);
+      await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+      await denied;
+      await expect(relogin).toBeVisible();
+    };
+    await expiry();
+    await page.keyboard.press('Tab');
+    await expect(relogin).toBeFocused();
+    await relogin.click();
+    await expect(editor).toHaveCount(0);
+    const password=page.getByLabel('密码',{exact:true});
+    await expect(password).toBeEnabled();
+    await password.fill('Synthetic-calendar-password');
+    await page.getByLabel('验证器动态码',{exact:true}).fill('123456');
+    await page.getByRole('button',{name:'登录',exact:true}).click();
+    await expect(editor.getByLabel('名称',{exact:true})).toHaveValue(title);
+    await expect(editor.getByRole('textbox',{name:'正文',exact:true})).toHaveValue(body);
+    await expect(page).toHaveURL(destination);
+    assert.deepEqual(writes,[]);
+
+    const preflight=Promise.withResolvers<void>();
+    const calendarStatus=origin+'/api/platform/personal/calendar/status';
+    const recoveryKey='lifeos.personal.calendar.pending.v1:'+JSON.stringify({ownerId:config.ownerId,spaceId:config.spaceId});
+    const savedRequest=()=>page.evaluate(key=>sessionStorage.getItem(key),recoveryKey);
+    let frozen:string|null=null;
+    try{
+      holdPreflight=preflight.promise;
+      const started=page.waitForRequest(request=>request.url()===calendarStatus);
+      await editor.getByRole('button',{name:'保存日程',exact:true}).click();
+      await started;
+      frozen=await savedRequest();
+      assert.ok(frozen,'the original request is preserved before its status preflight');
+      await expiry();
+      await expect(page.getByRole('dialog',{name:'待确认日程',exact:true})).toHaveCount(0);
+      const responded=page.waitForResponse(response=>response.url()===calendarStatus&&response.ok());
+      preflight.resolve();
+      await responded;
+      assert.deepEqual(writes,[]);
+      assert.equal(await savedRequest(),frozen);
+    }finally{holdPreflight=undefined;preflight.resolve();}
+    ownerAllowed=true;
+    await page.getByRole('button',{name:'已完成登录，继续编辑',exact:true}).click();
+    const pending=page.getByRole('dialog',{name:'待确认日程',exact:true});
+    await expect(pending.getByLabel('名称',{exact:true})).toHaveValue(title);
+    await expect(pending.getByRole('textbox',{name:'正文',exact:true})).toHaveValue(body);
+    assert.deepEqual(writes,[]);
+    assert.equal(await savedRequest(),frozen);
+    await pending.getByRole('button',{name:'重试原请求',exact:true}).click();
+    await expect(page.getByText('已保存并读回日程。',{exact:true})).toBeVisible();
+    const original=JSON.parse(frozen!);
+    assert.deepEqual(writes,[{key:original.key,body:JSON.stringify(original.body)}]);
+    assert.equal(await savedRequest(),null);
+    assert.deepEqual(documents,[destination]);
+    assert.deepEqual(authPosts,['/api/platform/auth/sign-in/email','/api/platform/auth/two-factor/verify-totp']);
+  });
 });

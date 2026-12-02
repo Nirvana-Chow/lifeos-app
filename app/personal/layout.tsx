@@ -16,6 +16,6 @@ export default async function Layout({children}: {children: ReactNode}) {
   return <>
     <script dangerouslySetInnerHTML={{__html: workspaceLayoutInitializationScript}}/>
     <WorkspaceViewport/>
-    {capability.sessionDuration ? <DeviceSessionGuard>{content}</DeviceSessionGuard> : content}
+    {capability.sessionDuration||capability.mode==='personal'?<DeviceSessionGuard capability={capability} mountedOwnerId={principal?.userId}>{content}</DeviceSessionGuard>:content}
   </>;
 }

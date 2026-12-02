@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
@@ -11,22 +11,25 @@ import {handlePersonalFinance} from '../src/personal-finance/http.ts';
 import {MemoryPort} from './helpers/platform.ts';
 
 const source=resolve(import.meta.dirname,'..');
-test('OPT-IN personal finance real Chrome flow in the established shell, mobile/desktop themes',{
- skip:process.env.RUN_PERSONAL_FINANCE_BROWSER_TESTS!=='1'&&'Requires disposable internal fixture and native Chrome',timeout:180_000,
-},async t=>{
+const browserGate=process.env.RUN_PERSONAL_FINANCE_BROWSER_TESTS!=='1'&&'Requires disposable internal fixture and native Chrome';
+
+async function startFinanceBrowser(t:TestContext){
  const root=await mkdtemp(join(tmpdir(),'lifeos-personal-finance-browser-'));
- // Without the optional persistent host, the real finance route must supply
- // its own privacy boundary.
  await mkdir(join(root,'app/personal/[...section]'),{recursive:true});
  await mkdir(join(root,'app/login'),{recursive:true});
  await Promise.all([
-  ...['layout.tsx','globals.css','theme.css','personal/[...section]/page.tsx'].map(name=>cp(join(source,'app',name),join(root,'app',name))),
+  ...['layout.tsx','globals.css','theme.css','personal/layout.tsx','personal/[...section]/page.tsx'].map(name=>cp(join(source,'app',name),join(root,'app',name))),
   cp(join(source,'postcss.config.mjs'),join(root,'postcss.config.mjs')),
   cp(join(source,'src'),join(root,'src'),{recursive:true}),
   symlink(join(source,'node_modules'),join(root,'node_modules')),symlink(join(source,'components'),join(root,'components')),
   writeFile(join(root,'app/login/page.tsx'),`export default function Page(){return <h1>Synthetic login</h1>}`),
  ]);
  await writeFile(join(root,'src/platform/runtime.ts'),`
+import {headers as readHeaders} from 'next/headers';
+export async function readPlatformLoginCapability() {
+ const guarded=(await readHeaders()).get('cookie')?.split('; ').includes('finance_guard=1');
+ return guarded?{mode:'personal',enabled:true,sessionDuration:true,ownerAlias:'owner'}:{mode:'synthetic',enabled:true,sessionDuration:false};
+}
 export async function readPlatformPagePrincipal(headers:Headers) {
  return headers.get('cookie')?.split('; ').includes('finance_fixture=isolated')
   ? {userId:'finance-browser-fixture-owner'} : null;
@@ -37,7 +40,99 @@ export async function readPlatformPagePrincipal(headers:Headers) {
  t.after(async()=>{server.kill('SIGTERM');await stopped;await rm(root,{recursive:true,force:true});});
  const origin=await new Promise<string>((accept,reject)=>{const timer=setTimeout(()=>reject(Error('Finance fixture did not start')),30000);server.once('exit',()=>{clearTimeout(timer);reject(Error('Finance fixture exited'));});server.stdout.on('data',chunk=>{log+=String(chunk);const match=log.match(/http:\/\/127\.0\.0\.1:\d+/);if(match){clearTimeout(timer);accept(match[0]);}});});
  const browser=await chromium.launch({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});t.after(()=>browser.close());
- const evidence=join(tmpdir(),'lifeos-finance-browser-evidence-20261105');await mkdir(evidence,{recursive:true});
+ return {root,origin,browser,getLog:()=>log};
+}
+
+test('OPT-IN finance focus-only session lock releases the editor and keeps unconfirmed work',{
+ skip:browserGate,timeout:120_000,
+},async t=>{
+ const {origin,browser}=await startFinanceBrowser(t);
+ const page=await browser.newPage({viewport:{width:390,height:850},timezoneId:'Asia/Shanghai'});
+ t.after(()=>page.close());
+ await page.context().addCookies([{name:'finance_fixture',value:'isolated',url:origin},{name:'finance_guard',value:'1',url:origin}]);
+ const ownerId='finance-browser-fixture-owner',spaceId='finance-browser-fixture-space';
+ const repo=new MemoryPort();
+ repo.readCurrentSnapshot=async owner=>structuredClone([...repo.rows.values()].filter(row=>row.ownerId===owner));
+ const service=new PersonalFinanceService(repo,{ownerId,spaceId,enabled:true,writable:true});
+ let sessionActive=true,failWriteResponse=false;
+ const writes:{key:string|null;body:string|null}[]=[];
+ const documents:string[]=[];
+ page.on('request',request=>{if(request.resourceType()==='document')documents.push(new URL(request.url()).pathname);});
+ await page.route('**/*',async route=>{
+  const request=route.request(),url=new URL(request.url());
+  if(url.origin!==origin)return route.abort();
+  if(url.pathname==='/api/platform/auth/get-session')return sessionActive?route.fulfill({json:{
+   user:{id:ownerId},session:{sessionDurationMode:'fixed',sessionDurationSeconds:3600,mfaVerified:true,expiresAt:new Date(Date.now()+360000).toISOString()},
+  }}):route.fulfill({status:401,json:{}});
+  if(url.pathname==='/api/platform/status')return route.fulfill({json:{scope:'personal-manual-candidate',ownerId,spaceId}});
+  if(url.pathname==='/api/platform/auth/sign-in/email')return route.fulfill({json:{twoFactorRedirect:true}});
+  if(url.pathname==='/api/platform/auth/two-factor/verify-totp'){
+   sessionActive=true;
+   return route.fulfill({json:{user:{id:ownerId}}});
+  }
+  if(!url.pathname.startsWith('/api/platform/personal/finance'))return route.continue();
+  const body=request.postData(),headers=new Headers(request.headers());
+  headers.set('host',url.host);
+  if(request.method()!=='GET')writes.push({key:headers.get('idempotency-key'),body});
+  const response=await handlePersonalFinance(new Request(url,{method:request.method(),headers,...(body?{body}:{})}),
+   {ownerId,baseURL:origin,service,assertOwner:async()=>{},guard:async()=>{}});
+  assert.ok(response);
+  if(failWriteResponse&&request.method()==='POST'&&response.status===201){failWriteResponse=false;return route.abort();}
+  return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
+ });
+
+ const url=origin+'/personal/finance?return=fixture';
+ await page.goto(url,{waitUntil:'domcontentloaded'});
+ await expect(page.getByRole('heading',{name:'还没有个人流水',exact:true})).toBeVisible({timeout:30000});
+ await page.getByRole('button',{name:'记一笔',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'记一笔',exact:true});
+ await dialog.getByLabel('金额（元 · CNY）',{exact:true}).fill('29.01');
+ await dialog.getByLabel('摘要 / 备注',{exact:true}).fill('Synthetic finance lock draft');
+ async function expire(){
+  sessionActive=false;
+  const denied=page.waitForResponse(response=>response.url().endsWith('/api/platform/auth/get-session')&&response.status()===401);
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await denied;
+ }
+ const reauthenticate=page.locator('button').filter({hasText:/^重新登录$/});
+ await expire();
+ await reauthenticate.click({timeout:2500});
+ await expect(dialog).toHaveCount(0);
+ await expect(page.getByRole('heading',{name:'登录私人空间'})).toBeVisible();
+ await page.getByLabel('密码',{exact:true}).fill('Synthetic-browser-password');
+ await page.getByRole('button',{name:'登录',exact:true}).click();
+ await page.getByLabel('验证器动态码',{exact:true}).fill('123456');
+ await page.getByRole('button',{name:'登录',exact:true}).click();
+ await expect(page).toHaveURL(url);
+ await expect(dialog.getByLabel('金额（元 · CNY）',{exact:true})).toHaveValue('29.01');
+ await expect(dialog.getByLabel('摘要 / 备注',{exact:true})).toHaveValue('Synthetic finance lock draft');
+ assert.deepEqual(writes,[]);
+
+ failWriteResponse=true;
+ await dialog.getByRole('button',{name:'保存流水',exact:true}).click();
+ const pending=page.getByRole('dialog',{name:'待确认的流水',exact:true});
+ await expect(pending.getByRole('button',{name:'重试原请求',exact:true})).toBeEnabled();
+ assert.equal(repo.rows.size,1);
+ assert.equal(writes.length,1);
+ await expire();
+ await expect(pending).toHaveCount(0);
+ assert.equal(writes.length,1);
+ sessionActive=true;
+ await page.getByRole('button',{name:'已完成登录，继续编辑',exact:true}).click();
+ await expect(pending.getByLabel('摘要 / 备注',{exact:true})).toHaveValue('Synthetic finance lock draft');
+ await pending.getByRole('button',{name:'重试原请求',exact:true}).click();
+ await expect(page.getByText('流水已保存并独立读回。',{exact:true})).toBeVisible();
+ assert.equal(writes.length,2);
+ assert.deepEqual(writes[0],writes[1]);
+ assert.equal(repo.rows.size,1);
+ assert.deepEqual(documents,['/personal/finance']);
+});
+
+test('OPT-IN personal finance real Chrome flow in the established shell, mobile/desktop themes',{
+ skip:browserGate,timeout:180_000,
+},async t=>{
+ const {root,origin,browser,getLog}=await startFinanceBrowser(t);
+ const evidence=join(root,'finance-browser-evidence');await mkdir(evidence,{recursive:true});
  for(const width of [360,1365])for(const theme of ['light','dark'] as const){
   const page=await browser.newPage({viewport:{width,height:900},colorScheme:theme,timezoneId:'Asia/Shanghai'}),errors:string[]=[],writes:{method:string;key:string}[]=[];
   await page.context().addCookies([{name:'finance_fixture',value:'isolated',url:origin}]);
@@ -197,5 +292,5 @@ export async function readPlatformPagePrincipal(headers:Headers) {
  await expect(anonymous).toHaveURL(origin+'/login');
  await expect(anonymous.locator('.lo-shell')).toHaveCount(0);
  await anonymous.close();
- assert.ok(!/Failed to compile|Module not found/.test(log),'fixture compiled actual UI');
+ assert.ok(!/Failed to compile|Module not found/.test(getLog()),'fixture compiled actual UI');
 });

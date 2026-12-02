@@ -68,8 +68,9 @@ export async function readPersonalFinanceHistory(fetcher:typeof fetch,owner:Fina
  if(entries.some((entry,index)=>entry.id!==id||entry.revision>currentRevision||entry.source.id!==entries[0].source.id||index>0&&entry.revision>=entries[index-1].revision)||new Set(entries.map(entry=>entry.revision)).size!==entries.length||value.complete&&(entries.length!==currentRevision||entries.some((entry,index)=>entry.revision!==currentRevision-index)))throw new PersonalFinanceClientError('财务历史不完整。');
  return{entries,currentRevision,complete:value.complete as boolean,truncated:value.truncated as boolean};
 }
-/** Preserve the frozen key until both receipt validation and an independent GET succeed. */
-export async function sendPersonalFinanceCommand(fetcher:typeof fetch,store:FinanceRecoveryStore,command:PersonalFinanceCommand):Promise<{receipt:PersonalFinanceEntry;current:PersonalFinanceEntry}>{
+type FinanceSaveReadback={receipt:PersonalFinanceEntry;current:PersonalFinanceEntry};
+/** Preserve the frozen key until the receipt, independent readback and current caller agree. */
+export async function sendPersonalFinanceCommand(fetcher:typeof fetch,store:FinanceRecoveryStore,command:PersonalFinanceCommand,acceptReadback?:(finish:()=>FinanceSaveReadback)=>FinanceSaveReadback):Promise<FinanceSaveReadback>{
  keepPersonalFinanceCommand(store,command);const wasUncertain=readRecovery(store,command.binding)?.phase==='uncertain';let accepted=false,attempted=false;
  try{
   const status=await readPersonalFinanceStatus(fetcher);assertBinding(status,command.binding);if(!status.writable)throw new PersonalFinanceClientError('当前不能保存财务记录，原请求已保留。',403);
@@ -80,6 +81,9 @@ export async function sendPersonalFinanceCommand(fetcher:typeof fetch,store:Fina
   if(typeof value.duplicate!=='boolean'||receipt.revision!==expected+1||command.method==='PATCH'&&receipt.id!==command.path.slice(api.length+1)||command.sourceId&&receipt.source.id!==command.sourceId||command.method==='POST'&&!same(rec(receipt.source.original).fields,command.body.fields)||!same(receipt.fields,command.body.fields))throw new PersonalFinanceClientError('写入回执与原财务请求不一致。',0,true);
   const current=await readPersonalFinanceRecord(fetcher,command.binding,receipt.id);
   if(current.revision<receipt.revision||!same(current.source,receipt.source)||current.createdAt!==receipt.createdAt||current.revision===receipt.revision&&!same(current.fields,receipt.fields))throw new PersonalFinanceClientError('保存后的财务版本未完整读回。',0,true);
-  assertBinding(await readPersonalFinanceStatus(fetcher),command.binding);clearCommand(store,command);return{receipt,current};
+  assertBinding(await readPersonalFinanceStatus(fetcher),command.binding);
+  // A mounted editor must confirm its session again after the response body is read.
+  const finish=()=>{clearCommand(store,command);return{receipt,current};};
+  return acceptReadback?acceptReadback(finish):finish();
  }catch(error){const uncertain=wasUncertain||accepted||error instanceof PersonalFinanceClientError&&error.uncertain||attempted&&!(error instanceof PersonalFinanceClientError);if(!uncertain&&(attempted||error instanceof PersonalFinanceClientError&&error.status>=400&&error.status<500))writeRecovery(store,{command,phase:'rejected'});if(uncertain)throw new PersonalFinanceClientError(error instanceof Error?error.message:'保存仍待确认。',error instanceof PersonalFinanceClientError?error.status:0,true);throw error;}
 }

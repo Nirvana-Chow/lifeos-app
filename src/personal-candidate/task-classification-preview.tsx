@@ -1,15 +1,19 @@
 'use client';
 
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction} from 'react';
 import {Button} from '../ui-review/ui/button';
+import {Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger} from '../ui-review/ui/dialog';
 import type {PublicEntry} from '../platform/contracts';
 import {validateTodo} from '../platform/domain';
 import {PersonalWorkspaceController} from './workspace-controller';
 import type {PersonalReference} from './business';
 import {personalReferences} from './business';
+import {useOwnerPageVerification} from './privacy';
 import styles from './task-classification-preview.module.css';
 
 type Proposal = {project: string; topics: string[]};
+type Draft = {proposals: Record<string, Proposal>; excluded: Record<string, boolean>; page: number};
+const emptyDraft: Draft = {proposals: {}, excluded: {}, page: 0};
 const pageSize = 20;
 const noEntries: readonly PublicEntry[] = [];
 
@@ -35,12 +39,38 @@ function downloadPreview(value: unknown) {
   }
 }
 
-export function TaskClassificationPreview({embedded = false}: {embedded?: boolean} = {}) {
+export function TaskClassificationPreviewDialog({container, canOpen, scope}: {
+  container: HTMLElement | null; canOpen: boolean; scope: string | null;
+}) {
+  const ownerActive = useOwnerPageVerification() !== false;
+  const [open, setOpen] = useState(false);
+  const [previewScope, setPreviewScope] = useState(scope);
+  if (ownerActive && scope !== previewScope) {
+    setPreviewScope(scope);
+    setOpen(false);
+  }
+  return <Dialog key={previewScope} open={open && ownerActive} onOpenChange={setOpen}>
+    {canOpen && <DialogTrigger asChild><Button variant="outline">分类预览</Button></DialogTrigger>}
+    {open && <TaskClassificationPreview embedded container={container}/>}
+  </Dialog>;
+}
+
+export function TaskClassificationPreview({embedded = false, container}: {embedded?: boolean; container?: HTMLElement | null} = {}) {
+  const verified = useOwnerPageVerification(), ownerActive = verified !== false, hasOwnerGuard = verified !== null;
+  const active = useRef(ownerActive);
+  const verification = useRef(0);
   const host = useRef<PersonalWorkspaceController | null>(null);
   const [entries, setEntries] = useState<readonly PublicEntry[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [draftEpoch, setDraftEpoch] = useState(0);
+  const [draft, setDraft] = useState(emptyDraft);
+  const [saving, setSaving] = useState(false);
   const [result, setResult] = useState('');
+  useLayoutEffect(() => {
+    active.current = ownerActive;
+    verification.current++;
+    if (!ownerActive) host.current?.suspend();
+  }, [ownerActive]);
   useEffect(() => {
     const controller = new PersonalWorkspaceController({
       fetcher: (url, init) => fetch(url, init), origin: window.location.origin,
@@ -55,44 +85,53 @@ export function TaskClassificationPreview({embedded = false}: {embedded?: boolea
       if (identity !== null) {
         if (confirmedSnapshot !== null && identity !== confirmedSnapshot) {
           setDraftEpoch(epoch => epoch + 1);
+          setDraft(emptyDraft);
         }
         confirmedSnapshot = identity;
       } else if (state.status === 'forbidden' && confirmedSnapshot !== null) {
         confirmedSnapshot = null;
         setDraftEpoch(epoch => epoch + 1);
+        setDraft(emptyDraft);
       }
       setEntries(next);
       setFailed(state.status === 'error' || state.status === 'forbidden');
     });
     const visibility = () => {
       if (document.visibilityState === 'hidden') controller.suspend();
-      else void controller.refresh();
+      else if (!hasOwnerGuard) void controller.refresh();
     };
     document.addEventListener('visibilitychange', visibility);
-    void controller.refresh();
     return () => {
       document.removeEventListener('visibilitychange', visibility);
       stop();
       controller.suspend();
       host.current = null;
     };
-  }, []);
-  const refresh = () => {void host.current?.refresh();};
+  }, [hasOwnerGuard]);
+  useEffect(() => {if (ownerActive) void host.current?.refresh();}, [ownerActive]);
+  const refresh = () => {if (active.current) void host.current?.refresh();};
   const verifyBeforeSave = async () => {
     const controller = host.current;
     const before = controller && snapshotIdentity(controller);
-    if (!controller || !before) return false;
+    if (!active.current || !controller || !before) return false;
+    const token = verification.current;
     await controller.refresh();
-    return host.current === controller && document.visibilityState === 'visible' &&
+    return active.current && token === verification.current && host.current === controller && document.visibilityState === 'visible' &&
       snapshotIdentity(controller) === before;
   };
   const content = <>
     <p>在这里拟定项目和标签。下载副本会包含原条目及其处理结果，待办记录不受影响。</p>
     {draftEpoch > 0 && entries && <p role="status">已重新核对范围，旧预览建议已清除。</p>}
     {result && <p role="status">{result}</p>}
-    <Preview key={draftEpoch} entries={entries} failed={failed} onRefresh={refresh} verifyBeforeSave={verifyBeforeSave} report={setResult}/>
+    <Preview entries={ownerActive ? entries : null} failed={failed} draft={draft} setDraft={setDraft}
+      saving={saving} setSaving={setSaving} onRefresh={refresh} verifyBeforeSave={verifyBeforeSave} report={setResult}/>
   </>;
-  return embedded ? content : <main className={styles.main} data-lifeos-surface="personal">
+  return embedded ? <DialogContent container={container} className="flex max-h-[85dvh] flex-col sm:max-w-4xl"
+    onCloseAutoFocus={event => {if (!active.current) event.preventDefault();}}>
+    <DialogTitle>待办分类预览</DialogTitle>
+    <DialogDescription>核对原待办、项目和标签</DialogDescription>
+    <div className="min-h-0 overflow-y-auto">{content}</div>
+  </DialogContent> : <main className={styles.main} data-lifeos-surface="personal">
     <a href="/personal?page=tasks">返回待办</a>
     <h1>待办分类预览</h1>
     {content}
@@ -103,14 +142,12 @@ function hasType(entry: PublicEntry, type: string) {
   return 'text' in entry.draft && entry.draft.personal?.type === type;
 }
 
-function Preview({entries, failed, onRefresh, verifyBeforeSave, report}: {
+function Preview({entries, failed, draft, setDraft, saving, setSaving, onRefresh, verifyBeforeSave, report}: {
   entries: readonly PublicEntry[] | null; failed: boolean; onRefresh: () => void;
+  draft: Draft; setDraft: Dispatch<SetStateAction<Draft>>; saving: boolean; setSaving: (saving: boolean) => void;
   verifyBeforeSave: () => Promise<boolean>; report: (message: string) => void;
 }) {
-  const [proposals, setProposals] = useState<Record<string, Proposal>>({});
-  const [excluded, setExcluded] = useState<Record<string, boolean>>({});
-  const [page, setPage] = useState(0);
-  const [saving, setSaving] = useState(false);
+  const {proposals, excluded, page} = draft;
   const {todos, projects, topics, lookup} = useMemo(() => {
     const snapshot = entries ?? noEntries;
     const lookup = new Map(snapshot.map(entry => [entry.id, entry]));
@@ -156,11 +193,10 @@ function Preview({entries, failed, onRefresh, verifyBeforeSave, report}: {
   const count = Math.ceil(rows.length / pageSize);
   const update = (id: string, proposal: Proposal) => {
     report('');
-    setProposals(values => ({...values, [id]: proposal}));
+    setDraft(current => ({...current, proposals: {...current.proposals, [id]: proposal}}));
   };
   const cancel = () => {
-    setProposals({});
-    setExcluded({});
+    setDraft(current => ({...emptyDraft, page: current.page}));
     report('已取消本次调整。待办记录未修改。');
   };
   async function save() {
@@ -212,7 +248,8 @@ function Preview({entries, failed, onRefresh, verifyBeforeSave, report}: {
           {!protectedReason && <>
           <label><input type="checkbox" checked={included} onChange={event => {
             report('');
-            setExcluded(values => ({...values, [id]: !event.target.checked}));
+            const excluded = !event.target.checked;
+            setDraft(current => ({...current, excluded: {...current.excluded, [id]: excluded}}));
           }}/> 纳入预览</label>
           <details>
             <summary>调整建议</summary>
@@ -232,9 +269,9 @@ function Preview({entries, failed, onRefresh, verifyBeforeSave, report}: {
         </article>)}
     </div>
     {count > 1 && <nav className={styles.controls} aria-label="预览分页">
-      <Button variant="outline" onClick={() => setPage(page - 1)} disabled={page === 0}>上一页</Button>
+      <Button variant="outline" onClick={() => setDraft(current => ({...current, page: page - 1}))} disabled={page === 0}>上一页</Button>
       <p>第 {page + 1} / {count} 页</p>
-      <Button variant="outline" onClick={() => setPage(page + 1)} disabled={page + 1 >= count}>下一页</Button>
+      <Button variant="outline" onClick={() => setDraft(current => ({...current, page: page + 1}))} disabled={page + 1 >= count}>下一页</Button>
     </nav>}
   </>;
 }

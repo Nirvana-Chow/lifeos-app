@@ -13,6 +13,7 @@ import {PersonalCalendarGrid} from './personal-calendar-grid';
 import layout from './personal-calendar-grid.module.css';
 import s from './personal-workbench.module.css';
 import {AppleCalendarPreview} from './apple-preview-panel';
+import {useOwnerPageVerification} from '../personal-candidate/privacy';
 type View='table'|'calendar'|'week'|'day'|'life-stages';type Kind=CalendarPersonal['calendarKind'];
 type Editor={scope:string;record:CalendarRecord|null;fields:CalendarPersonalFields;initial:string};
 type CalendarComposer = {
@@ -50,6 +51,7 @@ function shiftMonth(month:string, offset:number) {
  const next=new Date(month+'-01T00:00:00Z');next.setUTCMonth(next.getUTCMonth()+offset);return next.toISOString().slice(0,10);
 }
 export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:providedReferences=emptyOptions,compose}:{compose?:CalendarComposer;navigationGuard?:{current:(()=>boolean)|null};referenceOptions?:CalendarReferenceOptions}){
+ const active=useOwnerPageVerification()!==false&&compose?.active!==false;
  const [rowEstimate,setRowEstimate]=useState(52);
  useEffect(()=>{if(typeof window.matchMedia!=='function')return;const media=window.matchMedia('(min-width:1024px) and (pointer:fine)');const update=()=>setRowEstimate(media.matches?40:52);update();media.addEventListener('change',update);return()=>media.removeEventListener('change',update);},[]);
  const [status,setStatus]=useState<PersonalCalendarStatus|null>(null),[snapshot,setSnapshot]=useState<{scope:string;requestKey:string;value:CalendarSnapshot}|null>(null),[view,setView]=useState<View>('calendar');
@@ -59,6 +61,12 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  const [loadedReferences,setLoadedReferences]=useState<{scope:string;value:CalendarReferenceOptions}|null>(null);
  const [editor,setEditor]=useState<Editor|null>(null),[pending,setPending]=useState<PersonalCalendarCommand|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState(''),[conflict,setConflict]=useState(false);
  const generation=useRef(0),saving=useRef(false),statusRef=useRef(status),editorRef=useRef(editor);statusRef.current=status;editorRef.current=editor;
+ const activeRef=useRef(active);
+ useLayoutEffect(()=>{
+  activeRef.current=active;
+  if(!active){generation.current++;setStatus(null);}
+  return()=>{activeRef.current=false;};
+ },[active]);
  const currentComposer=useRef<CalendarComposer|undefined>(undefined);
  useLayoutEffect(()=>{
   currentComposer.current=compose;
@@ -72,14 +80,15 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  function navigatePeriod(offset:number){
   try{const selected=period==='month'?shiftMonth(month,offset):shiftCalendarDate(day,offset*(period==='week'?7:1));if(/^\d{4}-\d{2}-\d{2}$/.test(selected))setDay(selected);}catch{}
  }
- const owner=status?.configured&&compose?.active!==false?{ownerId:status.ownerId,spaceId:status.spaceId}:null,scope=owner?scopeOf(owner):null;
+ const owner=active&&status?.configured?{ownerId:status.ownerId,spaceId:status.spaceId}:null,scope=owner?scopeOf(owner):null;
  const referenceOptions=providedReferences!==emptyOptions?providedReferences:loadedReferences?.scope===scope?loadedReferences.value:emptyOptions;
  const shown=snapshot?.scope===scope&&snapshot.requestKey===requestKey?snapshot.value:null,shownEditor=editor?.scope===scope?editor:null,shownPending=pending&&scopeOf(pending.binding)===scope?pending:null;
- const dirty=!!shownEditor&&JSON.stringify(shownEditor.fields)!==shownEditor.initial,blocked=busy||!!shownPending,writable=status?.configured===true&&status.writable;
+ const dirty=!!editor&&JSON.stringify(editor.fields)!==editor.initial,blocked=busy||!!shownPending,writable=active&&status?.configured===true&&status.writable;
  const canLeave=()=>!saving.current&&!pending&&(!editorRef.current||JSON.stringify(editorRef.current.fields)===editorRef.current.initial||window.confirm('放弃尚未保存的日程修改？'));
  useEffect(()=>{if(!navigationGuard)return;navigationGuard.current=canLeave;return()=>{navigationGuard.current=null;};});
- useEffect(()=>{const listener=(event:BeforeUnloadEvent)=>{if(dirty||busy||shownPending){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',listener);return()=>window.removeEventListener('beforeunload',listener);},[dirty,busy,shownPending]);
+ useEffect(()=>{const listener=(event:BeforeUnloadEvent)=>{if(dirty||busy||pending){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',listener);return()=>window.removeEventListener('beforeunload',listener);},[dirty,busy,pending]);
  async function refresh(){
+  if(!activeRef.current)return;
   const token=++generation.current;
   let verifiedStatus=false;
   setError('');
@@ -136,29 +145,28 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
 
  }
  useEffect(()=>{
-  if(compose?.active!==false)void refresh();
-  else setStatus(null);
+  if(active)void refresh();
   return()=>{generation.current++;};
- },[requestKey,compose?.active]);
+ },[requestKey,active]);
  function close(){
-  if(!canLeave())return;
+  if(!activeRef.current||!canLeave())return;
   setEditor(null);
   compose?.onDismiss();
  }
  async function open(record:CalendarRecord|null){if(!owner||blocked||!canLeave())return;setError('');setMessage('');const referenceToken=generation.current;if(providedReferences===emptyOptions)void readPersonalCalendarReferences(fetch,owner).then(value=>{if(referenceToken===generation.current){setLoadedReferences({scope:scope!,value});setReferenceNotice(null);}}).catch(()=>{if(referenceToken===generation.current)setReferenceNotice({scope:scope!,text:'关联选项读取失败，已有引用仍保留。'});});if(!record){const fields=fresh('event',zone);setEditor({scope:scope!,record:null,fields,initial:JSON.stringify(fields)});return;}const token=generation.current;try{const current=await readPersonalCalendarRecord(fetch,owner,record.id);if(token!==generation.current)return;setEditor({scope:scope!,record:current,fields:structuredClone(current.fields),initial:JSON.stringify(current.fields)});}catch(cause){setError(errorText(cause));}}
  async function send(command:PersonalCalendarCommand){
-  if(saving.current||!writable||!owner||scopeOf(command.binding)!==scope)return;
+  if(saving.current||!activeRef.current||!writable||!owner||scopeOf(command.binding)!==scope)return;
   const token=generation.current;
   saving.current=true;setBusy(true);setError('');setConflict(false);
-  const request:typeof fetch=compose?(input,init)=>{
+  const request:typeof fetch=(input,init)=>{
    // A background or locked editor may finish verifying a dispatched save, but may not dispatch a new write.
    const current=currentComposer.current;
-   if(init?.method&&(!current?.active||current.key!==compose.key||token!==generation.current||
+   if(init?.method&&(!activeRef.current||compose&&current?.key!==compose.key||token!==generation.current||
       document.visibilityState==='hidden')){
     throw new PersonalCalendarClientError('会话已变化，原请求已保留。');
    }
    return fetch(input,init);
-  }:fetch;
+  };
   try{
    try{keepPersonalCalendarCommand(sessionStorage,command);}
    catch{throw new PersonalCalendarClientError('浏览器不能保留待确认请求，保存尚未发送。');}
@@ -170,8 +178,11 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
     if(current?.key===compose.key)current.onSaved();
     return;
    }
-   if(token!==generation.current)return;
-   setPending(null);setEditor(null);
+   // A confirmed request must not become an editable draft again after the lock.
+   const savedScope=scopeOf(command.binding),currentStatus=statusRef.current;
+   if(currentStatus?.configured&&scopeOf(currentStatus)!==savedScope||editorRef.current&&editorRef.current.scope!==savedScope)return;
+   setPending(current=>current?.key===command.key?null:current);
+   setEditor(current=>current?.scope===savedScope?null:current);
    setMessage(result.current.revision===result.receipt.revision?'已保存并读回日程。':'保存已确认；这条日程随后还有新版本。');
    await refresh();
   }catch(cause){
@@ -182,7 +193,19 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  }
 
  async function save(){if(!shownEditor||!owner)return;try{await send(shownPending??freezePersonalCalendarCommand(owner,shownEditor.fields,shownEditor.record,compose?.key??crypto.randomUUID()));}catch(cause){setError(errorText(cause));}}
- async function rebase(){if(!shownPending?.path||!owner||!conflict||busy)return;setBusy(true);try{const current=await readPersonalCalendarRecord(fetch,owner,shownPending.path.slice(1));clearPersonalCalendarCommand(sessionStorage,shownPending);setEditor({scope:scope!,record:current,fields:structuredClone(shownPending.body.fields),initial:JSON.stringify(current.fields)});setPending(null);setConflict(false);setError('');setMessage('已读取最新版本，原草稿保留，请核对后保存。');}catch(cause){setError(errorText(cause));}finally{setBusy(false);}}
+ async function rebase(){
+  if(!activeRef.current||!shownPending?.path||!owner||!conflict||busy)return;
+  const token=generation.current;
+  setBusy(true);
+  try{
+   const current=await readPersonalCalendarRecord(fetch,owner,shownPending.path.slice(1));
+   if(!activeRef.current||token!==generation.current)return;
+   clearPersonalCalendarCommand(sessionStorage,shownPending);
+   setEditor({scope:scope!,record:current,fields:structuredClone(shownPending.body.fields),initial:JSON.stringify(current.fields)});
+   setPending(null);setConflict(false);setError('');setMessage('已读取最新版本，原草稿保留，请核对后保存。');
+  }catch(cause){if(token===generation.current)setError(errorText(cause));}
+  finally{setBusy(false);}
+ }
  const columns=useMemo<ColumnDef<typeof dataGridFeatures,CalendarRecord>[]>(()=>[
  {id:'title',header:'名称',size:250,minSize:180,accessorFn:record=>record.fields.title,cell:({row})=><button className={s.title} onClick={()=>void open(row.original)} aria-label={`查看日程：${row.original.fields.title}`}>{row.original.fields.title}</button>},
  {id:'kind',header:'类别',size:150,accessorFn:record=>labels[record.fields.personal.calendarKind]},
@@ -213,7 +236,7 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
    {!!shown?.projection.unscheduled.length&&<p className={s.meta}>另有 {shown.projection.unscheduled.length} 条日期未完整设置，保留在表格中。</p>}
   </>}
   </>}
-  <Dialog open={!!shownEditor||compose?.active===true} onOpenChange={open=>{if(!open)close();}}><DialogContent className={s.editor} showCloseButton={false} onCloseAutoFocus={event=>{if(compose)event.preventDefault();}} onEscapeKeyDown={event=>{if(blocked)event.preventDefault();}} onPointerDownOutside={event=>{event.preventDefault();close();}} aria-describedby="calendar-editor-description">
+  <Dialog open={active&&(!!shownEditor||compose?.active===true)} onOpenChange={open=>{if(!open)close();}}><DialogContent className={s.editor} showCloseButton={false} onCloseAutoFocus={event=>{if(compose||!activeRef.current)event.preventDefault();}} onEscapeKeyDown={event=>{if(blocked)event.preventDefault();}} onPointerDownOutside={event=>{event.preventDefault();close();}} aria-describedby="calendar-editor-description">
    <header><div><DialogTitle>{!shownEditor?'核对日程权限':shownPending?'待确认日程':shownEditor.record?'编辑日程':'新建日程'}</DialogTitle>
     <DialogDescription id="calendar-editor-description">{shownEditor?'日期与关联由你明确填写；保存后重新读取同一记录。':error||'正在核对日程编辑权限…'}</DialogDescription></div>
     <Button variant="ghost" disabled={blocked} onClick={close}>{shownEditor?'关闭':'关闭日程编辑'}</Button></header>

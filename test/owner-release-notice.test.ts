@@ -42,6 +42,7 @@ test('workspace settings navigation keeps the three legacy routes outside the de
    'react/jsx-runtime':jsx,
    react:{useEffect:()=>{},useLayoutEffect:()=>{},useMemo:(fn:()=>unknown)=>fn(),useRef:(value:unknown)=>({current:value}),useState:(value:unknown)=>[value,()=>{}]},
    '../personal-candidate/project-detail-href':{projectDetailHref},
+   '../personal-candidate/privacy':{LogoutButton:'logout-button',useOwnerPageVerification:()=>null},
    '../personal-candidate/workspace-route-context':{isWorkspaceRoute},
    '../workbench/navigation-icons':navigationIcons,
    './selectors':selectors,'./workspace-hierarchy':workspaceHierarchy,'../workbench/private-navigation':privateNavigation,
