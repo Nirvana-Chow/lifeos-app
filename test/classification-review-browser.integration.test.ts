@@ -8,17 +8,21 @@ import {once} from 'node:events';
 import test from 'node:test';
 import {chromium, expect} from '@playwright/test';
 const source=resolve(import.meta.dirname,'..');
-async function fixture(root:string){
+async function fixture(root:string,managed=false){
  await mkdir(join(root,'app/personal'),{recursive:true});
  await Promise.all([
-  ...['layout.tsx','globals.css','theme.css'].map(file=>cp(join(source,'app',file),join(root,'app',file))),
+  ...['layout.tsx','globals.css','theme.css',...(managed?['personal/layout.tsx']:[])].map(file=>cp(join(source,'app',file),join(root,'app',file))),
   cp(join(source,'app/personal/page.tsx'),join(root,'app/personal/page.tsx')),
   cp(join(source,'postcss.config.mjs'),join(root,'postcss.config.mjs')),
   cp(join(source,'src'),join(root,'src'),{recursive:true}),
   symlink(join(source,'node_modules'),join(root,'node_modules')),
   symlink(join(source,'components'),join(root,'components')),
  ]);
- await writeFile(join(root,'src/platform/runtime.ts'),'export const readPlatformPagePrincipal=async()=>({id:"synthetic-owner"}); export const readPlatformPasswordCapability=async()=>true;\n');
+ await writeFile(join(root,'src/platform/runtime.ts'),`
+  export const readPlatformPagePrincipal=async()=>({userId:'synthetic-owner'});
+  export const readPlatformPasswordCapability=async()=>true;
+  export const readPlatformLoginCapability=async()=>({mode:'personal',enabled:true,sessionDuration:true,ownerAlias:'owner'});
+ `);
  const server=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],
   {cwd:root,env:{PATH:process.env.PATH,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe']});
  return server;
@@ -110,12 +114,112 @@ await page.goto(base);await expect.poll(()=>page.evaluate(()=>{const marker=hist
  mode='receipt';await dialog.getByRole('button',{name:'读取结果'}).click();await expect(dialog.getByText('已核对',{exact:true})).toBeVisible();await expect(dialog.getByText('提交后有变化')).toBeVisible();await expect(dialog.getByText('无法读取')).toBeVisible();assert.deepEqual([...readTodos].sort(),[...ids].sort());assert.equal(businessWrites,0);console.log('COVERAGE receipt priority with 3 independent readback outcomes');
 });
 
-async function raceFixture(t:import('node:test').TestContext){
- const root=await mkdtemp(join(tmpdir(),'lifeos-classification-race-')),server=await fixture(root),stopped=once(server,'exit');
+async function raceFixture(t:import('node:test').TestContext,managed=false){
+ const root=await mkdtemp(join(tmpdir(),'lifeos-classification-race-')),server=await fixture(root,managed),stopped=once(server,'exit');
  t.after(async()=>{server.kill('SIGTERM');await stopped;await rm(root,{recursive:true,force:true});});
  const origin=await new Promise<string>((accept,reject)=>{let output='';const timer=setTimeout(()=>reject(Error('fixture timeout')),30000);server.stdout.on('data',chunk=>{output+=String(chunk);const match=output.match(/http:\/\/127\.0\.0\.1:\d+/);if(match){clearTimeout(timer);accept(match[0]);}});server.once('exit',()=>reject(Error('fixture exited')));});
  const browser=await chromium.launch({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});t.after(()=>browser.close());return {origin,browser};
 }
+
+test('managed classification plan releases its dialog while locked and keeps selection and uncertain submission', {
+ skip:process.env.RUN_CLASSIFICATION_BROWSER_TESTS!=='1',timeout:120_000,
+},async t=>{
+ const {origin,browser}=await raceFixture(t,true);
+ const page=await browser.newPage({viewport:{width:390,height:844}});
+ const planId='11111111-1111-4111-8111-111111111111',todoId='22222222-2222-4222-8222-222222222222',otherId='33333333-3333-4333-8333-333333333333';
+ const digest='a'.repeat(64),relations={project:null,domain:null,topics:[]};
+ const preview={planId,digest,expiresAt:'2035-01-01T00:00:00Z',unchangedIds:[],changes:[todoId,otherId].map(id=>({
+  todo:{id,sourceId:id,expectedRevision:1},before:null,after:relations,
+ }))};
+ const labels={todos:[todoId,otherId].map((id,index)=>({id,sourceId:id,revision:1,title:index===0?'合成分类甲':'合成分类乙'})),organization:[]};
+ const own={scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:'synthetic-space',storageVerified:true,writable:true,allowedTypes:['todo']};
+ const address=origin+'/personal?page=tasks&modal=classification&planId='+planId,planPath='/api/platform/personal/todo-classifications/'+planId;
+ const documents:string[]=[],authPosts:string[]=[],commands:{path:string;key:string|null;body:unknown}[]=[];
+ let ownerAllowed=true,wrongSpace=false,approved=false,commitAccepted=false,committed=false;
+ page.on('request',request=>{if(request.resourceType()==='document')documents.push(request.url());});
+ await page.route(origin+'/api/platform/**',async route=>{
+  const request=route.request(),url=new URL(request.url()),path=url.pathname;
+  if(path==='/api/platform/auth/get-session')return route.fulfill({json:{session:{mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+180_000).toISOString()}}});
+  if(path==='/api/platform/auth/sign-in/email'){
+   authPosts.push(path);
+   return route.fulfill({json:{twoFactorRedirect:true}});
+  }
+  if(path==='/api/platform/auth/two-factor/verify-totp'){
+   authPosts.push(path);
+   assert.equal(request.postDataJSON().code,'123456');
+   ownerAllowed=true;
+   return route.fulfill({json:{user:{id:own.ownerId}}});
+  }
+  if(path==='/api/platform/status')return route.fulfill(ownerAllowed?{json:wrongSpace?{...own,spaceId:'different-space'}:own}:{status:401,json:{}});
+  if(path.endsWith('/personal/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
+  if(path.endsWith('/personal/status'))return route.fulfill({json:own});
+  if(path.endsWith('/todo/workspace-snapshot'))return route.fulfill({json:{
+   scope:'task-workspace-current-snapshot',access:own,total:0,truncated:false,items:[],today:url.searchParams.get('today'),observedAt:'2030-11-02T00:00:00Z',
+  }});
+  if(path===planPath+'/approve'||path===planPath+'/commit'){
+   commands.push({path,key:request.headers()['idempotency-key']??null,body:request.postDataJSON()});
+   if(path.endsWith('/approve'))approved=true;
+   else if(!commitAccepted)return route.fulfill({status:503,json:{}});
+   else committed=true;
+   return route.fulfill({json:{}});
+  }
+  if(path===planPath)return route.fulfill({json:{
+   preview,labels,approval:approved?{planId}:null,committed,stale:committed,
+   receipt:committed?{planId,digest,duplicate:false,entries:[{id:todoId,sourceId:todoId,revision:2,personal:relations}],unchangedIds:[]}:null,
+  }});
+  if(path.endsWith('/personal/todo/'+todoId))return route.fulfill({json:{entry:projectedTodo(todoId,2,relations)}});
+  return route.fulfill({status:404,json:{}});
+ });
+ await page.goto(address,{waitUntil:'domcontentloaded'});
+ const dialog=page.getByRole('dialog',{name:'审核待办分类'}),relogin=page.getByRole('button',{name:'重新登录',exact:true});
+ const second=dialog.getByRole('checkbox',{name:'合成分类乙'});
+ await second.uncheck();
+ const lock=async()=>{
+  ownerAllowed=false;
+  const denied=page.waitForResponse(response=>response.url()===origin+'/api/platform/status'&&response.status()===401);
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await denied;
+  await expect(relogin).toBeVisible();
+ };
+ await lock();
+ await page.keyboard.press('Tab');
+ await expect(relogin).toBeFocused();
+ await relogin.click();
+ await expect(dialog).toHaveCount(0);
+ await page.getByLabel('密码',{exact:true}).fill('Synthetic-classification-password');
+ await page.getByLabel('验证器动态码',{exact:true}).fill('123456');
+ await page.getByRole('button',{name:'登录',exact:true}).click();
+ await expect(second).toBeVisible();
+ await expect(second).not.toBeChecked();
+ await expect(page).toHaveURL(address);
+ assert.deepEqual(commands,[]);
+
+ await second.check();
+ await dialog.getByRole('button',{name:'确认并提交'}).click();
+ await expect(dialog.getByText(/提交结果未确认/)).toBeVisible();
+ assert.equal(commands.length,2);
+ await lock();
+ ownerAllowed=true;wrongSpace=true;
+ const resume=page.getByRole('button',{name:'已完成登录，继续编辑',exact:true});
+ await resume.click();
+ await expect(relogin).toBeVisible();
+ await expect(dialog).toHaveCount(0);
+ wrongSpace=false;
+ await resume.click();
+ await expect(dialog.getByRole('button',{name:'重试同一请求'})).toBeVisible();
+ await expect(dialog.getByRole('checkbox',{name:'合成分类甲'})).toBeDisabled();
+ assert.equal(commands.length,2);
+ commitAccepted=true;
+ await dialog.getByRole('button',{name:'重试同一请求'}).click();
+ await expect(dialog.getByText('已核对',{exact:true})).toBeVisible();
+ assert.equal(commands.length,3);
+ assert.deepEqual(commands[2],commands[1]);
+ assert.match(commands[2].key!,/^cls-[a-f0-9]{64}$/);
+ assert.deepEqual(commands[0],{path:planPath+'/approve',key:null,body:{digest,confirmed:true}});
+ assert.deepEqual(documents,[address]);
+ assert.deepEqual(authPosts,['/api/platform/auth/sign-in/email','/api/platform/auth/two-factor/verify-totp']);
+ await expect(page).toHaveURL(address);
+});
 test('classification serializes reads and fences stale responses from commands and auth', {skip:process.env.RUN_CLASSIFICATION_BROWSER_TESTS!=='1',timeout:120_000},async t=>{
  const {origin,browser}=await raceFixture(t),page=await browser.newPage();
  // Install before navigation: React and Radix timers must share one clock across reload.
