@@ -31,11 +31,13 @@ class SQLiteDiaryFixture implements DiaryStore {
   }
 
   private reader(db:DatabaseSync,{ownerId,spaceId}:DiaryScope):DiaryReader {
+    const read=async (id:string)=>{
+      const row=db.prepare('SELECT value FROM diary WHERE owner=? AND space=? AND id=?').get(ownerId,spaceId,id);
+      return row?JSON.parse(String(column(row,'value'))):null;
+    };
     return {
-      read:async id=>{
-        const row=db.prepare('SELECT value FROM diary WHERE owner=? AND space=? AND id=?').get(ownerId,spaceId,id);
-        return row?JSON.parse(String(column(row,'value'))):null;
-      },
+      read,
+      readCommitted:read,
       readCommand:async key=>{
         const row=db.prepare('SELECT value FROM command WHERE owner=? AND space=? AND key=?').get(ownerId,spaceId,key);
         return row?JSON.parse(String(column(row,'value'))):null;

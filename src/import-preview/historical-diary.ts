@@ -20,9 +20,11 @@ type StoredCommand = {digest:string;receipt:DiaryReceipt};
 export interface DiaryReader {
   read(id:string):Promise<ImportedDiary|null>;
   readCommand(key:string):Promise<StoredCommand|null>;
+  /** Confirm the imported revision under current read authority, even if the live journal was edited. */
+  readCommitted(id:string):Promise<ImportedDiary|null>;
 }
 
-export interface DiaryTransaction extends DiaryReader {
+export interface DiaryTransaction extends Pick<DiaryReader,'read'|'readCommand'> {
   insert(record:ImportedDiary):Promise<void>;
   insertCommand(key:string,command:StoredCommand):Promise<void>;
 }
@@ -89,7 +91,7 @@ function sameRecord(current:ImportedDiary,expected:ImportedDiary) {
   }
 }
 
-async function plan(batch:DiaryPackage,reader:DiaryReader):Promise<DiaryPreview> {
+async function plan(batch:DiaryPackage,reader:Pick<DiaryReader,'read'>):Promise<DiaryPreview> {
   const existing=new Map<string,ImportedDiary|null>();
   const variants=new Map<string,Set<string>>();
   for (const record of batch.records) {
@@ -190,8 +192,8 @@ export class SyntheticDiaryImport {
         throw new Error('DIARY_RECEIPT_MISMATCH');
       }
       for (const row of receipt.written) {
-        const expected=records.get(row.id),current=await reader.read(row.id);
-        if (!expected || row.sourceDigest!==expected.sourceDigest || !current || !sameRecord(current,expected)) {
+        const expected=records.get(row.id),committed=await reader.readCommitted(row.id);
+        if (!expected || row.sourceDigest!==expected.sourceDigest || !committed || !sameRecord(committed,expected)) {
           throw new Error('DIARY_READBACK_MISMATCH');
         }
       }

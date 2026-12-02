@@ -60,7 +60,7 @@ test('OPT-IN historical journal migration uses the restricted native journal and
       action==='apply'&&status.writable!==true)throw Error('DIARY_FIXTURE_WRITE_CLOSED');
   };
   const importer=(key?:string,faults?:{interrupt?:boolean;loseResponse?:boolean},repository=writeRepository)=>
-   new SyntheticDiaryImport(journalQualificationStore(repository,scope,readJournal,key,faults),authorize);
+   new SyntheticDiaryImport(journalQualificationStore(repository,scope,{read:readJournal,fetcher},key,faults),authorize);
   const command=(key:string,preview:Awaited<ReturnType<SyntheticDiaryImport['preview']>>)=>({
    key,planDigest:preview.planDigest,selected:preview.items.filter(row=>row.status==='candidate').map(row=>row.id),
   });
@@ -123,6 +123,21 @@ test('OPT-IN historical journal migration uses the restricted native journal and
     assert.equal((await client.query('SELECT COUNT(*)::int AS n FROM lifeos_platform.'+table)).rows[0].n,count);
    }
   }finally{await client.query('ROLLBACK');client.release();}
+  const id=plan.items[0].id;
+  const edit=await fetcher('/api/platform/personal/journal/'+id,{
+   method:'PATCH',headers:{'content-type':'application/json',origin:baseURL,'idempotency-key':'fixture-ordinary-post-import-edit'},
+   body:JSON.stringify({spaceId:scope.spaceId,confirmed:true,expectedRevision:1,fields:{
+    title:'Edited synthetic diary',text:'Updated synthetic body',occurredOn:'2004-03-01',
+   }}),
+  });
+  assert.equal(edit.status,200);
+  const edited=await readJournal(id);
+  assert.equal(edited?.revision,2);
+  permitted=false;
+  assert.deepEqual(await independent.reconcile(scope,input,review),proof);
+  permitted=true;
+  assert.deepEqual(await independent.apply(scope,input,review),{replayed:true,writesPerformed:0,receipt:proof.receipt});
+  assert.deepEqual(await readJournal(id),edited);
   active=false;
   await assert.rejects(independent.reconcile(scope,input,review),/DIARY_FIXTURE_SESSION_DENIED/);
   console.log('HISTORICAL_DIARY_PG_PASS 2 native writes, 1 seed, same-key recovery, exact sources, zero replay writes');

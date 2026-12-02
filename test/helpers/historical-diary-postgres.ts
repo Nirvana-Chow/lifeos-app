@@ -1,19 +1,26 @@
 import {createHash} from 'node:crypto';
-import type {DiaryReader,DiaryReceipt,DiaryScope,DiaryStore,DiaryTransaction,ImportedDiary} from '../../src/import-preview/historical-diary.ts';
+import {diarySourceDigest,type DiaryReader,type DiaryReceipt,type DiaryScope,type DiaryStore,type DiaryTransaction,type ImportedDiary} from '../../src/import-preview/historical-diary.ts';
 import {historicalDiaryFields,readHistoricalDiaryEvidence} from '../../src/import-preview/historical-diary-source.ts';
 import {validatePersonalBody} from '../../src/personal-candidate/service.ts';
+import {readJournalOriginal} from '../../src/personal-journal/history.ts';
 import type {PlatformRepository,PublicEntry,StoredEntry,Transaction} from '../../src/platform/contracts.ts';
 
 type JournalRead=(id:string)=>Promise<PublicEntry|null>;
 
-function readDiary(entry:PublicEntry|StoredEntry|null,scope:DiaryScope):ImportedDiary|null {
- if(!entry)return null;
+function diaryEvidence(entry:PublicEntry|StoredEntry,scope:DiaryScope) {
  const original=entry.source.original as {spaceId?:unknown;type?:unknown;historicalDiary?:unknown;input?:{fields?:unknown}};
  if(original?.spaceId!==scope.spaceId||original.type!=='journal'||!original.historicalDiary)throw Error('DIARY_NATIVE_IDENTITY_CONFLICT');
  const {source,namespace,sourceDigest}=readHistoricalDiaryEvidence(original.historicalDiary,original.input?.fields);
- const draft=entry.draft;
- if(!('text'in draft)||draft.text!==source.body||draft.occurredOn!==source.date)throw Error('DIARY_NATIVE_RECORD_CHANGED');
+ if(diarySourceDigest(namespace,source)!==sourceDigest)throw Error('DIARY_NATIVE_IDENTITY_CONFLICT');
  return {id:entry.id,sourceNamespace:namespace,source,date:source.date,body:source.body,sourceDigest};
+}
+
+function readDiary(entry:PublicEntry|StoredEntry|null,scope:DiaryScope):ImportedDiary|null {
+ if(!entry)return null;
+ const evidence=diaryEvidence(entry,scope);
+ const draft=entry.draft;
+ if(!('text'in draft)||draft.text!==evidence.body||draft.occurredOn!==evidence.date)throw Error('DIARY_NATIVE_RECORD_CHANGED');
+ return evidence;
 }
 
 function commandEntry(record:ImportedDiary,scope:DiaryScope):StoredEntry {
@@ -31,7 +38,7 @@ function commandEntry(record:ImportedDiary,scope:DiaryScope):StoredEntry {
 }
 
 /** Synthetic-only bridge to the actual scoped repository. No route, CLI, or production composition calls this. */
-export function journalQualificationStore(repository:PlatformRepository,scope:DiaryScope,readJournal:JournalRead,key?:string,
+export function journalQualificationStore(repository:PlatformRepository,scope:DiaryScope,journal:{read:JournalRead;fetcher:typeof fetch},key?:string,
  faults:{interrupt?:boolean;loseResponse?:boolean}={}):DiaryStore {
  function checkScope(candidate:DiaryScope) {
   if(candidate.ownerId!==scope.ownerId||candidate.spaceId!==scope.spaceId)throw Error('DIARY_FIXTURE_BINDING_DENIED');
@@ -48,11 +55,25 @@ export function journalQualificationStore(repository:PlatformRepository,scope:Di
   if(!diary)throw Error('DIARY_NATIVE_RECEIPT_MISMATCH');
   return {digest:native.digest,receipt:diary};
  }
+ async function readCommitted(id:string):Promise<ImportedDiary> {
+  const {entry,history,historyTruncated}=await readJournalOriginal(journal.fetcher,id,scope);
+  const imported=history.at(-1);
+  if(historyTruncated||imported?.revision!==1)throw Error('DIARY_NATIVE_IMPORTED_REVISION_MISSING');
+  const evidence=readDiary(imported,scope);
+  if(!evidence||!('title'in imported.draft)||imported.draft.title!==historicalDiaryFields(evidence.source).title)throw Error('DIARY_NATIVE_RECORD_CHANGED');
+  const current=await journal.read(id);
+  if(!current||current.id!==id||current.revision<entry.revision||entry.source.id!==id||
+    current.source.id!==id||imported.source.id!==id||
+    diaryEvidence(entry,scope).sourceDigest!==evidence.sourceDigest||
+    diaryEvidence(current,scope).sourceDigest!==evidence.sourceDigest)throw Error('DIARY_NATIVE_IDENTITY_CONFLICT');
+  return evidence;
+ }
  return {
   async read(candidate,run) {
    checkScope(candidate);
    const reader:DiaryReader={
-    read:async id=>readDiary(await readJournal(id),scope),
+    read:async id=>readDiary(await journal.read(id),scope),
+    readCommitted,
     readCommand:requested=>repository.transaction(scope.ownerId,commandKey(),tx=>readCommand(tx,requested)),
    };
    return run(reader);
