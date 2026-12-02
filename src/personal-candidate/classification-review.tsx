@@ -1,15 +1,17 @@
 'use client';
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import type {ClassificationReview as Review} from './classification-contracts';
 import type {PersonalRelations} from './business';
 import type {PublicEntry} from '../platform/contracts';
 import {validateId, validateRevision, validateTodo} from '../platform/domain';
 import {editorFromEntry} from './editor';
+import {useOwnerPageVerification} from './privacy';
 import {Dialog, DialogContent, DialogTitle} from '../ui-review/ui/dialog';
 import {Button} from '../ui-review/ui/button';
 import s from './classification-review.module.css';
 
 type Phase = 'idle' | 'busy' | 'approval-unknown' | 'commit-unknown' | 'conflict' | 'auth';
+type Action = 'approve' | 'commit' | 'preview';
 type Props = {
   planId: string;
   onClose: () => void;
@@ -68,6 +70,7 @@ function ReferenceDetails({label, relations}: {label: string; relations: Persona
 }
 
 export function ClassificationReview({planId, onClose, onPlanChange, container, closeGuard}: Props) {
+  const ownerActive = useOwnerPageVerification() !== false;
   const [review, setReview] = useState<Review | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
   const [message, setMessage] = useState('');
@@ -78,6 +81,10 @@ export function ClassificationReview({planId, onClose, onPlanChange, container, 
   const initialFocus = useRef<HTMLElement | null>(typeof document === 'undefined' ? null : document.activeElement as HTMLElement | null);
   const recoverCommit = useRef(false);
   const activeCommand = useRef<AbortController | null>(null);
+  const dispatchedAction = useRef<Action | null>(null);
+  const activeOwner = useRef(ownerActive);
+  const wasPaused = useRef(!ownerActive);
+  const verifiedPlan = useRef<string | null>(null);
   const activeRead = useRef<AbortController | null>(null);
   const generation = useRef(0);
   const phaseRef = useRef<Phase>('idle');
@@ -95,7 +102,7 @@ export function ClassificationReview({planId, onClose, onPlanChange, container, 
     setReading(false);
     return generation.current;
   }, []);
-  const isCurrent = useCallback((token: number) => generation.current === token, []);
+  const isCurrent = useCallback((token: number) => activeOwner.current && generation.current === token, []);
 
   useEffect(() => {
     closeGuard.current = () => !['busy', 'approval-unknown', 'commit-unknown'].includes(phaseRef.current);
@@ -112,8 +119,8 @@ export function ClassificationReview({planId, onClose, onPlanChange, container, 
     return () => window.removeEventListener('beforeunload', handler);
   }, []);
 
-  const refresh = useCallback(async (preserveUnknown = false) => {
-    if (activeRead.current) return null;
+  const refresh = useCallback(async (preserveUnknown = false, resumed = false) => {
+    if (!activeOwner.current || activeRead.current) return null;
     const token = beginOperation();
     const controller = new AbortController();
     activeRead.current = controller;
@@ -133,8 +140,11 @@ export function ClassificationReview({planId, onClose, onPlanChange, container, 
       if (!response.ok) throw Error();
       const data: Review = await response.json();
       if (!isCurrent(token)) return null;
+      if (data.preview.planId !== planId) throw Error();
+      const identity = data.preview.planId + ':' + data.preview.digest;
+      if (!resumed || verifiedPlan.current !== identity) setSelected(data.preview.changes.map(change => change.todo.id));
+      verifiedPlan.current = identity;
       setReview(data);
-      setSelected(data.preview.changes.map(change => change.todo.id));
       if (data.receipt) {
         recoverCommit.current = false;
         updatePhase('idle');
@@ -166,6 +176,8 @@ export function ClassificationReview({planId, onClose, onPlanChange, container, 
         updatePhase('commit-unknown');
         recoverCommit.current = true;
         setMessage('尚未读到提交结果，原请求可能仍在处理。');
+      } else if (resumed && phaseRef.current === 'approval-unknown' && !data.approval) {
+        setMessage('批准结果未确认，请先读取状态。');
       } else {
         updatePhase('idle');
         setMessage(data.stale ? '内容已变化，不能按此预览提交。' : '');
@@ -181,13 +193,38 @@ export function ClassificationReview({planId, onClose, onPlanChange, container, 
         if (isCurrent(token)) setReading(false);
       }
     }
-  }, [base, beginOperation, isCurrent, updatePhase]);
+  }, [base, beginOperation, isCurrent, planId, updatePhase]);
+
+  useLayoutEffect(() => {
+    activeOwner.current = ownerActive;
+    if (ownerActive) return;
+    wasPaused.current = true;
+    beginOperation();
+    setReview(null);
+    setReadback({});
+    if (!activeCommand.current) return;
+    activeCommand.current.abort();
+    activeCommand.current = null;
+    const action = dispatchedAction.current;
+    dispatchedAction.current = null;
+    if (action === 'commit') {
+      recoverCommit.current = true;
+      updatePhase('commit-unknown');
+      setMessage('提交结果未确认，请读取结果或重试同一请求。');
+    } else if (action === 'approve') {
+      updatePhase('approval-unknown');
+      setMessage('批准结果未确认，请先读取状态。');
+    } else {
+      updatePhase('idle');
+      setMessage('新预览未确认；当前审核内容保持不变。');
+    }
+  }, [beginOperation, ownerActive, updatePhase]);
 
   useEffect(() => {
     setReview(null);
     updatePhase('idle');
     setReadback({});
-    void refresh();
+    if (!wasPaused.current) void refresh();
     return () => {
       generation.current++;
       activeRead.current?.abort();
@@ -197,7 +234,15 @@ export function ClassificationReview({planId, onClose, onPlanChange, container, 
     };
   }, [refresh, updatePhase]);
 
-  async function post(action: 'approve' | 'commit' | 'preview', body: unknown, key?: string, signal?: AbortSignal) {
+  useEffect(() => {
+    if (!ownerActive || !wasPaused.current) return;
+    wasPaused.current = false;
+    void refresh(recoverCommit.current || phaseRef.current === 'commit-unknown', true);
+  }, [ownerActive, refresh]);
+
+  async function post(action: Action, body: unknown, key?: string, signal?: AbortSignal) {
+    if (!activeOwner.current) throw Error();
+    dispatchedAction.current = action;
     return fetch(base + '/' + action, {
       method: 'POST', credentials: 'same-origin', cache: 'no-store', signal,
       headers: {'content-type': 'application/json', ...(key ? {'idempotency-key': key} : {})},
@@ -213,7 +258,7 @@ export function ClassificationReview({planId, onClose, onPlanChange, container, 
   }
 
   async function submit(retry = false) {
-    if (!review || (retry ? phaseRef.current !== 'commit-unknown' : phaseRef.current !== 'idle')) return;
+    if (!activeOwner.current || !review || (retry ? phaseRef.current !== 'commit-unknown' : phaseRef.current !== 'idle')) return;
     const token = beginOperation();
     const controller = new AbortController();
     activeCommand.current = controller;
@@ -247,12 +292,15 @@ export function ClassificationReview({planId, onClose, onPlanChange, container, 
       }
     } finally {
       window.clearTimeout(timer);
-      if (activeCommand.current === controller) activeCommand.current = null;
+      if (activeCommand.current === controller) {
+        activeCommand.current = null;
+        dispatchedAction.current = null;
+      }
     }
   }
 
   async function subset() {
-    if (!review || phaseRef.current !== 'idle' || !selected.length || selected.length === review.preview.changes.length) return;
+    if (!activeOwner.current || !review || phaseRef.current !== 'idle' || !selected.length || selected.length === review.preview.changes.length) return;
     const token = beginOperation();
     const controller = new AbortController();
     activeCommand.current = controller;
@@ -284,7 +332,10 @@ export function ClassificationReview({planId, onClose, onPlanChange, container, 
       }
     } finally {
       window.clearTimeout(timer);
-      if (activeCommand.current === controller) activeCommand.current = null;
+      if (activeCommand.current === controller) {
+        activeCommand.current = null;
+        dispatchedAction.current = null;
+      }
     }
   }
 
@@ -296,12 +347,15 @@ export function ClassificationReview({planId, onClose, onPlanChange, container, 
     ...value.topics.map(item => '主题：' + name(item.id)),
   ].filter(Boolean).join('、') || '未分类' : '未分类';
   const locked = phase !== 'idle' || !!review?.approval || !!review?.receipt || !!review?.stale;
+  const unknown = phase === 'approval-unknown' || phase === 'commit-unknown';
+  const canReadResult = unknown || phase === 'conflict';
 
-  return <Dialog open onOpenChange={open => { if (!open && closeGuard.current?.() !== false) onClose(); }}>
+  return <Dialog open={ownerActive} onOpenChange={open => { if (activeOwner.current && !open && closeGuard.current?.() !== false) onClose(); }}>
     <DialogContent container={container} className={`${s.dialog} ${full ? s.full : ''}`} aria-describedby={undefined}
       onCloseAutoFocus={event => {
         event.preventDefault();
         queueMicrotask(() => {
+          if (!activeOwner.current) return;
           const opener = initialFocus.current;
           if (opener && opener !== document.body && opener.isConnected && !opener.matches(':disabled')) {
             opener.focus({preventScroll: true});
@@ -340,18 +394,20 @@ export function ClassificationReview({planId, onClose, onPlanChange, container, 
             <ReferenceDetails label="原分类" relations={change.before}/><ReferenceDetails label="调整后" relations={change.after}/>
           </details>
         </section>)}</div>
-        {['approval-unknown', 'commit-unknown'].includes(phase) && <p>可保留此地址以便稍后回来：
-          <input readOnly aria-label="审核地址" value={typeof window === 'undefined' ? '' : window.location.href}/>
-        </p>}
-        <footer className={s.actions}>
+      </>}
+      {unknown && <p>可保留此地址以便稍后回来：
+        <input readOnly aria-label="审核地址" value={typeof window === 'undefined' ? '' : window.location.href}/>
+      </p>}
+      {(review || canReadResult) && <footer className={s.actions}>
+        {review && <>
           {!locked && selected.length > 0 && selected.length < review.preview.changes.length && <Button variant="outline" onClick={subset}>为所选待办生成新预览</Button>}
           {!locked && selected.length === review.preview.changes.length && <Button onClick={() => void submit()}>确认并提交</Button>}
           {review.approval && !review.receipt && phase === 'idle' && !review.stale && <Button onClick={() => void submit()}>提交已批准的分类</Button>}
-          {['approval-unknown', 'commit-unknown', 'conflict'].includes(phase) && <Button disabled={reading} onClick={() => void refresh(phase === 'commit-unknown')}>读取结果</Button>}
-          {phase === 'commit-unknown' && <Button variant="outline" onClick={() => void submit(true)}>重试同一请求</Button>}
-          {['approval-unknown', 'commit-unknown'].includes(phase) && <Button variant="outline" onClick={() => { beginOperation(); updatePhase('idle'); onClose(); }}>关闭并稍后返回</Button>}
-        </footer>
-      </>}
+        </>}
+        {canReadResult && <Button disabled={reading} onClick={() => void refresh(phase === 'commit-unknown')}>读取结果</Button>}
+        {review && phase === 'commit-unknown' && <Button variant="outline" onClick={() => void submit(true)}>重试同一请求</Button>}
+        {unknown && <Button variant="outline" onClick={() => { beginOperation(); updatePhase('idle'); onClose(); }}>关闭并稍后返回</Button>}
+      </footer>}
     </DialogContent>
   </Dialog>;
 }

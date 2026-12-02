@@ -6,7 +6,7 @@ import {LifeOSWorkspace} from '../ui-review/workspace';
 import {ConnectedPersonalWorkspace} from './connected-workspace';
 import {AccountApiKeys} from './account-api-keys';
 import {ClassificationReview} from './classification-review';
-import {TaskClassificationPreview} from './task-classification-preview';
+import {TaskClassificationPreviewDialog} from './task-classification-preview';
 import {DeviceSessionsSettings} from '../session-duration/settings';
 import {PasswordPage} from './password-page';
 import {TaskStatusBatchContext} from './task-status-batch-context';
@@ -16,7 +16,8 @@ type LiveOptions=WorkspaceOptions&{initialPage?:WorkspacePage;initialModal?:'set
 export function PersonalWorkspaceView({showApiKeys=false,passwordEnabled=false,taskStatusBatch=null,...props}:TaskShellFrame){
  const classificationCloseGuard=useRef<(()=>boolean)|null>(null);
  const settingsCloseGuard=useRef<(()=>boolean)|null>(null);
- return <TaskStatusBatchContext.Provider value={taskStatusBatch}><LifeOSWorkspace desktopNavigation flatTaskLabels {...props} renderTaskClassificationPreview={()=> <TaskClassificationPreview embedded/>} syncUrl
+ return <TaskStatusBatchContext.Provider value={taskStatusBatch}><LifeOSWorkspace desktopNavigation flatTaskLabels {...props}
+  renderTaskClassificationPreview={(container,canOpen,scope)=><TaskClassificationPreviewDialog {...{container,canOpen,scope}}/>} syncUrl
   classificationCloseGuard={classificationCloseGuard}
   renderClassification={(planId,onClose,onPlanChange,container)=><ClassificationReview key={planId} {...{planId,onClose,onPlanChange,container}} closeGuard={classificationCloseGuard}/>} settingsCloseGuard={settingsCloseGuard}
   availableSettingsPanels={showApiKeys?['security','api-keys']:['security']}

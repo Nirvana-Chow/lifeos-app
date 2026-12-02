@@ -36,7 +36,6 @@ import {
   Dialog,
   DialogContent,
   DialogTitle,
-  DialogTrigger,
   DialogDescription,
 } from "./ui/dialog";
 import {
@@ -1058,15 +1057,8 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
             <>
               <div className="lo-task-toolbar">
                 {page === "tasks" && (props.renderTaskClassificationPreview
-                  ? access.authenticated !== false && <Dialog key={retainedPrivateScope}>
-                    {verifiedPrivateScope && data?.coverage === "complete" &&
-                      <DialogTrigger asChild><Button variant="outline">分类预览</Button></DialogTrigger>}
-                    <DialogContent container={portalContainer} className="flex max-h-[85dvh] flex-col sm:max-w-4xl">
-                      <DialogTitle>待办分类预览</DialogTitle>
-                      <DialogDescription>核对原待办、项目和标签</DialogDescription>
-                      <div className="min-h-0 overflow-y-auto">{props.renderTaskClassificationPreview()}</div>
-                    </DialogContent>
-                  </Dialog>
+                  ? (access.authenticated !== false || ownerConcealed) &&
+                    props.renderTaskClassificationPreview(portalContainer, !!verifiedPrivateScope && data?.coverage === "complete", retainedPrivateScope)
                   : verifiedPrivateScope && data?.coverage === "complete" &&
                     <Button asChild variant="outline"><a href="/personal/task-classification-preview">分类预览</a></Button>)}
                 <label className="lo-search">
@@ -1251,7 +1243,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
           <div className="lo-filing-slot" ref={filingSlot}/>
         </main>
       </div>
-      {access.authenticated !== false && classificationPlanId && props.renderClassification?.(classificationPlanId, () => {
+      {(access.authenticated !== false || ownerConcealed) && classificationPlanId && props.renderClassification?.(classificationPlanId, () => {
         if (props.classificationCloseGuard?.current?.()===false) return;
         const href=workspaceHref(page); window.history.replaceState(window.history.state,'',href); currentHref.current=href;currentHistoryState.current=window.history.state;setClassificationPlanId(null);
       }, id => {
