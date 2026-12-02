@@ -420,3 +420,75 @@ test('bundled access cannot rebind visible Todo state to a different space while
  assert.equal(controller.getEditorBinding(),null);
  assert.equal(controller.getTaskEntry({id,revision:3}),null);
 });
+
+test('an explicit owner recheck retries the mounted Todo reader without replaying writes',async()=>{
+ const f=fixture(),origin='http://127.0.0.1:3331',today='2026-10-27';
+ const previous=await (await f.fetcher('/api/platform/personal/overview?today='+today)).json();
+ const access=await (await f.fetcher('/api/platform/personal/status')).json();
+ const browser=new EventTarget();
+ const windowDescriptor=Object.getOwnPropertyDescriptor(globalThis,'window');
+ Object.defineProperty(globalThis,'window',{configurable:true,value:browser});
+ const methods:string[]=[];
+ let snapshotStatus=200,snapshotReads=0;
+ const controller=new PersonalWorkspaceController({
+  taskWorkspace:true,origin,today:()=>today,key:()=>crypto.randomUUID(),
+  fetcher:async(input,init)=>{
+   const path=String(input);
+   methods.push(init?.method??'GET');
+   if(path.endsWith('/availability'))return f.fetcher(input);
+   assert.match(path,/\/todo\/workspace-snapshot\?/);
+   snapshotReads++;
+   if(snapshotStatus===503)return Response.json({error:{code:'TASK_WORKSPACE_SNAPSHOT_UNAVAILABLE'}},{status:503});
+   if(snapshotStatus!==200)return Response.json({}, {status:snapshotStatus});
+   return Response.json({...previous,scope:'task-workspace-current-snapshot',access});
+  },
+ });
+ const stop=controller.subscribe(()=>{});
+ const recheck=async()=>{
+  browser.dispatchEvent(new Event('lifeos:task-workspace-owner-rechecked'));
+  await new Promise<void>(resolve=>setImmediate(resolve));
+ };
+ try{
+  await controller.refresh();
+  const complete=controller.getSnapshot().state;
+  assert.equal(complete.status,'ready');
+  assert.deepEqual(controller.getTaskEntry({id,revision:3})?.draft,previous.items[0].draft);
+  controller.suspend();
+  snapshotStatus=503;
+  await controller.refresh();
+  assert.equal(controller.getSnapshot().state.status,'error');
+  assert.equal(controller.getTaskEntry({id,revision:3}),null);
+  snapshotStatus=200;
+  await recheck();
+  assert.equal(snapshotReads,3,'one successful owner recheck retries the failed snapshot');
+  assert.deepEqual(controller.getSnapshot().state,complete);
+  await recheck();
+  assert.equal(snapshotReads,4,'an explicit check also revalidates a snapshot from an earlier page restore');
+  for(const denied of [401,403]){
+   snapshotStatus=503;
+   await controller.refresh();
+   snapshotStatus=denied;
+   await recheck();
+   assert.equal(controller.getSnapshot().state.status,'forbidden');
+   assert.equal(controller.getEditorBinding(),null);
+   assert.equal(controller.getTaskEntry({id,revision:3}),null);
+   const deniedReads:number=snapshotReads;
+   snapshotStatus=200;
+   await recheck();
+   assert.equal(snapshotReads,deniedReads,'a completed denial stays concealed');
+  }
+  snapshotStatus=503;
+  await controller.refresh();
+  const readsBeforeUnmount=snapshotReads;
+  stop();
+  snapshotStatus=200;
+  await recheck();
+  assert.equal(snapshotReads,readsBeforeUnmount);
+  assert.ok(methods.every(method=>method==='GET'));
+ }finally{
+  stop();
+  controller.suspend();
+  if(windowDescriptor)Object.defineProperty(globalThis,'window',windowDescriptor);
+  else Reflect.deleteProperty(globalThis,'window');
+ }
+});

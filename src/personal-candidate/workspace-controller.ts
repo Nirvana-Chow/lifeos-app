@@ -6,6 +6,7 @@ import type{PersonalType}from'./config.ts';
 import{workspaceData,type WorkspaceData,type WorkspaceTask}from'./workspace-data.ts';
 import type{PublicEntry}from'../platform/contracts.ts';
 import{validateId}from'../platform/domain.ts';
+import {taskWorkspaceOwnerRechecked} from './task-read-recovery.ts';
 export type WorkspaceState={status:'unknown'|'loading';message?:string}|{status:'error'|'forbidden';message:string}|{status:'ready';data:WorkspaceData};
 export type WorkspaceAccess={authenticated:boolean|null;writable:boolean|null;loginAllowed:boolean|null;allowedTypes?:readonly PersonalType[];displayName?:string|null;message?:string|null};
 export type ControllerSnapshot={singleTask?:{entry:PublicEntry;spaceId:string};state:WorkspaceState;access:WorkspaceAccess;pendingTaskIds:readonly string[];mutationError:string|null;uncertain:boolean;saving:boolean;undoDeadline:number|null};
@@ -24,11 +25,26 @@ export class PersonalWorkspaceController{
  private listeners=new Set<()=>void>();private generation=0;private binding:PersonalBinding|null=null;private entries:PublicEntry[]=[];private session:PersonalMutationSession|null=null;private unsubscribe?:()=>void;
  private planningReadbackRequired=false;private busy=false;private preflight:AbortController|null=null;
  private refreshRead:AbortController|null=null;
+ private linkedTaskId?:string;
  private undo:{id:string;revision:number;status:WorkspaceTask['status'];deadline:number}|null=null;
  private pending:{command:PersonalCommand;base:PublicEntry|null;generation:number;session:PersonalMutationSession;priorStatus?:WorkspaceTask['status']}|null=null;
  private options:{fetcher:PersonalFetch;origin:string;storage?:Pick<Storage,'getItem'|'setItem'|'removeItem'>;today:()=>string;key:()=>string;now?:()=>number;readTimeoutMs?:number;taskWorkspace?:boolean};
  constructor(options:PersonalWorkspaceController['options']){this.options=options;}
- getSnapshot=()=>this.value;subscribe=(listener:()=>void)=>{this.listeners.add(listener);return()=>{this.listeners.delete(listener);};};
+ getSnapshot=()=>this.value;
+ subscribe=(listener:()=>void)=>{
+  this.listeners.add(listener);
+  const browser=this.options.taskWorkspace&&typeof window!=='undefined'?window:null;
+  if(this.listeners.size===1)browser?.addEventListener(taskWorkspaceOwnerRechecked,this.recoverRead);
+  return()=>{
+   this.listeners.delete(listener);
+   if(this.listeners.size===0)browser?.removeEventListener(taskWorkspaceOwnerRechecked,this.recoverRead);
+  };
+ };
+ private recoverRead=()=>{
+  const {state,saving,uncertain}=this.value;
+  if(saving||uncertain||state.status==='forbidden')return;
+  void this.refresh(this.linkedTaskId);
+ };
  private emit(patch:Partial<ControllerSnapshot>){this.value={...this.value,...patch};this.listeners.forEach(f=>f());}
  private clear(){this.preflight?.abort();this.preflight=null;this.clearUndo();this.pending=null;this.busy=false;this.binding=null;this.entries=[];this.unsubscribe?.();this.unsubscribe=undefined;this.session?.invalidateBinding();this.session=null;this.emit({singleTask:undefined,pendingTaskIds:[],mutationError:null,uncertain:false,saving:false});}
  suspend(){++this.generation;this.refreshRead?.abort();this.clear();this.emit({state:{status:'unknown'},access:{authenticated:null,writable:null,loginAllowed:null},pendingTaskIds:[],mutationError:null,uncertain:false,saving:false});}
@@ -45,6 +61,7 @@ export class PersonalWorkspaceController{
  }
  async refresh(linkedTaskId?:string){
   if(this.value.saving)return;
+  this.linkedTaskId=linkedTaskId;
   this.clearUndo();this.pending=null;const token=++this.generation;this.entries=[];
   this.refreshRead?.abort();
   const read=new AbortController();

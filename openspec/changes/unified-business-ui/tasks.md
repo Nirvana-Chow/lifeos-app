@@ -222,6 +222,8 @@ For the existing owner workspace read flow, verify neutral page recovery and a r
 
 With the flat Todo table and its previous candidate integrated, keep existing status filtering, single-entry creation and project relationships. Finish the compact Todo timeline and make the Kanban title open the existing in-place detail; verify the independent plan and deadline scales, keyboard editing and receipt-driven moves.
 
+Continue [#232](https://github.com/Nirvana-Chow/lifeos-app/pull/232) through the same checkpoint. When both foreground reads fail temporarily, a successful explicit owner recheck should resume the current Todo snapshot once. Verify the complete records and original detail after a fresh read, keep old content concealed through denial or a different binding, and confirm recovery sends only reads.
+
 ### LO-TASK-001 flat task list and in-place detail (2026-11-26)
 
 Continue the existing 1.2 / 3.1 / 3.2 under [Issue #5](https://github.com/Nirvana-Chow/lifeos-app/issues/5#issuecomment-7186238389). Keep the personal task table flat with optional owner labels. Create without a project or domain picker, and let the owner select an existing project in the collapsed task-detail association section. Preserve pre-existing references on unrelated changes, the same editor and receipt path, shell nodes, scroll, focus, and unsaved drafts. Verify the personal task route on desktop and phone. The #19 label-suggestion consumer is optional and independently qualified before activation. The existing release and owner acceptance gates remain open.

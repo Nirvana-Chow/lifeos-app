@@ -2,6 +2,7 @@
 import {createContext,useContext,useEffect,useRef,useState,type ReactNode} from 'react';
 import {checkOwnerPageAccess} from '../session-duration/client';
 import {flushSync} from 'react-dom';
+import {taskWorkspaceOwnerRechecked} from './task-read-recovery';
 const OwnerPageVerification=createContext<boolean|null>(null);
 export function useOwnerPageVerification(){return useContext(OwnerPageVerification);}
 
@@ -17,20 +18,22 @@ export function PrivacyBoundary({children}:{children:ReactNode}){
    setPhase('checking');
    document.documentElement.style.visibility='hidden';
   };
-  const check=async()=>{
+  const check=async(explicit=false)=>{
    if(document.visibilityState==='hidden')return;
+   const taskPage=explicit&&window.location.pathname==='/personal'?window.location.href:null;
    const token=++generation;
    setPhase('checking');
    const result=await checkOwnerPageAccess(fetch);
    if(!alive||token!==generation)return;
    if(result==='locked'){window.location.replace('/login');return;}
    if(result==='unavailable'){setPhase('unavailable');return;}
+   if(taskPage===window.location.href)window.dispatchEvent(new Event(taskWorkspaceOwnerRechecked));
    document.documentElement.style.visibility='';
    setPhase('active');
   };
   const pageShow=()=>void check();
   const visibility=()=>{if(document.visibilityState==='hidden')hide();else pageShow();};
-  retry.current=pageShow;
+  retry.current=()=>void check(true);
   window.addEventListener('pagehide',hide);
   window.addEventListener('pageshow',pageShow);
   document.addEventListener('visibilitychange',visibility);
