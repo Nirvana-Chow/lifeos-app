@@ -16,7 +16,7 @@ test('OPT-IN cold editor, schedule and finance retain safe login destinations', 
  const root=await mkdtemp(join(tmpdir(),'lifeos-auth-theme-cold-entry-'));
  let server:FixtureProcess|undefined,browser:Browser|undefined,browserServer:BrowserServer|undefined,browserProcess:FixtureProcess|undefined;
  t.after(()=>cleanupAuthThemeFixture({root,browser,browserServer,browserProcess,server}));
- const files=['app/layout.tsx','app/globals.css','app/theme.css','app/personal/layout.tsx',
+ const files=['app/layout.tsx','app/globals.css','app/theme.css','app/login/page.tsx','app/personal/layout.tsx',
   'app/personal/edit/page.tsx','app/personal/schedule/page.tsx','app/personal/[...section]/page.tsx','postcss.config.mjs'];
  for(const file of files){
   await mkdir(join(root,file,'..'),{recursive:true});
@@ -28,6 +28,7 @@ test('OPT-IN cold editor, schedule and finance retain safe login destinations', 
  await writeFile(join(root,'src/platform/runtime.ts'),`
   export const readPlatformLoginCapability=async()=>({mode:'personal',enabled:true,sessionDuration:false,ownerAlias:'owner'});
   export const readPlatformPasswordCapability=async()=>false;
+  export const getPlatformBusinessOAuthContext=async()=>null;
   export async function readPlatformPagePrincipal(headers:Headers,{distinguishUnavailable=false}={}){
    const cookies=headers.get('cookie')?.split('; ').filter(Boolean)??[];
    if(cookies.includes('cold-entry=unavailable')){
@@ -57,8 +58,8 @@ test('OPT-IN cold editor, schedule and finance retain safe login destinations', 
  const context=await browser.newContext();
  const routes=[
   ['/personal/edit?type=project&id=11111111-1111-4111-8111-111111111111&filter=one&filter=two','项目'],
-  ['/personal/schedule?day=2030-11-02&view=day','日程'],
-  ['/personal/finance?kind=expense&return_to=https%3A%2F%2Foutside.invalid%2F','财务'],
+  ['/personal/schedule?day=2030-11-02&view=day&filter=one&filter=two','日程'],
+  ['/personal/finance?kind=expense&return_to=https%3A%2F%2Foutside.invalid%2F&filter=one&filter=two','财务'],
  ] as const;
  const get=(path:string,cookie?:'owner'|'unavailable')=>context.request.get(origin+path,{
   maxRedirects:0,headers:cookie?{cookie:'cold-entry='+cookie}:{},
@@ -97,17 +98,31 @@ test('OPT-IN cold editor, schedule and finance retain safe login destinations', 
     }
    }finally{await page.close();await context.clearCookies();}
   });
-  await t.test('authenticated pages open and other segments retain their original behavior',async()=>{
+  await t.test('real password and MFA return to each private page without changing other segments',async()=>{
    assert.equal((await get('/personal/search?q=fixture')).headers().location,'/login');
    assert.equal((await get('/personal/schedule/extra')).headers().location,'/login');
    assert.equal((await get('/personal/schedule/extra','owner')).status(),404);
    assert.equal((await get('/personal/schedule%2Fextra','owner')).status(),404);
-   await context.addCookies([{name:'cold-entry',value:'owner',url:origin,httpOnly:true}]);
    const page=await context.newPage();
+   const signIn='/api/platform/auth/sign-in/email',verifyTotp='/api/platform/auth/two-factor/verify-totp';
+   const password='cold-entry-synthetic-password',code='123456',authSteps:string[]=[];
    const binding={ownerId:'synthetic-cold-entry-owner',spaceId:'synthetic-cold-entry-space'};
    await page.route('**/*',route=>{
-    const path=new URL(route.request().url());
+    const request=route.request(),path=new URL(request.url());
     if(path.origin!==origin)return route.abort();
+    if(path.pathname===signIn){
+     assert.equal(request.method(),'POST');
+     assert.deepEqual(request.postDataJSON(),{email:'owner',password,rememberMe:false});
+     authSteps.push(signIn);
+     return route.fulfill({json:{twoFactorRedirect:true}});
+    }
+    if(path.pathname===verifyTotp){
+     assert.equal(request.method(),'POST');
+     assert.deepEqual(authSteps,[signIn]);
+     assert.deepEqual(request.postDataJSON(),{code,trustDevice:false});
+     authSteps.push(verifyTotp);
+     return route.fulfill({headers:{'set-cookie':'cold-entry=owner; Path=/; HttpOnly; SameSite=Strict'},json:{verified:true}});
+    }
     if(path.pathname==='/api/platform/status'||path.pathname==='/api/platform/personal/status'){
      return route.fulfill({json:{...binding,scope:'personal-manual-candidate',storageVerified:true,writable:false,allowedTypes:['project']}});
     }
@@ -116,9 +131,31 @@ test('OPT-IN cold editor, schedule and finance retain safe login destinations', 
     return route.continue();
    });
    for(const [path,heading] of routes){
-    assert.equal((await page.goto(origin+path,{waitUntil:'domcontentloaded'}))?.status(),200);
-    await expect(page).toHaveURL(origin+path);
+    await context.clearCookies();
+    authSteps.length=0;
+    const login=await page.goto(origin+path,{waitUntil:'domcontentloaded'});
+    const first=login?.request().redirectedFrom();
+    assert.equal(first?.url(),origin+path);
+    assert.equal((await first?.response())?.status(),307);
+    const loginUrl=new URL(page.url());
+    assert.equal(loginUrl.origin,origin);
+    assert.equal(loginUrl.pathname,'/login');
+    assert.equal(loginUrl.searchParams.get('return_to'),path);
+
+    await page.getByLabel('密码',{exact:true}).fill(password);
+    await page.getByRole('button',{name:'登录',exact:true}).click();
+    await expect(page.getByRole('status')).toContainText('请输入验证器动态码');
+    await expect(page).toHaveURL(loginUrl.href);
+    assert.deepEqual(authSteps,[signIn]);
+    assert.equal((await get(path)).status(),307,'password challenge alone must not open the private page');
+
+    await page.getByLabel('验证器动态码',{exact:true}).fill(code);
+    const returned=page.waitForURL(origin+path,{waitUntil:'domcontentloaded'});
+    await page.getByRole('button',{name:'登录',exact:true}).click();
+    await returned;
     await expect(page.getByRole('heading',{name:heading,exact:true}).first()).toBeVisible();
+    assert.deepEqual(new URL(page.url()).searchParams.getAll('filter'),['one','two']);
+    assert.deepEqual(authSteps,[signIn,verifyTotp]);
    }
   });
  }finally{await context.close();}
