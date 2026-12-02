@@ -6,7 +6,7 @@ import {join,resolve} from 'node:path';
 import test from 'node:test';
 import {chromium,expect,type Browser,type BrowserServer,type Page,type Route} from '@playwright/test';
 import {readPersonalCalendarEntry} from '../src/calendar-candidate/personal-record.ts';
-import {getRecordableRecipe} from '../src/cooking/catalog.ts';
+import {getRecordableRecipe,listRecipes} from '../src/cooking/catalog.ts';
 import {cookingPlansPath,createCookingPlanHandler} from '../src/cooking/plan-http.ts';
 import {CookingPlanService} from '../src/cooking/plan-service.ts';
 import {createPersonalPlatformHandler} from '../src/personal-candidate/runtime-http.ts';
@@ -26,12 +26,15 @@ test('owner plans a fixed recipe from its real page, recovers and opens its sour
   await Promise.all([
     cp(join(source,'src'),join(root,'src'),{recursive:true}),
     ...['cooking','schedule'].map(route=>cp(join(source,'app','personal',route),join(root,'app','personal',route),{recursive:true})),
+    cp(join(source,'app','personal','layout.tsx'),join(root,'app','personal','layout.tsx')),
     ...['layout.tsx','globals.css','theme.css'].map(file=>cp(join(source,'app',file),join(root,'app',file))),
     cp(join(source,'postcss.config.mjs'),join(root,'postcss.config.mjs')),
     symlink(join(source,'node_modules'),join(root,'node_modules')),
     symlink(join(source,'components'),join(root,'components')),
   ]);
-  await writeFile(join(root,'src/platform/runtime.ts'),"export const readPlatformPagePrincipal=async(h:Headers)=>h.get('x-plan-fixture')==='owner'?{ownerId:'plan-browser-owner'}:null; export const readPlatformRecipeSelectionCapability=async()=>false;");
+  await writeFile(join(root,'src/platform/runtime.ts'),`export const readPlatformPagePrincipal=async(h:Headers)=>h.get('x-plan-fixture')==='owner'?{userId:'plan-browser-owner',email:'plan@example.invalid'}:null;
+export const readPlatformRecipeSelectionCapability=async()=>false;
+export const readPlatformLoginCapability=async()=>({mode:'personal',enabled:true,ownerAlias:'owner',sessionDuration:true});`);
   await writeFile(join(root,'app/login/page.tsx'),"export default function Login(){return <h1>Fixture login</h1>;}");
   const child=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],{
     cwd:root,detached:true,env:{PATH:process.env.PATH,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1',
@@ -87,6 +90,8 @@ test('owner plans a fixed recipe from its real page, recovers and opens its sour
       await page.route(origin+'/api/platform/**',async (route:Route)=>{
         const req=route.request(),headers=await req.allHeaders();
         const path=new URL(req.url()).pathname;
+        if(path==='/api/platform/auth/get-session')return route.fulfill({json:{session:{mfaVerified:true,
+          sessionDurationMode:'fixed',sessionDurationSeconds:3600,expiresAt:new Date(Date.now()+3600_000).toISOString()}}});
         const body=req.postData();
         const mutating=req.method()==='POST'&&path===cookingPlansPath;
         if(mutating)writes.push({key:headers['idempotency-key']!,body:body!});
@@ -151,8 +156,10 @@ test('owner plans a fixed recipe from its real page, recovers and opens its sour
         catalog='original';
         await page.reload();
       }
-      await expect(current.getByRole('link',{name:'查看固定菜谱'})).toHaveAttribute('href','/personal/cooking/'+initial.id);
       const id:string=new URL(page.url()).searchParams.get('record')!;
+      const recipeHref='/personal/cooking/'+initial.id+'?fromSchedule='+id;
+      const calendarHref='/personal/schedule?record='+id;
+      await expect(current.getByRole('link',{name:'查看固定菜谱'})).toHaveAttribute('href',recipeHref,{timeout:6000});
       const personal=readPersonalCalendarEntry(repo.rows.get(id),spaceId).fields.personal;
       assert.ok(personal.calendarKind==='event');
       assert.deepEqual(personal.schedule,width===1365?{kind:'all-day',startDate:'2030-02-03',endDate:'2030-02-04'}:null);
@@ -163,11 +170,44 @@ test('owner plans a fixed recipe from its real page, recovers and opens its sour
       permitPlan=true;
       await page.reload();
       await current.getByRole('link',{name:'查看固定菜谱'}).click();
-      await expect(page).toHaveURL(origin+'/personal/cooking/'+initial.id);
+      await expect(page).toHaveURL(origin+recipeHref);
+      const back=page.getByRole('link',{name:'返回这条日程'});
+      await expect(back).toHaveAttribute('href',calendarHref);
+      if(width===1365){
+        const unrelated=listRecipes().find(recipe=>recipe.id!==initial.id&&getRecordableRecipe(recipe.id));
+        assert.ok(unrelated);
+        const checked=page.waitForResponse(response=>new URL(response.url()).pathname===cookingPlansPath+'/'+id);
+        await page.goto(origin+'/personal/cooking/'+unrelated.id+'?fromSchedule='+id);
+        assert.equal((await checked).status(),200);
+        await expect(back).toHaveCount(0);
+        await page.goto(origin+recipeHref);
+        await expect(back).toHaveAttribute('href',calendarHref);
+      }
+      permitPlan=false;
+      if(width===1365){
+        await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})));
+        await expect(back).toHaveCount(0);
+        const rechecked=page.waitForResponse(response=>new URL(response.url()).pathname===cookingPlansPath+'/'+id);
+        await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+        assert.equal((await rechecked).status(),403);
+        await expect(back).toHaveCount(0);
+      }
+      const denied=page.waitForResponse(response=>new URL(response.url()).pathname===cookingPlansPath+'/'+id);
+      await page.reload();
+      assert.equal((await denied).status(),403);
+      await expect(back).toHaveCount(0);
+      permitPlan=true;
+      await page.reload();
+      await back.focus();
+      await page.keyboard.press('Enter');
+      await expect(page).toHaveURL(origin+calendarHref);
+      await expect(current).toBeVisible();
       assert.equal(writes.length,width===1365?2:1);
       if(width===1365){
         assert.equal(JSON.parse(writes[0]!.body).expectedSourceUrl,initial.sourceUrl);
         const before=repo.rows.size;
+        await page.goto(origin+'/personal/cooking/'+initial.id);
+        await expect(back).toHaveCount(0);
         await plan.click();
         await expect(dialog.getByRole('link',{name:'查看确认的菜谱版本'})).toHaveAttribute('href',initial.sourceUrl);
         catalog='replacement';

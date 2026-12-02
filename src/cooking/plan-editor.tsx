@@ -172,6 +172,6 @@ export function CookingPlanOrigin({binding,entry,mayLeave}:{
   },[key,ownerId,spaceId,id,sourceId,revision]);
   if(found?.key!==key)return null;
   return found.href.startsWith('/personal/cooking/')?
-    <Link className="underline" href={found.href} onNavigate={event=>{if(!mayLeave())event.preventDefault();}}>查看固定菜谱</Link>:
+    <Link className="underline" href={found.href+'?'+new URLSearchParams({fromSchedule:id})} onNavigate={event=>{if(!mayLeave())event.preventDefault();}}>查看固定菜谱</Link>:
     <a className="underline" href={found.href} target="_blank" rel="noreferrer">查看固定菜谱</a>;
 }

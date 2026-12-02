@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { getRecordableRecipe, type Recipe } from './catalog';
 import { RecipeSelections } from './recipe-selection-workbench';
 import { CookingRecordAction } from './log-action';
+import { CookingPlanReturnLink } from './plan-return-link';
 import styles from './workspace.module.css';
 
 const sectionNames = {
@@ -32,8 +33,9 @@ function groupLines(lines: string[]) {
   return groups.filter(group => group.entries.length > 0);
 }
 
-export function CookingRecipe({ recipe, categoryLabel, recipeSelectionEnabled, cookingPlanEnabled }: {
+export function CookingRecipe({ recipe, categoryLabel, recipeSelectionEnabled, cookingPlanEnabled, scheduleOrigin }: {
   recipe:Recipe;categoryLabel:string;recipeSelectionEnabled?:boolean;cookingPlanEnabled?:boolean;
+  scheduleOrigin?:{eventId:string;ownerId:string};
 }) {
   const recordable = !!getRecordableRecipe(recipe.id);
   const sections = recipe.sections.flatMap(section => {
@@ -48,6 +50,7 @@ export function CookingRecipe({ recipe, categoryLabel, recipeSelectionEnabled, c
         <Link href="/personal/cooking" className={styles.recipeLink}>
           <ArrowLeft aria-hidden="true" size={17} />返回菜谱
         </Link>
+        {cookingPlanEnabled&&scheduleOrigin&&<CookingPlanReturnLink {...scheduleOrigin} recipeId={recipe.id} sourceUrl={recipe.sourceUrl}/>}
         <p className={styles.meta}>{categoryLabel} · 难度 {recipe.difficulty}/5</p>
         {recipe.originalName && <p className={styles.meta}>{recipe.originalName} · {recipe.cuisine}</p>}
         <nav className={styles.recipeNav} aria-label="菜谱章节">
