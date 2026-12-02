@@ -84,6 +84,7 @@ test('OPT-IN daily activity opens the exact source revision and returns to its f
   let holdHistory: Promise<void> | undefined;
   const documents: string[] = [];
   const methods: string[] = [];
+  const readPaths: string[] = [];
   const errors: string[] = [];
   const browserErrors: string[] = [];
   page.on('request', request => { if (request.resourceType() === 'document') documents.push(request.url()); });
@@ -93,6 +94,7 @@ test('OPT-IN daily activity opens the exact source revision and returns to its f
     const request = route.request();
     const path = new URL(request.url()).pathname;
     methods.push(request.method());
+    readPaths.push(path);
     if (path === '/api/platform/status') return route.fulfill({ json: {} });
     if (path === '/api/platform/personal/status') return route.fulfill({ json: journalStatus });
     if (path === '/api/platform/personal/journal/snapshot') {
@@ -137,6 +139,7 @@ test('OPT-IN daily activity opens the exact source revision and returns to its f
   const retry = page.getByRole('button', { name: '重新读取来源修订', exact: true });
   const failedReads = historyReads;
   const priorDocuments = documents.length;
+  const retryRequestOffset = readPaths.length;
   const pendingHistory = Promise.withResolvers<void>();
   try {
     historyStatus = 200;
@@ -157,6 +160,8 @@ test('OPT-IN daily activity opens the exact source revision and returns to its f
   await expect(page).toHaveURL(origin + reference + '&period=week');
   assert.equal(documents.length, priorDocuments);
   assert.equal(historyReads, failedReads + 1);
+  const statusPath = '/api/platform/personal/status';
+  assert.deepEqual(readPaths.slice(retryRequestOffset).filter(path => path === statusPath || path === history), [statusPath, history, statusPath]);
   await expect(panel.getByText('当前已更新到修订 3。')).toBeVisible();
   assert.doesNotMatch(await page.content(), /Synthetic (earlier|current) body/);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
