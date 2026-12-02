@@ -115,6 +115,12 @@ export function PersonalFinanceWorkbench({navigationGuard}:{navigationGuard?:{cu
      ? <p>已记录 {shown.summary.byKind.transfer.count} 笔 · 转出与转入各 CNY {formatFinanceAmount(shown.summary.byKind.transfer.totalMinor)} · 不计入收入或支出</p>
      : <p className={s.muted}>已读取流水中暂无账户间转账。</p>}
    </section>
+   <section aria-label="还款">
+    <h3>还款</h3>
+    {shown.summary.byKind.repayment.count > 0
+     ? <p>已记录 {shown.summary.byKind.repayment.count} 笔 · 合计 CNY {formatFinanceAmount(shown.summary.byKind.repayment.totalMinor)}</p>
+     : <p className={s.muted}>已读取流水中暂无还款。</p>}
+   </section>
    <section aria-label="资产快照">
     <h3>资产快照</h3>
     <p className={s.muted}>暂无已核准的资产及负债快照来源。余额和净资产未知。</p>
