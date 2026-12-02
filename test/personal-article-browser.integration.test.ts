@@ -31,6 +31,8 @@ async function startArticleFixture(t:TestContext,articleEnabled:boolean){
   await writeFile(join(root,relative),routeSource.replace(principalImport,
     "const readPlatformPagePrincipal=async (headers: Pick<Headers,'get'>)=>headers.get('x-fixture-owner')==='confirmed'?{}:null;",
   ));
+  if(articleEnabled)await writeFile(join(root,'app','personal','layout.tsx'),
+    "export {DeviceSessionGuard as default} from '../../src/session-duration/guard';");
   const server=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],{
     cwd:root,env:{
       PATH:process.env.PATH,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1',
@@ -139,8 +141,9 @@ test('OPT-IN native Article route reads, saves, recovers and edits private artic
   const config={ownerId:'article-browser-owner',ownerEmail:'article@example.invalid',spaceId:'article-browser-space',databaseName:'lifeos_platform_test_local',allowedTypes:['todo','journal'],approval:'personal-manual-v1',baseURL:origin,articleEnabled:true} as const;
   const repo=new MemoryPort();
   repo.readCurrentSnapshot=async owner=>structuredClone([...repo.rows.values()].filter(row=>row.ownerId===owner));
-  let mainSessionActive=true;
-  let articleEnabled=true,articleWritable=true;
+  let mainSessionActive=true,deviceSessionActive=true;
+  let heldPreflight:{started:()=>void;release:Promise<void>}|undefined;
+  let articleEnabled=true,articleWritable=true,otherSpace=false;
   let historyFailure:404|503|undefined;
   const handlerOptions={
     repository:repo,storageVerified:true,
@@ -148,6 +151,7 @@ test('OPT-IN native Article route reads, saves, recovers and edits private artic
     sessions:{read:async (headers:Headers)=>!mainSessionActive&&headers.get('x-fixture-client')==='main'?null:{userId:config.ownerId,email:config.ownerEmail}},
   };
   const handler=createPersonalPlatformHandler({...handlerOptions,config});
+  const otherSpaceHandler=createPersonalPlatformHandler({...handlerOptions,config:{...config,spaceId:'article-other-space'}});
   const disabledHandler=createPersonalPlatformHandler({
     ...handlerOptions,config:{...config,articleEnabled:undefined},
   });
@@ -160,6 +164,16 @@ test('OPT-IN native Article route reads, saves, recovers and edits private artic
     const req=route.request(),url=new URL(req.url());
     if(url.origin!==origin)return route.abort();
     if(url.pathname==='/api/platform/status')return route.fulfill({status:200,json:{}});
+    if(url.pathname==='/api/platform/auth/get-session')return route.fulfill(deviceSessionActive
+      ?{json:{session:{mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:3600,
+        expiresAt:new Date(Date.now()+3600000).toISOString()}}}
+      :{status:401,json:{}});
+    if(identity==='main'&&url.pathname==='/api/platform/personal/status'&&heldPreflight){
+      const gate=heldPreflight;
+      heldPreflight=undefined;
+      gate.started();
+      await gate.release;
+    }
     if(!url.pathname.startsWith('/api/platform/personal/'))return route.continue();
     const headers=new Headers(req.headers());
     headers.set('host',url.host);
@@ -168,7 +182,7 @@ test('OPT-IN native Article route reads, saves, recovers and edits private artic
     if(historyFailure&&req.method()==='GET'&&url.pathname.endsWith('/history')){
       return route.fulfill({status:historyFailure,json:{error:{code:historyFailure===404?'NOT_FOUND':'PERSONAL_UNAVAILABLE'}}});
     }
-    const currentHandler=articleEnabled?handler:disabledHandler;
+    const currentHandler=otherSpace?otherSpaceHandler:articleEnabled?handler:disabledHandler;
     const response=await currentHandler(new Request(url,{method:req.method(),headers,...(input?{body:input}:{})}));
     if(req.method()==='POST'||req.method()==='PATCH'){
       writes.push({key:headers.get('idempotency-key'),body:input});
@@ -324,6 +338,90 @@ test('OPT-IN native Article route reads, saves, recovers and edits private artic
     await expect(reader).toContainText('本页保留的草稿');
     await expect(edit).toBeEnabled();
     assert.equal(writes.length,confirmedWrites);
+  });
+
+  await t.test('opt-in article autosave updates an existing revision and preserves manual save',async()=>{
+    await edit.click();
+    const body=page.getByLabel('正文',{exact:true});
+    const autosave=page.getByRole('button',{name:'本篇自动保存',exact:true});
+    await expect(autosave).toHaveAttribute('aria-pressed','false');
+    await autosave.press('Enter');
+    await expect(autosave).toHaveAttribute('aria-pressed','true');
+    await body.fill('自动保存后的完整正文。');
+    await expect(page.getByRole('dialog').getByRole('status')).toHaveText('文章已自动保存。');
+    await expect(body).toHaveValue('自动保存后的完整正文。');
+    await expect(body).toBeFocused();
+    assert.equal(writes.length,confirmedWrites+1);
+    assert.equal(JSON.parse(writes.at(-1)?.body??'{}').expectedRevision,4);
+
+    await page.reload({waitUntil:'domcontentloaded'});
+    await title.click();
+    await expect(reader).toContainText('自动保存后的完整正文。');
+    await edit.click();
+    await expect(autosave).toHaveAttribute('aria-pressed','false');
+    await body.fill('手动保存的下一版。');
+    await page.getByRole('button',{name:'保存文章',exact:true}).click();
+    await expect(reader).toContainText('手动保存的下一版。');
+    assert.equal(writes.length,confirmedWrites+2);
+    assert.equal(JSON.parse(writes.at(-1)?.body??'{}').expectedRevision,5);
+  });
+
+  await t.test('a device lock during autosave preflight sends no write and preserves the unsent draft',async()=>{
+    await edit.click();
+    const writesBefore=writes.length;
+    const body=page.getByLabel('正文',{exact:true});
+    const autosave=page.getByRole('button',{name:'本篇自动保存',exact:true});
+    await autosave.click();
+
+    const started=Promise.withResolvers<void>();
+    const release=Promise.withResolvers<void>();
+    heldPreflight={started:started.resolve,release:release.promise};
+    try{
+      await body.fill('设备锁定时尚未提交的正文。');
+      await started.promise;
+      deviceSessionActive=false;
+      await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+      await expect(page.getByRole('heading',{name:'登录已到期或需要重新验证'})).toBeVisible();
+    }finally{release.resolve();}
+    await page.waitForTimeout(350);
+    assert.equal(writes.length,writesBefore);
+
+    deviceSessionActive=true;
+    await page.getByRole('button',{name:'已完成登录，继续编辑'}).click();
+    await expect(body).toBeVisible();
+    await expect(body).toHaveValue('设备锁定时尚未提交的正文。');
+    await expect(autosave).toHaveAttribute('aria-pressed','false');
+    page.once('dialog',dialog=>dialog.accept());
+    await page.getByRole('button',{name:'取消',exact:true}).click();
+    await title.click();
+    await expect(reader).toContainText('手动保存的下一版。');
+    assert.equal(writes.length,writesBefore);
+  });
+
+  await t.test('autosave leaves source edits for manual save and will not resume under a different space',async()=>{
+    await edit.click();
+    const body=page.getByLabel('正文',{exact:true});
+    const source=page.getByLabel('原文链接',{exact:true});
+    const autosave=page.getByRole('button',{name:'本篇自动保存',exact:true});
+    await autosave.click();
+    await source.fill('https://source.example.invalid/unconfirmed');
+    await body.fill('仅保留在初始空间的草稿。');
+    await page.waitForTimeout(1400);
+    assert.equal(writes.length,confirmedWrites+2);
+
+    mainSessionActive=false;
+    await source.fill('https://source.example.invalid/article');
+    await expect(page.getByRole('alert').filter({hasText:'本人会话已失效'})).toBeVisible();
+    await expect(body).toHaveCount(0);
+    assert.equal(writes.length,confirmedWrites+2);
+
+    mainSessionActive=true;
+    otherSpace=true;
+    await page.getByRole('button',{name:'重新核对',exact:true}).click();
+    await expect(create).toBeEnabled();
+    await expect(body).toHaveCount(0);
+    await page.waitForTimeout(1400);
+    assert.equal(writes.length,confirmedWrites+2);
   });
 
   assert.deepEqual(errors,[]);
