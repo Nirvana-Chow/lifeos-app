@@ -1,6 +1,6 @@
 'use client';
 
-import {useCallback,useEffect,useMemo,useRef,useState,useSyncExternalStore} from 'react';
+import {useCallback,useEffect,useId,useMemo,useRef,useState,useSyncExternalStore} from 'react';
 import {requirements,selectRequirements,type Requirement,type RequirementFilters} from '../platform/requirements';
 import {RequirementsTable,RequirementsBoard,RequirementsGantt,implementationLabels,acceptanceLabels,type RequirementView,type RequirementGrouping} from './requirements-views';
 import {RequirementDetail} from './requirements-detail';
@@ -40,6 +40,7 @@ function updateVerifiedSnapshot(snapshot:RequirementsSnapshot|null,entry:Require
 
 /** The server composes private records; browser storage retains only unresolved commands. */
 export function RequirementsPage({container,navigationGuard,scope,concealed=false}:{container?:HTMLElement|null;navigationGuard?:{current:(()=>boolean)|null};scope?:string;concealed?:boolean}={}){
+ const summaryId=useId();
  const [filters,setFilters]=useState<RequirementFilters>({});
  const [range,setRange]=useState<PoolRange>('pending');
  const [summaryRange,setSummaryRange]=useState<SummaryRange>('all');
@@ -235,10 +236,11 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
    summary&&<div className={styles.summaryList}>
     {summary[summaryRange].length?<ul aria-label="需求清单">{summary[summaryRange].map(row=>{
      const item=row.requirement;
+     const numberId=`${summaryId}-${item.id}`;
      const {state,latest}=requirementRowProgress(row,delivery.get(item.id),summary.observedAt);
      return <li key={item.id}>
-      <Button type="button" variant="ghost" onClick={event=>open(item,event.currentTarget)}>{item.title}</Button>
-      <p className={styles.summaryRowState}><strong>{state}</strong></p>
+      <Button type="button" variant="ghost" aria-describedby={numberId} onClick={event=>open(item,event.currentTarget)}>{item.title}</Button>
+      <p className={styles.summaryRowState}><span id={numberId} className={styles.summaryRowId}>{item.id}</span><strong>{state}</strong></p>
       <p className={styles.summaryRowEvidence}>最近进展：
        {latest?.href?<a href={latest.href} target="_blank" rel="noreferrer">{latest.label}</a>:latest?.label??'暂无可核实的跟进'}
        {latest?.at&&<time dateTime={latest.at} title="北京时间">{formatDeliveryTime(latest.at)}</time>}
