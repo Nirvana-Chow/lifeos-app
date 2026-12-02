@@ -22,6 +22,7 @@ test('OPT-IN career fields, JD board and pinned resume render and operate at des
  await Promise.all([
   cp(join(source,'app/personal/layout.tsx'),join(root,'app/personal/layout.tsx')),
   cp(join(source,'app/personal/career/page.tsx'),join(root,'app/personal/career/page.tsx')),
+  mkdir(join(root,'app/personal/resume')).then(()=>cp(join(source,'app/personal/resume/page.tsx'),join(root,'app/personal/resume/page.tsx'))),
   writeFile(join(root,'src/platform/runtime.ts'),`
 export const readPlatformPagePrincipal = async () => ({userId:'synthetic-career-owner'});
 export const readPlatformPasswordCapability = async () => false;
@@ -75,6 +76,14 @@ return <main style={{maxWidth:1100,margin:'auto',padding:16,font:'var(--lo-font-
   source:{id:row.sourceId,system:'website',externalId:row.id,version:1,asOf:at,
    original:{marker:'personal-manual-v1',type:'career',spaceId,input:{spaceId,confirmed:true,fields:row.fields}}},
  }));
+ const savedResume=ownerRows.find((row:{draft:{title:string}})=>row.draft.title==='内部简历版本');
+ const staleResume=structuredClone(savedResume);
+ staleResume.id='39393939-3939-4939-8939-393939393939';
+ staleResume.source.id='89898989-8989-4989-8989-898989898989';
+ staleResume.source.externalId=staleResume.id;
+ staleResume.source.original.input.fields.title=staleResume.draft.title='过期引用简历';
+ staleResume.source.original.input.fields.personal.facts[0].revision=staleResume.draft.personal.facts[0].revision=9;
+ ownerRows.push(staleResume);
  const reads:string[] = [],writes:string[] = [],getPaths:string[] = [];
  const focused=ownerRows.find((row:{draft:{title:string}})=>row.draft.title==='内部职位 JD');
  const proofDir=process.env.LIFEOS_CAREER_EVIDENCE_DIR;
@@ -153,6 +162,43 @@ return <main style={{maxWidth:1100,margin:'auto',padding:16,font:'var(--lo-font-
   await expect(dialog).toHaveCount(0);
  }
  assert.deepEqual(reads,[focused.id,focused.id,focused.id]);
+
+ await page.setViewportSize({width:1366,height:844});
+ await page.goto(origin+'/personal/resume',{waitUntil:'domcontentloaded',timeout:60_000});
+ const resume=page.getByRole('region',{name:'简历预览'});
+ const copy=resume.getByRole('button',{name:'复制简历素材',exact:true});
+ await expect(copy).toBeVisible();
+ const readsBeforeCopy=getPaths.length;
+ const material='合成经历\n内部学校 · 内部学位 · 2020 – 至今\n内部事实原文';
+ await page.evaluate(()=>{
+  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+   writeText:async (value:string)=>{(window as Window&{copiedResumeMaterial?:string}).copiedResumeMaterial=value;},
+  }});
+ });
+ await copy.focus();await page.keyboard.press('Enter');
+ await expect(resume.getByText('已复制简历素材。',{exact:true})).toBeVisible();
+ assert.equal(await page.evaluate(()=>(window as Window&{copiedResumeMaterial?:string}).copiedResumeMaterial),material);
+
+ await page.setViewportSize({width:390,height:844});
+ await page.evaluate(()=>{
+  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+   writeText:async()=>{throw new DOMException('Permission denied','NotAllowedError');},
+  }});
+ });
+ await copy.focus();await page.keyboard.press('Enter');
+ await expect(resume.getByText('请选取下方的简历素材并手动复制。',{exact:true})).toBeVisible();
+ const manual=resume.getByRole('textbox',{name:'简历素材',exact:true});
+ await page.keyboard.press('Tab');
+ await expect(manual).toBeFocused();
+ await expect(manual).toHaveValue(material);
+ await expect(manual).toHaveAttribute('readonly','');
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+
+ await page.getByLabel('简历版本',{exact:true}).selectOption(staleResume.id);
+ await expect(resume.getByText(/1 条事实引用已变更或未读到/)).toBeVisible();
+ await expect(copy).toHaveCount(0);
+ await expect(manual).toHaveCount(0);
+ assert.deepEqual(getPaths.slice(readsBeforeCopy),[]);
  assert.deepEqual(writes,[]);
  assert.deepEqual(errors,[]);
 });
