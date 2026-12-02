@@ -140,9 +140,16 @@ test('OPT-IN native Article route reads, saves, recovers and edits private artic
   const repo=new MemoryPort();
   repo.readCurrentSnapshot=async owner=>structuredClone([...repo.rows.values()].filter(row=>row.ownerId===owner));
   let mainSessionActive=true;
-  const handler=createPersonalPlatformHandler({
-    repository:repo,config,storageVerified:true,assertWritable:async()=>{},
-    sessions:{read:async headers=>!mainSessionActive&&headers.get('x-fixture-client')==='main'?null:{userId:config.ownerId,email:config.ownerEmail}},
+  let articleEnabled=true,articleWritable=true;
+  let historyFailure:404|503|undefined;
+  const handlerOptions={
+    repository:repo,storageVerified:true,
+    assertWritable:async()=>{if(!articleWritable)throw Error('Synthetic write permission closed');},
+    sessions:{read:async (headers:Headers)=>!mainSessionActive&&headers.get('x-fixture-client')==='main'?null:{userId:config.ownerId,email:config.ownerEmail}},
+  };
+  const handler=createPersonalPlatformHandler({...handlerOptions,config});
+  const disabledHandler=createPersonalPlatformHandler({
+    ...handlerOptions,config:{...config,articleEnabled:undefined},
   });
 
   const writes:{key:string|null;body:string|null}[]=[];
@@ -158,7 +165,11 @@ test('OPT-IN native Article route reads, saves, recovers and edits private artic
     headers.set('host',url.host);
     headers.set('x-fixture-client',identity);
     const input=req.postData();
-    const response=await handler(new Request(url,{method:req.method(),headers,...(input?{body:input}:{})}));
+    if(historyFailure&&req.method()==='GET'&&url.pathname.endsWith('/history')){
+      return route.fulfill({status:historyFailure,json:{error:{code:historyFailure===404?'NOT_FOUND':'PERSONAL_UNAVAILABLE'}}});
+    }
+    const currentHandler=articleEnabled?handler:disabledHandler;
+    const response=await currentHandler(new Request(url,{method:req.method(),headers,...(input?{body:input}:{})}));
     if(req.method()==='POST'||req.method()==='PATCH'){
       writes.push({key:headers.get('idempotency-key'),body:input});
       if(dropResponse&&response.status===201){dropResponse=false;return route.abort();}
@@ -257,6 +268,64 @@ test('OPT-IN native Article route reads, saves, recovers and edits private artic
   assert.equal(JSON.parse(writes.at(-1)?.body??'{}').expectedRevision,3);
   assert.equal(repo.historyRows.length,4);
   assert.equal(repo.receipts.size,4);
+
+  const title=page.getByRole('button',{name:'合成文章',exact:true});
+  const reader=page.getByRole('article',{name:'合成文章'});
+  const edit=page.getByRole('button',{name:'编辑文章',exact:true});
+  const confirmedWrites=writes.length;
+
+  await t.test('an ordinary 404 or temporary article-history failure preserves the verified view and allows reopening',async()=>{
+    const retryableError=page.getByRole('alert').filter({hasText:'暂时无法读取文章，请重试。'});
+    for(const status of [404,503] as const){
+      historyFailure=status;
+      try{
+        await title.click();
+        await expect(retryableError).toBeVisible();
+        await expect(reader).toContainText('本页保留的草稿');
+      }finally{historyFailure=undefined;}
+      await Promise.all([
+        page.waitForResponse(response=>response.url()===origin+'/api/platform/personal/status'&&response.ok()),
+        title.click(),
+      ]);
+      await expect(retryableError).toHaveCount(0);
+      await expect(reader).toContainText('本页保留的草稿');
+    }
+    assert.equal(writes.length,confirmedWrites);
+  });
+
+  await t.test('readonly article access preserves historical text and sources, and reopening restores current editing when permitted',async()=>{
+    articleWritable=false;
+    try{
+      await title.click();
+      await expect(create).toBeDisabled();
+      await expect(edit).toHaveCount(0);
+      await page.getByText('版本历史',{exact:true}).click();
+      await page.getByRole('button',{name:'版本 1',exact:true}).click();
+      await expect(reader).toContainText('第一段。');
+      await expect(reader.getByRole('link',{name:'打开原文'})).toHaveAttribute('href','https://source.example.invalid/original');
+    }finally{articleWritable=true;}
+    await title.click();
+    await page.getByRole('button',{name:'当前版本 4',exact:true}).click();
+    await expect(edit).toBeEnabled();
+    assert.equal(writes.length,confirmedWrites);
+  });
+
+  await t.test('closing the article module conceals all previously read articles until a successful recheck',async()=>{
+    articleEnabled=false;
+    try{
+      await title.click();
+      await expect(title).toHaveCount(0);
+      await expect(reader).toHaveCount(0);
+      await expect(create).toBeDisabled();
+      await expect(page.getByRole('alert').filter({hasText:'文章模块尚未开放。'})).toBeVisible();
+    }finally{articleEnabled=true;}
+    await page.getByRole('button',{name:'重新核对',exact:true}).click();
+    await title.click();
+    await expect(reader).toContainText('本页保留的草稿');
+    await expect(edit).toBeEnabled();
+    assert.equal(writes.length,confirmedWrites);
+  });
+
   assert.deepEqual(errors,[]);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 });
