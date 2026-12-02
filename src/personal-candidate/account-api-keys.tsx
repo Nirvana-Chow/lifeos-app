@@ -49,6 +49,10 @@ type ReadyList = {kind: 'ready'; grants: Grant[]; nextCursor?: string; available
 type List = {kind: 'loading' | 'disabled' | 'reauthenticate' | 'denied'}
   | {kind: 'error'; reason: keyof typeof listErrors; previous?: ReadyList}
   | ReadyList;
+function hasCurrentGrant(list: ReadyList | null, expected: Grant) {
+  return list?.grants.some(grant => grant.id === expected.id && grant.status === 'active' &&
+    grant.grantDigest === expected.grantDigest) === true;
+}
 const requestOptions = {cache: 'no-store', credentials: 'same-origin'} as const;
 async function readGrantPage(response: Response) {
   const data: {keys: Grant[]; nextCursor?: string; availableScopes?: readonly AgentScope[];availablePolicies?:readonly BusinessDataPolicy[];availableFileHandoff?:'file-handoff-v1'} = await response.json();
@@ -108,6 +112,14 @@ const formatDate = (value: string) => new Intl.DateTimeFormat('zh-CN', {
 
 export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean; closeGuard?:{current:(()=>boolean)|null}}) {
   const [list, setList] = useState<List>({kind: 'loading'});
+  // A rendered list may remain visible while a new read has no authority yet.
+  const currentList = useRef<List | null>(null);
+  const previousList = useRef<ReadyList | undefined>(undefined);
+  const publishList = useCallback((next: List) => {
+    currentList.current = next;
+    previousList.current = next.kind === 'ready' ? next : next.kind === 'error' ? next.previous : undefined;
+    setList(next);
+  }, []);
   const [loadVersion, setLoadVersion] = useState(0);
   const [skillCopy, setSkillCopy] = useState<{kind:'copied'} | {kind:'manual'; instructions:string} | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -149,22 +161,34 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   const revoker = useRef<HTMLButtonElement | null>(null);
   const pageActive = useRef(true);
   const actionLock = useRef(false);
+  const listRequest = useRef<AbortController | null>(null);
   const moreRequest = useRef<AbortController | null>(null);
-  const lockFile=useCallback((value:boolean)=>{actionLock.current=value;setFileBusy(value);},[]);
-  const fileSaved=useCallback((grant:Grant)=>setList(current=>current.kind==='ready'?{...current,grants:current.grants.map(item=>item.id===grant.id?grant:item)}:current),[]);
+  const fileLock = useRef(false);
+  const lockFile=useCallback((value:boolean)=>{fileLock.current=value;setFileBusy(value);},[]);
+  const updateVerifiedGrant = useCallback((grant: Grant) => {
+    const current = currentList.current;
+    if (current?.kind === 'ready') {
+      publishList({...current, grants: current.grants.map(item => item.id === grant.id ? grant : item)});
+    }
+  }, [publishList]);
+  function actionLocked() {return actionLock.current || fileLock.current;}
   const readyList = list.kind === 'ready' ? list : null;
   const displayList = readyList ?? (list.kind === 'error' ? list.previous : undefined);
+  const writableList = refreshing ? null : readyList;
   const canCreate = !!readyList || list.kind === 'error';
-  const canSubmit = !!readyList || (list.kind === 'error' && !replacement);
+  const rowActionsDisabled = !writableList || busy || uncertain || !!reveal;
+  const canSubmit = replacement ? hasCurrentGrant(writableList, replacement) :
+    !!writableList || (list.kind === 'error' && !refreshing);
 
   useEffect(() => {
     const controller = new AbortController();
+    listRequest.current = controller;
     const deadline = window.setTimeout(() => {
       if (controller.signal.aborted) return;
       // Finish the UI read even if the response or its body ignores cancellation.
       controller.abort();
-      setList(current => ({kind: 'error', reason: 'unavailable',
-        previous: current.kind === 'ready' ? current : current.kind === 'error' ? current.previous : undefined}));
+      const current = previousList.current;
+      publishList({kind: 'error', reason: 'unavailable', previous: current});
       setRefreshing(false);
     }, keyListTimeoutMs);
     async function load() {
@@ -172,26 +196,30 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
       try {
         const response = await fetch(endpoint, {...requestOptions, signal: controller.signal});
         if (controller.signal.aborted) return;
-        if (response.status === 404) return setList({kind: 'disabled'});
-        if (response.status === 401) return setList({kind: 'reauthenticate'});
-        if (response.status === 403) return setList({kind: 'denied'});
-        if (!response.ok) return setList({kind: 'error', reason: response.status === 429 ? 'rateLimited' : 'unavailable'});
+        if (response.status === 404) return publishList({kind: 'disabled'});
+        if (response.status === 401) return publishList({kind: 'reauthenticate'});
+        if (response.status === 403) return publishList({kind: 'denied'});
+        if (!response.ok) return publishList({kind: 'error', reason: response.status === 429 ? 'rateLimited' : 'unavailable'});
         reason = 'invalidResponse';
         const page = await readGrantPage(response);
         if (!controller.signal.aborted) {
-          setList({kind: 'ready', ...page});
+          publishList({kind: 'ready', ...page});
           setUncertain(false);
         }
       } catch {
-        if (!controller.signal.aborted) setList({kind: 'error', reason});
+        if (!controller.signal.aborted) publishList({kind: 'error', reason});
       } finally {
         window.clearTimeout(deadline);
         if (!controller.signal.aborted) setRefreshing(false);
       }
     }
     void load();
-    return () => {window.clearTimeout(deadline); controller.abort(); moreRequest.current?.abort();};
-  }, [loadVersion]);
+    return () => {
+      window.clearTimeout(deadline);
+      controller.abort();
+      moreRequest.current?.abort();
+    };
+  }, [loadVersion, publishList]);
 
   useEffect(() => {
     pageActive.current = true;
@@ -217,20 +245,20 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
     if (!closeGuard) return;
     // Radix's document Escape layer registration can lag autofocus. Keep the
     // settings host intact while either child dialog is present.
-    closeGuard.current = () => !dialogOpen && !revoking && !scopeEditRef.current && !actionLock.current && !uncertain;
+    closeGuard.current = () => !dialogOpen && !revoking && !scopeEditRef.current && !actionLocked() && !uncertain;
     return () => {closeGuard.current = null;};
   }, [closeGuard, dialogOpen, revoking, uncertain, scopeEdit]);
 
   useEffect(() => {
     const prevent = (event: BeforeUnloadEvent) => {
-      if (actionLock.current || uncertain || scopeEditRef.current?.phase === 'unknown') {event.preventDefault(); event.returnValue = '';}
+      if (actionLocked() || uncertain || scopeEditRef.current?.phase === 'unknown') {event.preventDefault(); event.returnValue = '';}
     };
     window.addEventListener('beforeunload', prevent);
     return () => window.removeEventListener('beforeunload', prevent);
   }, [uncertain]);
 
   function closeDialog() {
-    if (actionLock.current || uncertain) return;
+    if (actionLocked() || uncertain) return;
     setDialogOpen(false);
     setReveal(null);
     setCopied(false);
@@ -239,7 +267,18 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
     setName('');
   }
 
+  function verifiedList() {
+    const current = currentList.current;
+    return current?.kind === 'ready' ? current : null;
+  }
+
+  function canActOnGrant(grant: Grant) {
+    return !actionLocked() && !uncertain && !reveal && hasCurrentGrant(verifiedList(), grant);
+  }
+
   function prepareCreate(trigger: HTMLButtonElement, grant: Grant | null = null) {
+    if (actionLocked() || uncertain || reveal ||
+        (grant ? !canActOnGrant(grant) : !verifiedList() && currentList.current?.kind !== 'error')) return;
     creator.current = trigger;
     creatorGrant.current = grant?.id ?? null;
     setReplacement(grant);
@@ -253,6 +292,10 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   }
 
   function reload() {
+    // The file dialog owns its retained write/readback until it closes.
+    if (fileLock.current) return;
+    currentList.current = null;
+    listRequest.current?.abort();
     moreRequest.current?.abort();
     moreRequest.current = null;
     setLoadingMore(false);
@@ -262,8 +305,9 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   }
 
   async function loadMore() {
-    if (list.kind !== 'ready' || !list.nextCursor || moreRequest.current) return;
-    const cursor = list.nextCursor;
+    const current = verifiedList();
+    if (!current?.nextCursor || moreRequest.current) return;
+    const cursor = current.nextCursor;
     const controller = new AbortController();
     moreRequest.current = controller;
     setLoadingMore(true);
@@ -275,12 +319,11 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
       const page = await readGrantPage(response);
       if (page.nextCursor === cursor) throw Error();
       if (controller.signal.aborted) return;
-      setList(current => {
-        if (current.kind !== 'ready' || current.nextCursor !== cursor) return current;
-        const grants = new Map(current.grants.map(grant => [grant.id, grant]));
-        for (const grant of page.grants) grants.set(grant.id, grant);
-        return {...current, grants: [...grants.values()], nextCursor: page.nextCursor};
-      });
+      const latest = verifiedList();
+      if (latest?.nextCursor !== cursor) return;
+      const grants = new Map(latest.grants.map(grant => [grant.id, grant]));
+      for (const grant of page.grants) grants.set(grant.id, grant);
+      publishList({...latest, grants: [...grants.values()], nextCursor: page.nextCursor});
     } catch {
       if (!controller.signal.aborted) setPageError(true);
     } finally {
@@ -293,7 +336,9 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (actionLock.current || uncertain || reveal || refreshing || !dialogOpen || !canSubmit) return;
+    const readyList = verifiedList();
+    if (actionLocked() || uncertain || reveal || !dialogOpen ||
+        (replacement ? !hasCurrentGrant(readyList, replacement) : !readyList && currentList.current?.kind !== 'error')) return;
     const data = new FormData(event.currentTarget);
     const expiration = resolveApiKeyExpiry(expiry, String(data.get('custom-expiry') ?? ''));
     if (!name.trim() || !expiration) {
@@ -322,14 +367,14 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
         return;
       }
       if (response.status === 401 || response.status === 403) {
-        setList({kind: response.status === 401 ? 'reauthenticate' : 'denied'});
+        publishList({kind: response.status === 401 ? 'reauthenticate' : 'denied'});
         setMessage(response.status === 401
           ? '当前会话无权创建密钥。请关闭窗口，在密钥页重新验证。'
           : '当前会话无权创建密钥。');
         return;
       }
       if (response.status === 404) {
-        setList({kind: 'disabled'});
+        publishList({kind: 'disabled'});
         setMessage('当前站点尚未启用 API 密钥管理。');
         return;
       }
@@ -352,7 +397,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   }
 
   function closeScopeEdit() {
-    if (actionLock.current || scopeReadLock.current || scopeEditRef.current?.phase === 'unknown') return;
+    if (actionLocked() || scopeReadLock.current || scopeEditRef.current?.phase === 'unknown') return;
     updateScopeEdit(null);
     setScopeMessage('');
   }
@@ -360,6 +405,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   async function readCurrentScopes() {
     const pending = scopeEditRef.current;
     if (!pending || scopeReadLock.current) return;
+    const readFrom = verifiedList();
     scopeReadLock.current = true;
     setReadingScopes(true);
     try {
@@ -387,6 +433,8 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
           setScopeMessage('结果未确认：当前权限与本次请求不同。原请求已保留，请稍后重新读取；不会自动重发。');
         }
       } else {
+        if (!readFrom || verifiedList() !== readFrom) throw Error();
+        updateVerifiedGrant(found);
         updateScopeEdit({...pending,current:found,phase:'editing',frozen:undefined});
         setScopeMessage('权限已变化，已刷新当前权限并保留拟改权限。请核对后再次确认。');
       }
@@ -397,7 +445,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
 
   async function setScopes() {
     const edit = scopeEditRef.current;
-    if (!edit || edit.phase !== 'editing' || !edit.current.grantDigest || !edit.proposed.length || actionLock.current || scopeReadLock.current) return;
+    if (!edit || edit.phase !== 'editing' || !edit.current.grantDigest || !edit.proposed.length || !canActOnGrant(edit.current) || scopeReadLock.current) return;
     const frozen = Object.freeze({expectedGrantDigest:edit.current.grantDigest,scopes:normalizeAgentScopes(edit.proposed),...(edit.proposedPolicy!==undefined?{businessDataPolicy:edit.proposedPolicy}:{})});
     const pending: ScopeEdit = {...edit,phase:'saving',frozen};
     updateScopeEdit(pending);
@@ -428,7 +476,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   }
 
   async function revoke() {
-    if (actionLock.current || !revoking) return;
+    if (!revoking || !canActOnGrant(revoking)) return;
     actionLock.current = true;
     setBusy(true);
     setMessage('');
@@ -443,10 +491,10 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
     } catch {
       setMessage('撤销结果未确认。请检查列表中的密钥状态。');
     } finally {
+      reload();
       actionLock.current = false;
       setBusy(false);
       setRevoking(null);
-      reload();
     }
   }
 
@@ -481,7 +529,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
     {message && !dialogOpen && <p role="status">{message}</p>}
     <section className={styles.section} aria-labelledby="key-list-title" aria-busy={list.kind === 'loading' || refreshing}>
       <div className={styles.sectionHeading}><h2 id="key-list-title">已签发的密钥</h2>
-        {canCreate && <Button ref={newKeyButton} type="button" disabled={busy || uncertain} onClick={event=>prepareCreate(event.currentTarget)}>新建密钥</Button>}
+        {canCreate && <Button ref={newKeyButton} type="button" disabled={busy || uncertain || refreshing} onClick={event=>prepareCreate(event.currentTarget)}>新建密钥</Button>}
       </div>
       {(list.kind === 'loading' || refreshing) && <p role="status">正在读取密钥…</p>}
       {list.kind === 'disabled' && <p role="status">当前站点尚未启用 API 密钥管理。</p>}
@@ -493,7 +541,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
       </div>}
       {list.kind === 'error' && !!list.previous?.grants.length && <p>以下是上次读取的列表，当前状态待核对。</p>}
       {displayList && <>
-        {displayList.grants.length === 0 ? (readyList && <p>还没有签发密钥。</p>) : <ul className={styles.list}>
+        {displayList.grants.length === 0 ? (writableList && <p>还没有签发密钥。</p>) : <ul className={styles.list}>
           {displayList.grants.map(grant => <li key={grant.id} className={styles.grant}>
             <div>
               <div className={styles.grantHeading}><strong>{grant.name}</strong><Badge variant={grant.status === 'active' ? 'default' : 'secondary'}>{statuses[grant.status]}</Badge></div>
@@ -506,16 +554,16 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
               </dl>
             </div>
             {readyList && grant.status === 'active' && <div className={styles.actions}>
-              {readyList.availableFileHandoff&&grant.grantDigest&&<FilePermissionPanel grant={grant} disabled={busy||uncertain||!!reveal} onLock={lockFile} onSaved={fileSaved}/>}
-              {readyList.availableScopes && grant.grantDigest && <Button type="button" variant="outline" disabled={busy || uncertain || !!reveal}
-                aria-label={'修改权限 ' + grant.name} onClick={event => {scopeTrigger.current=event.currentTarget; setScopeMessage(''); updateScopeEdit({current:grant,proposed:grant.scopes,...(readyList.availablePolicies||grant.businessDataPolicy?{proposedPolicy:grant.businessDataPolicy??null}:{}),phase:'editing'});}}>修改权限</Button>}
-              <Button ref={node=>{if (node) replacementButtons.current.set(grant.id,node); else replacementButtons.current.delete(grant.id);}} type="button" variant="outline" disabled={busy || uncertain || !!reveal} aria-label={'替换 ' + grant.name} onClick={event => prepareCreate(event.currentTarget, grant)}>替换</Button>
-              <Button type="button" variant="ghost" disabled={busy || uncertain || !!reveal} aria-label={'撤销 ' + grant.name} onClick={event => {revoker.current = event.currentTarget; setRevoking(grant);}}>撤销</Button>
+              {readyList.availableFileHandoff&&grant.grantDigest&&<FilePermissionPanel grant={grant} disabled={rowActionsDisabled} onLock={lockFile} onSaved={updateVerifiedGrant}/>}
+              {readyList.availableScopes && grant.grantDigest && <Button type="button" variant="outline" disabled={rowActionsDisabled}
+                aria-label={'修改权限 ' + grant.name} onClick={event => {if(!canActOnGrant(grant))return;scopeTrigger.current=event.currentTarget; setScopeMessage(''); updateScopeEdit({current:grant,proposed:grant.scopes,...(readyList.availablePolicies||grant.businessDataPolicy?{proposedPolicy:grant.businessDataPolicy??null}:{}),phase:'editing'});}}>修改权限</Button>}
+              <Button ref={node=>{if (node) replacementButtons.current.set(grant.id,node); else replacementButtons.current.delete(grant.id);}} type="button" variant="outline" disabled={rowActionsDisabled} aria-label={'替换 ' + grant.name} onClick={event => prepareCreate(event.currentTarget, grant)}>替换</Button>
+              <Button type="button" variant="ghost" disabled={rowActionsDisabled} aria-label={'撤销 ' + grant.name} onClick={event => {if(!canActOnGrant(grant))return; revoker.current = event.currentTarget; setRevoking(grant);}}>撤销</Button>
             </div>}
           </li>)}
         </ul>}
         {readyList && pageError && <p role="status">暂时无法读取更多密钥，请重试。</p>}
-        {readyList?.nextCursor && <Button type="button" variant="outline" disabled={loadingMore} onClick={loadMore}>
+        {readyList?.nextCursor && <Button type="button" variant="outline" disabled={loadingMore || refreshing} onClick={loadMore}>
           {loadingMore ? '正在读取…' : '加载更多密钥'}
         </Button>}
       </>}
@@ -546,7 +594,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
         }}
         onKeyDown={event=>{if (event.key==='Escape') {event.preventDefault(); event.stopPropagation(); closeDialog();}}}
         onEscapeKeyDown={event=>{event.preventDefault(); event.stopImmediatePropagation(); closeDialog();}}
-        onPointerDownOutside={event=>{if (actionLock.current || uncertain) event.preventDefault();}}>
+        onPointerDownOutside={event=>{if (actionLocked() || uncertain) event.preventDefault();}}>
         <DialogTitle ref={revealHeading} tabIndex={-1}>{reveal ? '复制新密钥' : replacement ? '创建替换密钥' : '新建密钥'}</DialogTitle>
         <DialogDescription>{reveal ? '完整密钥只显示这一次。请保存到密码管理器，并在 Skill 中配置。' : replacement ? `正在为「${replacement.name}」创建新密钥。先在 Skill 中验证新密钥，再撤销原密钥。` : '选择本次授权的名称、权限和到期时间。'}</DialogDescription>
         {message && <p role="status">{message}</p>}
@@ -592,7 +640,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
         onCloseAutoFocus={event=>{event.preventDefault(); (scopeTrigger.current?.isConnected ? scopeTrigger.current : newKeyButton.current)?.focus();}}
         onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeScopeEdit();}}}
         onEscapeKeyDown={event=>{event.preventDefault();event.stopImmediatePropagation();closeScopeEdit();}}
-        onPointerDownOutside={event=>{if(actionLock.current || scopeReadLock.current || scopeEdit?.phase==='unknown')event.preventDefault();}}>
+        onPointerDownOutside={event=>{if(actionLocked() || scopeReadLock.current || scopeEdit?.phase==='unknown')event.preventDefault();}}>
         <DialogTitle>修改密钥权限</DialogTitle>
         <DialogDescription>所有持有该密钥的客户端也会获得这些权限。</DialogDescription>
         {scopeEdit && <>
@@ -606,12 +654,12 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
           {(scopeEdit.phase==='unknown' || scopeEdit.phase==='conflict') && <Button type="button" variant="outline" disabled={busy || readingScopes} onClick={readCurrentScopes}>重新读取当前权限</Button>}
           <div className={styles.actions}>
             <Button type="button" variant="outline" disabled={busy || readingScopes || scopeEdit.phase==='unknown'} onClick={closeScopeEdit}>取消</Button>
-            <Button type="button" disabled={busy || readingScopes || scopeEdit.phase!=='editing' || !scopeEdit.proposed.length || scopeEdit.current.status!=='active' || (sameScopes(scopeEdit.current.scopes,scopeEdit.proposed)&&(scopeEdit.current.businessDataPolicy??null)===(scopeEdit.proposedPolicy??null))} onClick={setScopes}>确认修改权限</Button>
+            <Button type="button" disabled={rowActionsDisabled || readingScopes || scopeEdit.phase!=='editing' || !hasCurrentGrant(writableList,scopeEdit.current) || !scopeEdit.proposed.length || scopeEdit.current.status!=='active' || (sameScopes(scopeEdit.current.scopes,scopeEdit.proposed)&&(scopeEdit.current.businessDataPolicy??null)===(scopeEdit.proposedPolicy??null))} onClick={setScopes}>确认修改权限</Button>
           </div>
         </>}
       </DialogContent>
     </Dialog>
-    <Dialog open={!!revoking} onOpenChange={open => {if (!open && !actionLock.current) setRevoking(null);}}>
+    <Dialog open={!!revoking} onOpenChange={open => {if (!open && !actionLocked()) setRevoking(null);}}>
       <DialogContent className={styles.keyDialog} data-lifeos-surface="personal" showCloseButton={false} onCloseAutoFocus={event => {
         event.preventDefault();
         if (revoker.current?.isConnected) revoker.current.focus();
@@ -620,7 +668,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
         <DialogDescription>撤销「{revoking?.name}」后，所有使用这把密钥的客户端将无法继续访问其授权的数据。</DialogDescription>
         <div className={styles.actions}>
           <Button type="button" variant="outline" disabled={busy} onClick={() => setRevoking(null)}>取消</Button>
-          <Button type="button" variant="destructive" disabled={busy} onClick={revoke}>{busy ? '正在撤销…' : '确认撤销'}</Button>
+          <Button type="button" variant="destructive" disabled={rowActionsDisabled || !revoking || !hasCurrentGrant(writableList,revoking)} onClick={revoke}>{busy ? '正在撤销…' : '确认撤销'}</Button>
         </div>
       </DialogContent>
     </Dialog>

@@ -388,6 +388,10 @@ test('OPT-IN API dialogs preserve one-time secrets, expiry, focus, uncertain res
     if(checkDeadline){
       await expect.poll(()=>grantReadWaiting(page)).toBe(true);
       await expect(page.getByText('正在读取密钥…',{exact:true})).toBeVisible();
+      await expect(page.getByRole('button',{name:'撤销 Synthetic Skill'})).toBeDisabled();
+      await expect(page.getByRole('button',{name:'替换 Synthetic replacement'})).toBeDisabled();
+      await expect(page.getByRole('button',{name:'加载更多密钥'})).toBeDisabled();
+      assert.equal(deletes,1,'list revalidation does not permit another revocation');
       await page.clock.runFor(10_001);
       await expect(listAlert).toHaveText('密钥服务暂时无法返回列表。请重试。');
       await expect(page.getByText('Synthetic Skill',{exact:true})).toBeVisible();
@@ -488,7 +492,21 @@ test('OPT-IN API dialogs preserve one-time secrets, expiry, focus, uncertain res
     patchMode='conflict';
     await editButton.click();
     await scopeDialog.getByLabel('写入待办',{exact:true}).uncheck();
-    await scopeDialog.getByRole('button',{name:'确认修改权限',exact:true}).click();
+    if (checkDeadline) {
+      releaseList=undefined;
+      pauseList=true;
+    }
+    const confirmScope=scopeDialog.getByRole('button',{name:'确认修改权限',exact:true});
+    await confirmScope.click();
+    if (checkDeadline) {
+      await expect.poll(()=>!!releaseList).toBe(true);
+      await expect(scopeDialog).toBeVisible();
+      await expect(confirmScope).toBeDisabled();
+      await confirmScope.dispatchEvent('click');
+      assert.equal(patches.length,2,'open confirmation does not resend before the changed grant is verified');
+      pauseList=false;
+      releaseList!();
+    }
     await expect(scopeDialog.getByRole('status')).toContainText('权限已变化');
     await expect(scopeDialog.getByText('当前权限：待办：仅读取',{exact:true})).toBeVisible();
     await expect(scopeDialog.getByLabel('写入项目、领域和主题',{exact:true})).toBeChecked();
