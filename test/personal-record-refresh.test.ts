@@ -37,6 +37,7 @@ function fixture({holdAt,denyAt,thoughtPopup=false}:{
     type:thoughtPopup?'journal':'media',
     thoughtPopup:thoughtPopup?{scope:JSON.stringify([scope.ownerId,scope.spaceId])}:undefined,
     generation:ref(0),current:ref(null),draftCache:ref(null),editorRef:ref(null),session:ref(null),useRef:ref,
+    healthDetail:ref(null),healthTrigger:ref(null),
     fetch:async (url:string,init:RequestInit)=>{
       assert.equal(init.method??'GET','GET');
       const path=url.replace('/api/platform/personal/','').split('?')[0];
