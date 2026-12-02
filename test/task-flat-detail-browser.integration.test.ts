@@ -7,6 +7,7 @@ import test from 'node:test';
 import {chromium,devices,expect,type Browser,type BrowserServer} from '@playwright/test';
 import {createPersonalPlatformHandler} from '../src/personal-candidate/runtime-http.ts';
 import {MemoryPort} from './helpers/platform.ts';
+import {seedTodoCapture} from './helpers/todo-capture-fixture.ts';
 import {PersonalService,personalEntryType} from '../src/personal-candidate/service.ts';
 import type {PersonalConfig,PersonalType} from '../src/personal-candidate/config.ts';
 import type {PublicEntry} from '../src/platform/contracts.ts';
@@ -79,7 +80,12 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    const taskFields={status:'open',dueOn:null,notes:''};
    for(let index=0;index<5;index++)await make('todo',{...taskFields,title:'合成列表首行 '+index},'flat-fixture-first-'+index);
    const oldTask=(await make('todo',{...taskFields,title:'合成历史待办',notes,personal:{domain,project:oldProject,topics:[firstTag]}},'flat-fixture-old')).entry;
-   const otherTask=(await make('todo',{...taskFields,title:'合成第二条待办'},'flat-fixture-other')).entry;
+   const originalLine='  合成 原始输入  ';
+   const capturedTask=await seedTodoCapture(repository,ownerId,spaceId,'flat-fixture-other',
+    {...taskFields,title:'合成初次确认标题',notes:'最初确认的合成正文'},{originalLine,channel:'agent-api',expression:'spoken'});
+   const otherTask=(await new PersonalService(repository,config).mutate(ownerId,'todo',capturedTask.id,
+    {spaceId,confirmed:true,expectedRevision:capturedTask.revision,fields:{...taskFields,title:'合成第二条待办'}},
+    'flat-fixture-other-edit')).entry;
    for(let index=0;index<34;index++)await make('todo',{...taskFields,title:'合成列表行 '+index},'flat-fixture-row-'+index);
    const runtime=createPersonalPlatformHandler({repository,config,storageVerified:true,assertWritable:async()=>{
     if(!writable)throw Error('Synthetic permission closes writes');
@@ -120,6 +126,23 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    await filterToggle.click();
    const otherButton=heading('合成第二条待办');
    await expect(otherButton).toBeVisible();
+   await otherButton.click();
+   const captureSummary=detail.getByText('录入原文与初次确认',{exact:true});
+   const sourceText=detail.getByLabel('录入原文',{exact:true});
+   await expect(captureSummary).toBeVisible();
+   await expect(sourceText).toBeHidden();
+   if(width===1365){await captureSummary.focus();await captureSummary.press('Enter');}
+   else await captureSummary.tap();
+   await expect(sourceText).toBeVisible();
+   assert.equal(await sourceText.textContent(),originalLine);
+   await expect(detail.getByText('Agent API',{exact:true})).toBeVisible();
+   await expect(detail.getByText('口述',{exact:true})).toBeVisible();
+   await expect(detail.getByText('合成初次确认标题',{exact:true})).toBeVisible();
+   await expect(detail.getByText('最初确认的合成正文',{exact:true})).toBeVisible();
+   await expect(detail.getByRole('textbox',{name:'标题',exact:true})).toHaveValue('合成第二条待办');
+   await page.keyboard.press('Escape');
+   await expect(detail).toHaveCount(0);
+   assert.equal(writes().length,0);
    const viewport=grid.locator('[data-slot="data-grid-table-viewport"]');
    const priorShell=await page.evaluateHandle(()=>({
     header:document.querySelector('.lo-header'),aside:document.querySelector('.lo-sidebar'),main:document.querySelector('#personal-main'),
@@ -189,6 +212,7 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    const form=page.getByRole('dialog',{name:'新建待办',exact:true});
    await expect(form.getByRole('combobox',{name:'关联项目',exact:true})).toHaveCount(0);
    await expect(form.getByRole('combobox',{name:'领域',exact:true})).toHaveCount(0);
+   await expect(form.getByText('录入原文与初次确认',{exact:true})).toHaveCount(0);
    await form.getByLabel('标题',{exact:true}).fill('合成无分类新待办');
    await form.getByText('标签（可选）',{exact:true}).click();
    await form.getByRole('checkbox',{name:'合成新标签',exact:true}).check();
@@ -201,7 +225,7 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    assert.equal(savedNew.entry.draft.dueOn,null);
    assert.ok(requests.some(call=>call.method==='GET'&&call.path===rootPath+'todo/'+created.id));
    assert.equal(writes().length,2);
-   assert.equal((await read('todo/'+otherTask.id)).entry.revision,1);
+   assert.equal((await read('todo/'+otherTask.id)).entry.revision,2);
    await page.reload({waitUntil:'domcontentloaded'});
    await expect(grid).toBeVisible({timeout:15000});
    const search=page.getByRole('textbox',{name:'搜索待办'});
@@ -253,6 +277,12 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    await expect(detail.getByRole('status')).toHaveText('当前为只读，可查看内容。');
    await expect(detail.getByRole('button',{name:'保存待办',exact:true})).toHaveCount(0);
    assert.equal((await detail.locator('p').filter({hasText:'合成只用于长内容边界。'}).textContent())?.length,notes.length);
+   await captureSummary.click();
+   await expect(detail.getByText('原始输入未记录。',{exact:true})).toBeVisible();
+   await page.keyboard.press('Escape');
+   await otherButton.click();
+   await captureSummary.click();
+   assert.equal(await sourceText.textContent(),originalLine);
    assert.equal(writes().length,3);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
    assert.deepEqual(errors,[]);

@@ -265,3 +265,9 @@ Use synthetic browser evidence at desktop, 390px and 430px to distinguish docume
 Continue 1.2/3.1/3.2 and [Issue #41](https://github.com/Nirvana-Chow/lifeos-app/issues/41#issuecomment-7182201330). The storage content shares the existing checklist, decision and note controller with the standalone response. Its review is loaded on mount after verifying the owner and space. The shared personal layout owns canonical navigation, history, focus, scroll restoration and the active content guard. Keep the current direct entry until the host is qualified. Preserve the standalone CSP and the existing save, receipt and independent readback rules. Fixed-source integration, production readback and owner experience remain pending.
 
 The storage host candidate connects the Settings link at the canonical URL to the reviewed body during workspace navigation. Direct document requests keep the standalone response. Browser qualification uses synthetic owners and independently verifies both paths. Fixed-main integration, deployment and owner acceptance remain pending.
+
+### Todo capture source compatibility (LO-CAPTURE-001)
+
+Continue [Issue #18](https://github.com/Nirvana-Chow/lifeos-app/issues/18) and the reader-first [compatibility candidate #231](https://github.com/Nirvana-Chow/lifeos-app/pull/231) under 1.2/3.1/3.2. Verify that the authenticated owner can expand the recorded original line and initial confirmation in Todo detail. Confirm that legacy entries without an original line remain readable, existing edits preserve provenance, and an exact already-committed historical request can retrieve its receipt without authorizing fresh extended writes. Existing Agent projections remain limited to confirmed fields.
+
+The compatibility reader and its safe rollback version must be verified in the released environment before enabling fresh original-input persistence. Multiline assistant capture, real-site readback and owner acceptance remain open.
