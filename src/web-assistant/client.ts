@@ -2,9 +2,11 @@ import {validateAssistantProposals, type AssistantProposal, type AssistantPropos
 import type {PersonalBinding} from '../personal-candidate/client';
 
 type ModelMode = 'approved-live' | 'synthetic-sdk-test';
-export type AssistantStatus = {binding: PersonalBinding; canDraftTodo: boolean; proposalKinds: AssistantProposalKind[] | null; mode: ModelMode | null};
+export type AssistantStatus = {binding: PersonalBinding; canDraftTodo: boolean; proposalKinds: AssistantProposalKind[] | null; mode: ModelMode | null; configurationRevision: string | null};
+export class AssistantConfigurationChanged extends Error {}
 export type AssistantPreview = {title: string; body: string; date: string | null};
 
+const revisionPattern = /^[A-Za-z0-9_-]{1,96}$/;
 const kinds = ['todo', 'calendar', 'memo'] as const;
 const basePath = '/api/platform/personal/assistant';
 
@@ -29,13 +31,21 @@ export function readAssistantStatus(value: unknown, ownerId: string): AssistantS
   const offered = entry.proposalKinds;
   if (offered !== undefined && !Array.isArray(offered)) return null;
   return {binding, canDraftTodo: entry.allowedKinds.includes('todo'),
-    proposalKinds: offered === undefined ? null : kinds.filter(kind => offered.includes(kind)), mode};
+    proposalKinds: offered === undefined ? null : kinds.filter(kind => offered.includes(kind)), mode,
+    configurationRevision: mode && typeof model.configurationRevision === 'string' && revisionPattern.test(model.configurationRevision)
+      ? model.configurationRevision : null};
 }
 
-export function readAssistantPreview(value: unknown, expected: PersonalBinding): AssistantPreview | null {
+function boundPreview(value: unknown, expected: PersonalBinding, revision: string | null) {
   const entry = object(value);
   if (!entry || readBinding(entry.binding, expected.ownerId)?.spaceId !== expected.spaceId) return null;
-  const fields = object(object(entry.preview)?.fields);
+  if (entry.configurationRevision !== (revision ?? undefined)) throw new AssistantConfigurationChanged();
+  return object(entry.preview);
+}
+
+export function readAssistantPreview(value: unknown, expected: PersonalBinding, revision: string | null = null): AssistantPreview | null {
+  const preview = boundPreview(value, expected, revision);
+  const fields = object(preview?.fields);
   if (!fields || typeof fields.title !== 'string' || typeof fields.body !== 'string' ||
     !(fields.date === null || typeof fields.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(fields.date))) return null;
   return {title: fields.title, body: fields.body, date: fields.date};
@@ -43,6 +53,7 @@ export function readAssistantPreview(value: unknown, expected: PersonalBinding):
 
 async function readResponse(request: RequestInit, signal: AbortSignal, action: 'status' | 'preview') {
   const response = await fetch(`${basePath}/${action}`, {...request, signal, cache: 'no-store', credentials: 'same-origin', redirect: 'error'});
+  if (action === 'preview' && response.status === 409) throw new AssistantConfigurationChanged();
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null;
   return response.json() as Promise<unknown>;
 }
@@ -51,23 +62,22 @@ export async function getAssistantStatus(ownerId: string, signal: AbortSignal) {
   return readAssistantStatus(await readResponse({}, signal, 'status'), ownerId);
 }
 
-export async function previewAssistantTodo(text: string, binding: PersonalBinding, signal: AbortSignal) {
+export async function previewAssistantTodo(text: string, {binding, configurationRevision}: AssistantStatus, signal: AbortSignal) {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const response = await readResponse({
     method: 'POST', headers: {'content-type': 'application/json'},
-    body: JSON.stringify({text, kind: 'todo', timeZone, confirmSend: true}),
+    body: JSON.stringify({text, kind: 'todo', timeZone, confirmSend: true, expectedConfigurationRevision: configurationRevision ?? undefined}),
   }, signal, 'preview');
-  return readAssistantPreview(response, binding);
+  return readAssistantPreview(response, binding, configurationRevision);
 }
 
-export async function previewAssistantProposals(text: string, kinds: AssistantProposalKind[], binding: PersonalBinding, signal: AbortSignal) {
+export async function previewAssistantProposals(text: string, kinds: AssistantProposalKind[], {binding, configurationRevision}: AssistantStatus, signal: AbortSignal) {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const entry = object(await readResponse({
+  const response = await readResponse({
     method: 'POST', headers: {'content-type': 'application/json'},
-    body: JSON.stringify({text, kinds, timeZone, confirmSend: true}),
-  }, signal, 'preview'));
-  if (!entry || readBinding(entry.binding, binding.ownerId)?.spaceId !== binding.spaceId) return null;
-  const preview = object(entry.preview);
+    body: JSON.stringify({text, kinds, timeZone, confirmSend: true, expectedConfigurationRevision: configurationRevision ?? undefined}),
+  }, signal, 'preview');
+  const preview = boundPreview(response, binding, configurationRevision);
   if (preview?.version !== 'proposal-set-v1') return null;
   try {
     const proposals: AssistantProposal[] = validateAssistantProposals({items: preview.items}, kinds);
