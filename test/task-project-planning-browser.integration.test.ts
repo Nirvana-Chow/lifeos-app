@@ -231,6 +231,15 @@ test('OPT-IN saved task/project dates, individual readback and scheduled-only Ga
   }
   const kanban=board.locator('[data-slot="kanban"]');
   const moveMenu=card.getByRole('combobox',{name:'移动到',exact:true});
+  async function typeMoveMenuStatus(key:string){
+   await expect(moveMenu).toBeFocused();
+   const input=await page.context().newCDPSession(page);
+   try{
+    // Chromium handles typeahead as a native key event, including on macOS.
+    await input.send('Input.dispatchKeyEvent',{type:'keyDown',key,text:key,unmodifiedText:key});
+    await input.send('Input.dispatchKeyEvent',{type:'keyUp',key});
+   }finally{await input.detach();}
+  }
   for(let step=0;step<30;step++){
    if(await drag.evaluate(node=>node===node.ownerDocument.activeElement))break;
    await page.keyboard.press('Tab');
@@ -293,13 +302,18 @@ test('OPT-IN saved task/project dates, individual readback and scheduled-only Ga
   await expect(drag).toBeFocused();
 
   await page.setViewportSize({width:390,height:844});
+  // The keyboard sensor cancels on resize. Let the browser deliver that event before starting a new drag.
+  await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
   await dropWithKeyboard('ArrowLeft','open');
   await dropWithKeyboard('ArrowRight','in_progress');
   const beforeMenu=counts();
   await page.keyboard.press('Tab');
-  await expect(moveMenu).toBeFocused();
-  await moveMenu.press('ArrowUp');
+  await expect(moveMenu).toHaveValue('in_progress');
+  await typeMoveMenuStatus('未');
   await requireStatusReceipt('open',beforeMenu);
+  await expect(stagedCard('open').getByRole('combobox',{name:'移动到',exact:true})).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(drag).toBeFocused();
 
   const touch=await page.context().newCDPSession(page);
   try{
@@ -329,7 +343,52 @@ test('OPT-IN saved task/project dates, individual readback and scheduled-only Ga
   }
   const boardInputs={writes:writes-beforeBoardInputs.writes,requests:taskPatchRequests-beforeBoardInputs.requests};
   assert.deepEqual(boardInputs,{writes:6,requests:6});
-  console.log('TASK_BOARD_INPUTS_PASS '+JSON.stringify({keyboard:[1365,390],directions:['left','right'],cancelWithoutWrites:['Tab','Shift+Tab','Escape'],confirmation:'Space',menu:true,touch:390,boardInputs}));
+  const beforeBoardReload=counts();
+  const [boardReadback]=await Promise.all([
+   page.waitForResponse(response=>new URL(response.url()).pathname==='/api/platform/personal/todo/workspace-snapshot'
+    &&response.request().method()==='GET'&&response.ok()),
+   page.reload({waitUntil:'domcontentloaded'}),
+  ]);
+  const boardSnapshot:{items:{id:string;revision:number;draft:{status:string}}[]}=await boardReadback.json();
+  const persistedMove=boardSnapshot.items.find(entry=>entry.id===taskId);
+  assert.equal(persistedMove?.draft.status,'in_progress');
+  assert.equal(persistedMove?.revision,entries.find(entry=>entry.id===taskId).revision);
+  await page.getByRole('button',{name:'看板',exact:true}).click();
+  await expect(stagedCard('in_progress')).toBeVisible();
+  await expect(stagedCard('open')).toHaveCount(0);
+  assert.deepEqual(counts(),beforeBoardReload,'reload must read persisted status without writing again');
+  console.log('TASK_BOARD_INPUTS_PASS '+JSON.stringify({keyboard:[1365,390],directions:['left','right'],cancelWithoutWrites:['Tab','Shift+Tab','Escape'],confirmation:'Space',menu:{keyboard:'typeahead',destinationFocus:true},touch:390,reloadReadback:true,boardInputs}));
+
+  const tasksHeading=page.getByRole('heading',{level:1,name:'待办',exact:true});
+  const filters=page.getByRole('button',{name:'筛选',exact:true});
+  await page.getByRole('textbox',{name:'搜索待办',exact:true}).fill('合成排期待办');
+  await filters.click();
+  await page.locator('#lo-filters select').filter({has:page.locator('option[value="in_progress"]')}).selectOption('in_progress');
+  await filters.click();
+  await drag.focus();
+  await page.keyboard.press('Tab');
+  const beforeFilteredMove=counts();
+  await typeMoveMenuStatus('未');
+  await expect(page.getByRole('heading',{name:'没有符合条件的待办',exact:true})).toBeVisible();
+  await expect(board).toHaveCount(0);
+  await expect(tasksHeading).toBeFocused();
+  assert.deepEqual(counts(),{writes:beforeFilteredMove.writes+1,requests:beforeFilteredMove.requests+1});
+  assert.equal(entries.find(entry=>entry.id===taskId).draft.status,'open');
+
+  await page.getByRole('button',{name:'清除筛选',exact:true}).click();
+  await expect(stagedCard('open')).toBeVisible();
+  await drag.focus();
+  await page.keyboard.press('Tab');
+  const beforeAuthorizationLoss=counts();
+  writable=false;
+  await typeMoveMenuStatus('进');
+  await expect(page.getByText('无法访问当前空间',{exact:true})).toBeVisible();
+  await expect(board).toHaveCount(0);
+  await expect(tasksHeading).toBeFocused();
+  assert.deepEqual(counts(),beforeAuthorizationLoss,'preflight permission loss must not send a PATCH');
+  writable=true;
+  console.log('TASK_BOARD_FOCUS_FALLBACK_PASS '+JSON.stringify({filteredOut:{focus:'待办',patches:1},authorizationLost:{focus:'待办',patches:0}}));
+
   await page.goto(origin+'/personal?page=projects',{waitUntil:'domcontentloaded'});await page.getByRole('group',{name:'项目视图',exact:true}).getByRole('button',{name:'甘特',exact:true}).click();gantt=page.getByRole('region',{name:'项目甘特',exact:true});await expect(gantt.locator('[data-gantt-bar]')).toHaveCount(0);await gantt.getByRole('button',{name:'查看项目表格',exact:true}).click();await page.getByRole('link',{name:'编辑项目：合成排期项目',exact:true}).click({noWaitAfter:true});
   await expect(page.getByLabel('计划开始',{exact:true})).toBeVisible();await page.getByLabel('计划开始',{exact:true}).fill('2030-11-01');await page.getByLabel('计划结束',{exact:true}).fill('2030-11-20');await page.getByRole('checkbox',{name:'我已核对这一条内容，确认保存到本人空间。',exact:true}).check();const projectReadsBeforeSave=projectReads;await page.getByRole('button',{name:'确认保存',exact:true}).click();await expect.poll(()=>projectReads).toBeGreaterThan(projectReadsBeforeSave);await expect(page.getByLabel('计划结束',{exact:true})).toHaveValue('2030-11-20');
   await page.goto(origin+'/personal?page=projects',{waitUntil:'domcontentloaded'});await expect(page.getByRole('columnheader',{name:/下一步/})).toBeVisible();await expect(page.getByRole('columnheader',{name:/领域/})).toHaveCount(0);await page.getByRole('group',{name:'项目视图',exact:true}).getByRole('button',{name:'甘特',exact:true}).click();gantt=page.getByRole('region',{name:'项目甘特',exact:true});await expect(gantt.locator('[data-gantt-bar]')).toHaveCount(1);await expect(gantt.getByRole('img',{name:'计划 2030-11-01 至 2030-11-20',exact:true})).toBeVisible();await page.setViewportSize({width:360,height:800});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
@@ -390,6 +449,6 @@ test('OPT-IN saved task/project dates, individual readback and scheduled-only Ga
   await visibility('hidden');
   await visibility('visible');
   await expect(draftTitle).toHaveValue('仅保留在编辑器里的合成草稿');
-  assert.equal(writes,11);assert.ok(taskReads>=3);assert.ok(projectReads>=2);assert.deepEqual(errors,[]);console.log('TASK_PROJECT_PLANNING_BROWSER_PASS '+JSON.stringify({syntheticWrites:writes,taskReads,projectReads,scheduledOnly:true,partialExcluded:true,heldReadback:true,createRequests,newTaskReads,definiteFailureVisible:true,isolatedReadOnly:true,mobileOverflow:false}));
+  assert.equal(writes,12);assert.ok(taskReads>=3);assert.ok(projectReads>=2);assert.deepEqual(errors,[]);console.log('TASK_PROJECT_PLANNING_BROWSER_PASS '+JSON.stringify({syntheticWrites:writes,taskReads,projectReads,scheduledOnly:true,partialExcluded:true,heldReadback:true,createRequests,newTaskReads,definiteFailureVisible:true,isolatedReadOnly:true,mobileOverflow:false}));
  }finally{releaseHeldReadback?.();await cleanupAuthThemeFixture({root,browser,browserServer,browserProcess,server:serverProcess});}
 });
