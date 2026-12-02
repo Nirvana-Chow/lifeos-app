@@ -1,11 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {RequirementMutationSession,makeRequirementCommand} from '../src/requirements-candidate/client.ts';
+import {RequirementMutationSession,makeRequirementCommand,readRequirementItem} from '../src/requirements-candidate/client.ts';
 const binding={ownerId:'requirements-owner',spaceId:'requirements-space'},fields={title:'Synthetic draft',body:'Private input',phaseId:'foundation',priority:'P3',plannedStartOn:null,plannedEndOn:null} as const;
 const id='00000000-0000-4000-8000-000000000001',sourceId='00000000-0000-4000-8000-000000000002';
 const item=(revision=1)=>({id,sourceId,revision,fields:{...fields,title:'Synthetic draft'},baselineBinding:null,baselineConflict:false,requirement:{}});
 function store(){const values=new Map<string,string>();return{getItem:(k:string)=>values.get(k)??null,setItem:(k:string,v:string)=>{values.set(k,v);},removeItem:(k:string)=>{values.delete(k);},values};}
 const response=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json'}});
+test('requirement reader accepts saved update times, explicit baseline null and legacy items',()=>{
+ const updatedAt='2026-12-01T08:00:00.000Z';
+ const baseline={...item(0),id:'LO-REQ-001',sourceId:null,baselineBinding:{baselineVersion:'fixture-v1',itemVersion:1,digest:'a'.repeat(64)}};
+ assert.equal(readRequirementItem({...item(),updatedAt}).updatedAt,updatedAt);
+ assert.equal(readRequirementItem({...baseline,updatedAt:null}).updatedAt,null);
+ assert.deepEqual(readRequirementItem(item()),item());
+ for(const invalid of [null,123,'2026-12-01','2026-02-30T08:00:00.000Z'])assert.throws(()=>readRequirementItem({...item(),updatedAt:invalid}));
+ assert.throws(()=>readRequirementItem({...baseline,updatedAt}));
+ assert.throws(()=>readRequirementItem({...item(),updatedAt,ownerId:binding.ownerId}),{code:'UNKNOWN_FIELD'});
+});
 test('requirements client freezes exact unknown command and recovers receipt plus authoritative get before clearing secondary retention',async()=>{
  const storage=store(),calls:{url:string;body:string|null;key:string|null}[]=[],command=makeRequirementCommand(binding,null,fields,'requirements-client-command');let fail=true;
  const session=new RequirementMutationSession({binding,storage,fetcher:async(url,init)=>{calls.push({url,body:init?.body as string??null,key:new Headers(init?.headers).get('idempotency-key')});if(fail){fail=false;throw Error('unknown response');}return url.endsWith('/'+id)?response({entry:item()}):response({entry:item(),duplicate:true});}});

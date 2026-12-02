@@ -34,6 +34,34 @@ test('first baseline edits have one owner-space-ID identity and concurrent diffe
  const current=await service.get(config.ownerId,id);assert.equal(current.revision,1);assert.deepEqual(current.requirement.evidence,base.requirements[0].evidence);assert.deepEqual(current.requirement.acceptance,base.requirements[0].acceptance);
  assert.equal((await service.snapshot(config.ownerId)).items.length,requirements().requirements.length);
 });
+test('opt-in current reads project the saved revision timestamp from the owner space only',async()=>{
+ const {repo,service}=setup(),id='LO-REQ-001',owner=config.ownerId,options={includeUpdatedAt:true};
+ const baseline=await service.get(owner,id,options);
+ assert.equal(baseline.updatedAt,null);
+ assert.equal((await service.snapshot(owner,options)).items.find(item=>item.id===id)?.updatedAt,null);
+ const command={...create,expectedRevision:0,baselineBinding:baseline.baselineBinding};
+ const firstKey='requirements-timed-first',first=await service.mutate(owner,id,command,firstKey);
+ const patch={...command,expectedRevision:1,fields:{...fields,title:'Second revision'}};
+ await service.mutate(owner,id,patch,'requirements-timed-second');
+ const row=repo.rows.get(requirementIdentity(owner,config.spaceId,id))!;
+ row.updatedAt='2026-12-01T08:00:00.000Z';
+ const current=await service.get(owner,id,options),snapshot=await service.snapshot(owner,options);
+ assert.equal(current.updatedAt,'2026-12-01T08:00:00.000Z');
+ assert.notEqual(current.updatedAt,row.source.asOf);
+ assert.notEqual(current.updatedAt,snapshot.observedAt);
+ assert.equal(current.id,id);assert.equal(current.sourceId,first.entry.sourceId);assert.equal(current.revision,2);
+ assert.deepEqual(snapshot.items.find(item=>item.id===id),current);
+ assert.equal(Object.hasOwn(await service.get(owner,id),'updatedAt'),false);
+ assert.equal(Object.hasOwn((await service.snapshot(owner)).items.find(item=>item.id===id)!,'updatedAt'),false);
+ assert.deepEqual((await service.history(owner,id)).items.map(item=>[item.revision,Object.hasOwn(item,'updatedAt')]),[[2,false],[1,false]]);
+ const replay=await service.mutate(owner,id,command,firstKey);
+ assert.deepEqual(replay,{entry:first.entry,duplicate:true});
+ await assert.rejects(service.mutate(owner,id,patch,'requirements-timed-stale'),{code:'REVISION_CONFLICT'});
+ await assert.rejects(service.get('foreign-owner',id,options),{code:'OWNER_ONLY'});
+ const otherSpace=new RequirementsService(repo,{...config,spaceId:'other-requirements-space'});
+ assert.equal((await otherSpace.get(owner,id,options)).updatedAt,null);
+ assert.equal((await otherSpace.snapshot(owner,options)).items.find(item=>item.id===id)?.updatedAt,null);
+});
 test('immutable provenance and baseline digest conflicts reject edits; changed baseline stays visible',async()=>{
  const baseline=structuredClone(requirements()),{repo,service}=setup(baseline),id=baseline.requirements[0].id,binding=requirementBinding(baseline,id),body={...create,expectedRevision:0,baselineBinding:binding};
  for(const extra of ['evidence','acceptance','status','ownerId','source'])await assert.rejects(service.mutate(config.ownerId,id,{...body,[extra]:[]},'requirements-extra-'+extra),{code:'UNKNOWN_FIELD'});

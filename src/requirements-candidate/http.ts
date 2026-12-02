@@ -25,7 +25,11 @@ export async function handleRequirementsRequest(request:Request,owner:string,ser
   await guard();
   return respond(result);
  }
- if(request.method==='GET'){const result=snapshot?await service.snapshot(owner):{entry:await service.get(owner,id!)};await guard();return respond(result);}
+ if(request.method==='GET'){
+  const read={includeUpdatedAt:true};
+  const result=snapshot?await service.snapshot(owner,read):{entry:await service.get(owner,id!,read)};
+  await guard();return respond(result);
+ }
  if(request.headers.get('origin')!==new URL(service.config.baseURL).origin)throw new PlatformError(403,'ORIGIN_DENIED','需求保存需要相同来源。');
  const input=await readJSONBody(request);await guard(true);
  const result=await service.mutate(owner,id,input,request.headers.get('idempotency-key')??'',()=>guard(true));

@@ -153,7 +153,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
     truncated:mode==='truncated',observedAt:'2026-11-25T00:00:00Z',baseline}});
   }
   const fixtureItem=items.find(item=>path.endsWith('/requirements/'+item.id));
-  if(fixtureItem)return route.fulfill({json:{entry:fixtureItem}});
+  if(fixtureItem)return route.fulfill({json:{entry:{...fixtureItem,...(fixtureItem.id===items[6].id?{updatedAt:'2026-11-24T16:22:00.000Z'}:{})}}});
   if(mode==='denied'&&path.endsWith('/journal/recent-memos'))return route.fulfill({status:403,json:{}});
   if(readsDisabled&&(path.includes('/calendar')||path.endsWith('/journal/recent-memos')))return route.fulfill({status:503,json:{}});
   if(recentMemosGate&&path.endsWith('/journal/recent-memos'))await recentMemosGate;
@@ -320,6 +320,9 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  const detail=page.getByRole('dialog');
  await expect(detail.getByRole('link',{name:'打开正式站结果'})).toHaveAttribute('href',production.resultHref);
  await expect(detail.getByRole('link',{name:'查看正式站验证记录'})).toHaveAttribute('href',production.verificationHref);
+ const savedTime=detail.locator('time[datetime="2026-11-24T16:22:00.000Z"]');
+ await expect(savedTime).toBeVisible();
+ await expect(savedTime.locator('..')).toContainText('更新时间');
  await detail.getByRole('button',{name:'关闭',exact:true}).click();
  await page.goto(origin+'/personal?page=requirements&requirement='+items[6].id,{waitUntil:'domcontentloaded'});
  await expect(detail.getByRole('heading',{name:items[6].requirement.title,exact:true})).toBeVisible();

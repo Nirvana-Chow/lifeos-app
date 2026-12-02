@@ -21,9 +21,15 @@ function checked(value:unknown,binding:RequirementBinding):RequirementCommand{
 }
 export function makeRequirementCommand(binding:RequirementBinding,id:string|null,fields:RequirementFields,key:string,expectedRevision?:number,baselineBinding?:BaselineBinding|null):RequirementCommand{return checked({...binding,id,key,method:id?'PATCH':'POST',body:{spaceId:binding.spaceId,confirmed:true,fields,...(id?{expectedRevision,baselineBinding}:{})}},binding);}
 export function readRequirementItem(value:unknown):RequirementItem{
- const v=object(value,['id','revision','sourceId','fields','baselineBinding','baselineConflict','requirement']);requirementId(v.id);if(v.revision!==0)validateRevision(v.revision);if(v.sourceId!==null)validateId(v.sourceId);
+ const v=object(value,['id','revision','sourceId','updatedAt','fields','baselineBinding','baselineConflict','requirement']);requirementId(v.id);if(v.revision!==0)validateRevision(v.revision);if(v.sourceId!==null)validateId(v.sourceId);
  const binding=validateBaselineBinding(v.baselineBinding);validateRequirementFields(v.fields);
  if(typeof v.baselineConflict!=='boolean'||v.revision===0&&v.sourceId!==null||v.revision!==0&&v.sourceId===null||String(v.id).startsWith('LO-')!==!!binding||!v.requirement||typeof v.requirement!=='object')throw Error('需求读取响应无效。');
+ const {updatedAt}=v;
+ if(updatedAt!==undefined){
+  const valid=v.revision===0?updatedAt===null:
+   typeof updatedAt==='string'&&Number.isFinite(Date.parse(updatedAt))&&new Date(updatedAt).toISOString()===updatedAt;
+  if(!valid)throw Error('需求最后更新时间无效。');
+ }
  return structuredClone(v) as RequirementItem;
 }
 

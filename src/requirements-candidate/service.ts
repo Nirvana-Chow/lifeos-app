@@ -5,9 +5,11 @@ import {object,PlatformError,validateId,validateIdempotencyKey,validateInbox,val
 import type {PlatformRepository,StoredEntry,PublicEntry,Transaction,MutationResult} from '../platform/contracts.ts';
 import type {PersonalConfig} from '../personal-candidate/config.ts';
 import {requirementId,validateBaselineBinding,validateRequirementFields,type BaselineBinding,type RequirementFields,type RequirementMetadata} from './domain.ts';
-export type RequirementItem={id:string;revision:number;sourceId:string|null;fields:RequirementFields;baselineBinding:BaselineBinding|null;baselineConflict:boolean;requirement:Requirement};
+// Current owner-browser reads include the saved revision time, or null for an untouched baseline.
+export type RequirementItem={id:string;revision:number;sourceId:string|null;updatedAt?:string|null;fields:RequirementFields;baselineBinding:BaselineBinding|null;baselineConflict:boolean;requirement:Requirement};
 export type RequirementsSnapshot={scope:'full-current-requirements-snapshot';items:RequirementItem[];total:number;truncated:false;observedAt:string;baseline:RequirementBaseline};
 export type RequirementCommand={spaceId:string;confirmed:true;fields:RequirementFields;expectedRevision?:number;baselineBinding?:BaselineBinding|null};
+type RequirementReadOptions={includeUpdatedAt?:boolean};
 export const requirementMarker='personal-requirement-v2';
 const fail=(status:number,code:string,message:string):never=>{throw new PlatformError(status,code,message);};
 const missing=():never=>fail(404,'NOT_FOUND','没有可访问的需求。');
@@ -52,7 +54,7 @@ export class RequirementsService{
  constructor(repository:PlatformRepository,config:PersonalConfig,baseline:()=>RequirementBaseline=requirements){this.repository=repository;this.config=Object.freeze(structuredClone(config));this.baseline=baseline;}
  private owner(owner:string){if(owner!==this.config.ownerId)fail(403,'OWNER_ONLY','只允许已绑定本人身份。');if(this.config.requirementsEnabled!==true)fail(404,'REQUIREMENTS_DISABLED','需求持久化尚未开放。');}
  private matches(entry:StoredEntry|null,owner:string,id?:string):entry is StoredEntry{return !!entry&&entry.ownerId===owner&&!!metadata(entry,this.config.spaceId)&&(!id||metadata(entry,this.config.spaceId)!.id===id);}
- private project(id:string,entry:PublicEntry|null,b=this.baseline()):RequirementItem{
+ private project(id:string,entry:PublicEntry|null,read?:RequirementReadOptions,b=this.baseline()):RequirementItem{
   const base=b.requirements.find(r=>r.id===id),meta=entry?metadata(entry,this.config.spaceId):null;
   if(entry&&!meta||!base&&!meta)return missing();
   const fields=entry?fieldsFrom(validateInbox(entry.draft)):{title:base!.title,body:base!.description,phaseId:base!.roadmap?.phaseId??b.roadmap!.phases[0].id,priority:base!.roadmap?.priority??'P2',plannedStartOn:null,plannedEndOn:null} as RequirementFields;
@@ -61,19 +63,19 @@ export class RequirementsService{
   record.title=fields.title;record.description=fields.body;
   if(record.roadmap){record.roadmap.phaseId=fields.phaseId;record.roadmap.priority=fields.priority;}
   else record.roadmap={phaseId:fields.phaseId,priority:fields.priority,implementation:'not_started',summary:'本人私有需求',nextStep:'细化并实现后验证。',issueRefs:[],prRefs:[],specTaskRefs:[]};
-  return{id,revision:entry?.revision??0,sourceId:entry?.source.id??null,fields,baselineBinding:binding,baselineConflict,requirement:record};
+  return{id,revision:entry?.revision??0,sourceId:entry?.source.id??null,...(read?.includeUpdatedAt?{updatedAt:entry?entry.updatedAt:null}:{}),fields,baselineBinding:binding,baselineConflict,requirement:record};
  }
- async snapshot(owner:string):Promise<RequirementsSnapshot>{
+ async snapshot(owner:string,read?:RequirementReadOptions):Promise<RequirementsSnapshot>{
   this.owner(owner);if(!this.repository.readCurrentSnapshot)return fail(503,'REQUIREMENTS_SNAPSHOT_UNAVAILABLE','完整需求读取尚未配置。');
   const rows=await this.repository.readCurrentSnapshot(owner);
   if(!Array.isArray(rows)||rows.length>10000||rows.some(r=>!r||r.ownerId!==owner)||new Set(rows.map(r=>r.id)).size!==rows.length)return fail(503,'REQUIREMENTS_SNAPSHOT_UNAVAILABLE','需求读取无效，未返回部分需求。');
   const b=this.baseline(),overlays=new Map<string,StoredEntry>();
   for(const row of rows){const original=row.source?.original as Record<string,unknown>|undefined;if(!this.matches(row,owner)){if(original?.marker===requirementMarker&&original.spaceId===this.config.spaceId)fail(503,'REQUIREMENTS_SNAPSHOT_UNAVAILABLE','需求来源或结构无效，未返回部分需求。');continue;}const id=metadata(row,this.config.spaceId)!.id;if(overlays.has(id))return fail(503,'REQUIREMENTS_SNAPSHOT_UNAVAILABLE','需求身份重复，未返回部分需求。');overlays.set(id,row);}
-  const items=b.requirements.map(r=>{const row=overlays.get(r.id);overlays.delete(r.id);return this.project(r.id,row?publicEntry(row):null,b);});
-  for(const[id,row]of overlays)items.push(this.project(id,publicEntry(row),b));
+  const items=b.requirements.map(r=>{const row=overlays.get(r.id);overlays.delete(r.id);return this.project(r.id,row?publicEntry(row):null,read,b);});
+  for(const[id,row]of overlays)items.push(this.project(id,publicEntry(row),read,b));
   return{scope:'full-current-requirements-snapshot',items,total:items.length,truncated:false,observedAt:new Date().toISOString(),baseline:structuredClone(b)};
  }
- async get(owner:string,id:string):Promise<RequirementItem>{this.owner(owner);id=requirementId(id);const recordId=id.startsWith('LO-')?requirementIdentity(owner,this.config.spaceId,id):id,row=await this.repository.get(owner,'inbox',recordId);if(row&&!this.matches(row,owner,id))return missing();return this.project(id,row?publicEntry(row):null);}
+ async get(owner:string,id:string,read?:RequirementReadOptions):Promise<RequirementItem>{this.owner(owner);id=requirementId(id);const recordId=id.startsWith('LO-')?requirementIdentity(owner,this.config.spaceId,id):id,row=await this.repository.get(owner,'inbox',recordId);if(row&&!this.matches(row,owner,id))return missing();return this.project(id,row?publicEntry(row):null,read);}
  async history(owner:string,id:string,limit=50){
   this.owner(owner);id=requirementId(id);if(!Number.isInteger(limit)||limit<1||limit>100)fail(400,'INVALID_LIMIT','读取上限为1至100。');
   const current=await this.get(owner,id);if(current.revision===0)return{items:[],limit,truncated:false,scope:'bounded-requirement-history' as const};
