@@ -46,7 +46,9 @@ function observedReadback(command:PersonalCommand,receipt:PublicEntry,value:unkn
 const unknown='保存结果尚未确认。请保留原请求，恢复当前本人身份后重试同一内容。';
 export class PersonalMutationSession{
  private state:PersonalState=freeze({phase:'idle',pending:null,saved:null,error:''});private binding:PersonalBinding;private storage?:Store;private fetcher:PersonalFetch;private assertBinding:()=>boolean;private storageKey:string;private receiptKey:string;private knownTodoReceipt:PublicEntry|null=null;private listeners=new Set<()=>void>();private onAuthorizationLost?:()=>void;private verifyReadback=false;private uncertain=false;private invalidated=false;private controller:AbortController|null=null;private attemptGeneration=0;
- constructor(options:{binding:PersonalBinding;storage?:Store;fetcher?:PersonalFetch;assertBinding?:()=>boolean;verifyReadback?:boolean;onAuthorizationLost?:()=>void}){
+ private onVerifiedReadback?:(command:PersonalCommand)=>void;
+ constructor(options:{binding:PersonalBinding;storage?:Store;fetcher?:PersonalFetch;assertBinding?:()=>boolean;verifyReadback?:boolean;onAuthorizationLost?:()=>void;onVerifiedReadback?:(command:PersonalCommand)=>void}){
+  this.onVerifiedReadback=options.onVerifiedReadback;
   this.onAuthorizationLost=options.onAuthorizationLost;this.verifyReadback=options.verifyReadback===true;checkBinding(options.binding);this.binding=freeze(clonePersonalJSON(options.binding));this.storage=options.storage;this.fetcher=options.fetcher??((input,init)=>fetch(input,init));this.assertBinding=options.assertBinding??(()=>true);this.storageKey='lifeos.personal.pending.v1:'+encodeURIComponent(this.binding.ownerId)+':'+encodeURIComponent(this.binding.spaceId);
   // Keep the v1 command wire format readable by the previous build.
   this.receiptKey=this.storageKey+':todo-create-receipt';
@@ -132,6 +134,7 @@ export class PersonalMutationSession{
      this.onAuthorizationLost?.();throw Error('当前身份或空间已变化。');
     }
     if(!this.active()||!check.ok||!obj(status)||status.ownerId!==this.binding.ownerId||status.spaceId!==this.binding.spaceId||status.storageVerified!==true)throw Error();
+    this.onVerifiedReadback?.(command);
    }
    this.clear(command);
    if(this.knownTodoReceipt){

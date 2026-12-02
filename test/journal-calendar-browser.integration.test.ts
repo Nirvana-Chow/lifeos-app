@@ -215,11 +215,14 @@ test('OPT-IN canonical journal calendar filters verified periods, preserves draf
   await expect(page.getByRole('textbox',{name:'正文',exact:true})).toHaveValue('Synthetic unsaved journal text');
   const history=page.getByRole('region',{name:'历史上的今天',exact:true,includeHidden:true});
   const originalLink=history.getByRole('link',{name:'Synthetic diary 1',exact:true,includeHidden:true});
-  const before=originalReads.length;page.once('dialog',dialog=>dialog.dismiss());
-  await originalLink.evaluate(element=>(element as HTMLAnchorElement).click());
+  const before=originalReads.length;
+  await page.getByRole('button',{name:'关闭编辑',exact:true}).click();
+  await journal.getByText('草稿',{exact:true}).click();
+  await journal.getByRole('button',{name:'Synthetic unsaved title',exact:true}).click();
   await expect(page.getByRole('textbox',{name:'正文',exact:true})).toHaveValue('Synthetic unsaved journal text');
   assert.equal(originalReads.length,before);
-  page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'取消',exact:true}).click();
+  assert.deepEqual(writes,[]);
+  await page.getByRole('button',{name:'关闭编辑',exact:true}).click();
   await originalLink.click();
   await expect(page.getByRole('article',{name:'日记原文'}).getByText('Synthetic current revision',{exact:true})).toBeVisible();
   await page.getByText('最初保存的原文',{exact:true}).click();

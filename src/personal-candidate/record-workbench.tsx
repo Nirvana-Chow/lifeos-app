@@ -48,6 +48,8 @@ import s from './record-workbench.module.css';
 import type {PersonalType} from './config';
 import {journalRoutineTemplate,readJournalRoutine} from '../personal-journal/routine';
 import {memoTopicNames} from '../personal-journal/memo-topics';
+import {forgetConfirmedJournalDraft,isJournalDraftCommandKey,journalDraftCommandKey,listJournalDrafts,retainJournalDraft,
+ type JournalComposerDraft} from '../personal-journal/composer-drafts';
 const recordLabels={todo:'待办',journal:'日记',project:'项目',domain:'领域',topic:'主题',calendar:'日程',health:'健康',person:'人物',media:'书影音',career:'职业记录',portfolio:'账户资产投资',cooking:'做饭',article:'文章'};
 const zone=()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';}catch{return'UTC';}};
 const emptyLinks=()=>({project:null,domain:null,topics:[],people:[]});
@@ -100,7 +102,10 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  const [status,setStatus]=useState<Status|null>(null),[entries,setEntries]=useState<PublicEntry[]>([]),[options,setOptions]=useState<Record<string,PublicEntry[]>>(emptyOptions),[search,setSearch]=useState(''),[view,setView]=useState<RecordView>(()=>initialRecordView(type,careerSection)),[resumeId,setResumeId]=useState('');
  const [relatedJournals,setRelatedJournals]=useState<RelatedJournals|null>(null),[linkedProfile,setLinkedProfile]=useState(linkedPersonId);
  const [mediaKind,setMediaKind]=useState<MediaBrowseFilter>('all');
- const [editor,setEditor]=useState<{entry:PublicEntry|null;fields:RecordFields;initial:string;fromNovelShelf?:boolean;thought?:true;thoughtNeedsReview?:boolean;thoughtNeedsAuthorization?:boolean}|null>(null),[history,setHistory]=useState<PublicEntry[]>([]),[mutation,setMutation]=useState<PersonalState|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
+ const [editor,setEditor]=useState<{entry:PublicEntry|null;fields:RecordFields;initial:string;fromNovelShelf?:boolean;thought?:true;thoughtNeedsReview?:boolean;thoughtNeedsAuthorization?:boolean;localDraftId?:string;localDraftRevision?:number;localDraftRetentionFailed?:boolean}|null>(null),[history,setHistory]=useState<PublicEntry[]>([]),[mutation,setMutation]=useState<PersonalState|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
+ const [localDrafts,setLocalDrafts]=useState<JournalComposerDraft[]>([]);
+ const [localDraftError,setLocalDraftError]=useState('');
+ const manualJournalDrafts=type==='journal'&&writeJournal===true&&!assistant;
  const draftCache=useRef<{scope:string;editor:NonNullable<typeof editor>;history:PublicEntry[];bodySection?:BodySection}|null>(null);
  const root=useRef<HTMLDivElement>(null),journalBody=useRef<HTMLTextAreaElement>(null),session=useRef<PersonalMutationSession|null>(null),current=useRef<Status|null>(null),generation=useRef(0),editorRef=useRef(editor),busyRef=useRef(false);editorRef.current=editor;busyRef.current=busy;
  const editorTrigger=useRef<HTMLButtonElement|null>(null);
@@ -178,7 +183,8 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   thoughtLaunched.current=true;
   const fields:RecordFields={title:assistant?.fields.title??'',text:assistant?.fields.body??'',occurredOn:assistant?.fields.date??journalDay??null,personal:{type:'journal',
    links:{...emptyLinks(),topics:initialThoughtTopic?[initialThoughtTopic.pin]:[]}}};
-  setEditor({entry:null,fields,initial:JSON.stringify(fields),thought:true});
+  setEditor({entry:null,fields,initial:JSON.stringify(fields),thought:true,
+   ...(!assistant?{localDraftId:crypto.randomUUID()}:{})});
   setHistory([]);
   setNotice('');
   onThoughtLaunch?.();
@@ -199,14 +205,47 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  // Hosted traversal may cancel a passive refresh. Detail reads and mutations still own the guard.
  const refreshing=useRef(false);
  const refreshRequest=useRef<AbortController|null>(null);
+ function updateLocalDrafts(binding:PersonalBinding){
+  try{setLocalDrafts(listJournalDrafts(window.sessionStorage,binding));setLocalDraftError('');}
+  catch{setLocalDrafts([]);setLocalDraftError('本标签页的草稿暂时无法读取。');}
+ }
+ function retainLocalDraft(draft:NonNullable<typeof editor>){
+  const binding=current.current;
+  if(!draft.localDraftId||!binding?.writable||verifiedRef.current===false)return undefined;
+  try{
+   const saved=retainJournalDraft(window.sessionStorage,binding,{id:draft.localDraftId,
+    kind:draft.thought?'thought':'journal',fields:draft.fields});
+   if(editorRef.current===draft&&(draft.localDraftRevision!==saved.revision||draft.localDraftRetentionFailed)){
+    const restored={...draft,localDraftRevision:saved.revision,localDraftRetentionFailed:false};
+    editorRef.current=restored;
+    setEditor(restored);
+   }
+   setLocalDraftError('');
+   return saved;
+  }catch{
+   setLocalDraftError(draft.localDraftRevision?'暂时无法更新草稿。请保留本页再试。':'本标签页的草稿未能保留。请保持原页，或直接保存记录。');
+   return undefined;
+  }
+ }
+ function resumeLocalDraft(draft:JournalComposerDraft){
+  if(!status?.writable||!current.current||keyOf(current.current)!==keyOf(status)||
+   verified===false||blocked||!leave()||(draft.kind==='thought'&&!thoughtAllowed))return;
+  setEditor({entry:null,fields:draft.fields,initial:JSON.stringify(draft.fields),localDraftId:draft.id,
+   localDraftRevision:draft.revision,...(draft.kind==='thought'?{thought:true}:{})});
+  setHistory([]);
+  setNotice('');
+ }
  function leave(allowRefresh=false){
   const draft=currentDraft();
-  const allowed=(!busyRef.current||allowRefresh&&refreshing.current)&&!['saving','uncertain'].includes(session.current?.getSnapshot().phase??'')&&(!draft||JSON.stringify(draft.fields)===draft.initial||window.confirm('放弃尚未保存的修改？'));
+  const allowed=(!busyRef.current||allowRefresh&&refreshing.current)&&!['saving','uncertain'].includes(session.current?.getSnapshot().phase??'')&&
+   (!draft||JSON.stringify(draft.fields)===draft.initial||!!(draft.localDraftRevision&&!draft.localDraftRetentionFailed)||
+    !!(draft.localDraftId&&retainLocalDraft(draft))||window.confirm('放弃尚未保存的修改？'));
   if(allowed&&type==='journal')resetJournalAutosave();
   return allowed;
  }
  useEffect(()=>{if(navigationGuard)navigationGuard.current=()=>leave(allowNavigationDuringRefresh);return()=>{if(navigationGuard)navigationGuard.current=null;};});
- useEffect(()=>{const warn=(event:BeforeUnloadEvent)=>{if(dirty||blocked){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',warn);return()=>window.removeEventListener('beforeunload',warn);},[dirty,blocked]);
+ const unretainedChanges=dirty&&(!activeDraft?.localDraftRevision||activeDraft.localDraftRetentionFailed);
+ useEffect(()=>{const warn=(event:BeforeUnloadEvent)=>{if(unretainedChanges||blocked){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',warn);return()=>window.removeEventListener('beforeunload',warn);},[unretainedChanges,blocked]);
  async function refresh(){
   if(!assistantIsActive())return;
   const token=++generation.current;
@@ -259,6 +298,8 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     setEditor(null);setHistory([]);setResumeId('');session.current?.invalidateBinding();session.current=null;
    }
    current.current=after;setStatus(after);setEntries(rows);
+   if(manualJournalDrafts&&!thoughtPopup&&after.writable)updateLocalDrafts(after);
+   else setLocalDrafts([]);
    if(type==='person')setRelatedJournals(projectRelatedJournals(references,projectPeopleEntries(rows,after.spaceId),after.spaceId));
    const refs=emptyOptions();
    for(const entry of references.items??[]){
@@ -291,6 +332,11 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
       return response;
      }:undefined,
      onAuthorizationLost:type==='journal'?recheckJournalAuthorization:undefined,
+     onVerifiedReadback:command=>{
+      if(command.type!=='journal'||command.id!==null||!isJournalDraftCommandKey(command.key))return;
+      forgetConfirmedJournalDraft(window.sessionStorage,command,command.key);
+      if(manualJournalDrafts&&!thoughtPopup)updateLocalDrafts(command);
+     },
      assertBinding:()=>!!current.current&&keyOf(current.current)===scope&&assistantIsActive(),
     });
     session.current=nextSession;
@@ -358,6 +404,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    if(token!==generation.current||!await confirmAuthority())return;
    setOptions(previous=>({...previous,topic:checked}));
    setEditor(draft=>draft?.thought?{...draft,thoughtNeedsReview:false,
+    localDraftRetentionFailed:!!draft.localDraftId,
     fields:{...draft.fields,personal:{type:'journal',links:emptyLinks()}}}:draft);
    if(session.current?.getSnapshot().phase==='rejected')session.current.cancel();
   }catch(error){
@@ -384,6 +431,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   if(bodySection){
    healthDetail.current=null;healthTrigger.current=null;editorRef.current=null;
   }
+  setLocalDrafts([]);setLocalDraftError('');
   generation.current++;
   refreshRequest.current?.abort();refreshRequest.current=null;
   refreshing.current=false;current.current=null;setStatus(null);setEntries([]);setRelatedJournals(null);setResumeId('');setEditor(null);setHistory([]);setOptions(emptyOptions());session.current?.invalidateBinding();session.current=null;setMutation(null);setBusy(false);
@@ -416,6 +464,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   }else if(!leave())return;
   if(type==='health')editorRef.current=null;
   if(thoughtPopup){discardJournalDraft();thoughtPopup.onDismiss();return;}
+  if(editorRef.current?.localDraftId&&current.current)updateLocalDrafts(current.current);
   setEditor(null);
  }
  async function open(entry:PublicEntry,healthMode?:'push'|'restore',bodySection:BodySection|null=null,calendarTrigger?:HTMLButtonElement){
@@ -536,7 +585,12 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    const fields=normalizePersonalFields(type,editor.fields);
    const routine=type==='journal'?readJournalRoutine(editor.fields.text):null;
    if(routine&&!Object.values(routine).some(Boolean))throw Error('请至少填写一段日记内容。');
-   const command=makePersonalCommand({ownerId:status.ownerId,spaceId:status.spaceId},type,editor.entry?.id??null,fields,(thoughtPopup?'thought-':'record-')+(assistant?.key??crypto.randomUUID()),true,editor.entry?.revision);
+   const binding={ownerId:status.ownerId,spaceId:status.spaceId};
+   const nonce=crypto.randomUUID();
+   const retained=editor.localDraftId?retainLocalDraft(editor):undefined;
+   if(editor.localDraftRevision&&!retained)return;
+   const key=retained?journalDraftCommandKey(retained,nonce,!!thoughtPopup):(thoughtPopup?'thought-':'record-')+(assistant?.key??nonce);
+   const command=makePersonalCommand(binding,type,editor.entry?.id??null,fields,key,true,editor.entry?.revision);
    await active.submit(command,type==='journal');
    if(active!==session.current||(!autosave&&token!==generation.current))return;
    const result=active.getSnapshot();
@@ -600,7 +654,8 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    }
   }
   if(type==='person'||type==='media')editorTrigger.current=trigger??null;
-  setEditor({entry:null,fields,initial:JSON.stringify(fields),fromNovelShelf:type==='media'&&mediaKind==='novel'});
+  setEditor({entry:null,fields,initial:JSON.stringify(fields),fromNovelShelf:type==='media'&&mediaKind==='novel',
+   ...(manualJournalDrafts?{localDraftId:crypto.randomUUID()}:{})});
   setHistory([]);
   setNotice('');
  }
@@ -719,6 +774,15 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   (media?.type!=='media'||!matchesMediaBrowse(media,'novel',options.topic));
  const setFields=(fields:RecordFields)=>{
   if(type==='journal'){cancelAutosaveTimer();setJournalSaveNotice('');}
+  const draft=editorRef.current;
+  if(draft?.localDraftId){
+   const edited={...draft,fields};
+   const saved=retainLocalDraft(edited);
+   const next={...edited,localDraftRevision:saved?.revision??draft.localDraftRevision,localDraftRetentionFailed:!saved};
+   editorRef.current=next;
+   setEditor(next);
+   return;
+  }
   setEditor(old=>old?{...old,fields}:old);
  };
  function peoplePins(values:PersonalReference[]){return <label>关联人物<select multiple value={values.map(value=>JSON.stringify(value))} onChange={event=>setFields({...fields!,personal:{type:'journal',links:{...links,people:[...event.target.selectedOptions].map(option=>JSON.parse(option.value))}}})}>{values.filter(value=>!options.person.some(entry=>entry.id===value.id&&entry.source.id===value.sourceId&&entry.revision===value.revision)).map(value=><option key={value.id} value={JSON.stringify(value)}>保留原人物引用（版本 {value.revision}）</option>)}{options.person.map(entry=><option key={entry.id} value={JSON.stringify({id:entry.id,sourceId:entry.source.id,revision:entry.revision})}>{recordFields(entry,'person').title}</option>)}</select></label>;}
@@ -801,6 +865,17 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    {!status&&error&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void refresh()}>重新读取日记编辑器</Button>}
    {thoughtRequested&&status&&!blocked&&!thoughtLaunched.current&&!thoughtAllowed&&
     <p role="status">当前没有新增思考权限。</p>}
+   {status?.writable===true&&verified!==false&&<details className={s.personActions}>
+   <summary>草稿</summary>
+   <div className={s.toolbar} aria-label="本标签页的草稿">
+    {localDrafts.filter(draft=>draft.kind==='journal'||thoughtAllowed).map(draft=>
+     <Button key={draft.id} type="button" variant="outline" disabled={blocked} onClick={()=>resumeLocalDraft(draft)}>
+      {draft.fields.title.trim()||(draft.kind==='thought'?'未命名思考':'未命名日记')}
+     </Button>)}
+    {!localDraftError&&!localDrafts.some(draft=>draft.kind==='journal'||thoughtAllowed)&&<p>本标签页没有草稿。</p>}
+    {localDraftError&&<p role="status">{localDraftError}</p>}
+   </div>
+   </details>}
   </div>{feedback}<details className={s.personActions}><summary>管理日记</summary>{toolbar}{records}</details></>:<>{toolbar}{feedback}{records}</>}
   <Dialog open={!!editor&&verified!==false} onOpenChange={open=>{if(!open)closeEditor();}}><DialogContent container={thoughtPopup?undefined:root.current} className={s.dialog} showCloseButton={!blocked} onCloseAutoFocus={event=>{
    if(type==='person'||type==='media'){
@@ -872,10 +947,11 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    {!thoughtTopics.length&&thoughtAllowed&&<p className={s.description}>你可以先填写内容。<Link href="/personal/edit?type=topic" target="_blank" rel="noopener" prefetch={false}>打开标签录入</Link>，新建名为「思考」的标签，返回后重新核对。</p>}
    <Button type="button" variant="outline" onClick={()=>void recheckThoughtTopics()}>重新核对标签</Button>
   </div>}
-  <div className={s.actions}><Button type="button" variant="outline" onClick={closeEditor}>取消</Button><Button type="submit" disabled={novelTopicRequired||(editor?.thought&&!thoughtSaveReady)}>保存</Button></div></fieldset></form>}
+  <div className={s.actions}><Button type="button" variant="outline" onClick={closeEditor}>{editor?.localDraftId?'关闭编辑':'取消'}</Button><Button type="submit" disabled={novelTopicRequired||(editor?.thought&&!thoughtSaveReady)}>保存</Button></div></fieldset></form>}
   {type==='journal'&&<>
    {journalSaveNotice&&<p role="status">{journalSaveNotice}</p>}
    {error&&<p role="alert" className={s.error}>{error}</p>}
+   {localDraftError&&<p role="status">{localDraftError}</p>}
    {mutation?.error&&<p role="alert">{mutation.error}</p>}
    {mutation?.phase==='saving'&&<div className={s.recovery}><p role="status">正在等候保存回执。</p><Button type="button" variant="outline" onClick={()=>session.current?.cancel()}>停止等待并保留原请求</Button></div>}
    {recovery}
