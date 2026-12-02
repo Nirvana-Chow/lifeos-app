@@ -261,7 +261,7 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
           <DialogTitle>网页助手</DialogTitle>
           <DialogDescription>{status.kind === 'loading' ? '核对当前空间…'
             : status.kind === 'unavailable' ? '暂时无法核对当前空间。关闭后可重试。'
-            : current?.mode === 'approved-live' ? (proposalKinds ? '确认发送本次输入，生成可编辑的记录建议。' : '发送本次输入以生成待办草稿。')
+            : current?.mode === 'approved-live' ? '本次输入会发送给 OpenAI。确认保存后才会写入记录。'
             : current?.mode === 'synthetic-sdk-test' ? '当前使用测试模型。'
             : 'AI 尚未连接。可以先记下文字。'}</DialogDescription>
         </DialogHeader>

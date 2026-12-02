@@ -69,7 +69,8 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  let calendarSpace=spaceId, denyCalendarReadback=false;
  let holdCalendarStatus:Promise<void>|undefined;
  const memoReads:{path:string;locked:boolean}[]=[];
- let model=false, multi=false, locked=false, statusOwner=ownerId, assistantSpace=spaceId;
+ let model: 'approved-live' | 'synthetic-sdk-test' | null=null;
+ let multi=false, locked=false, statusOwner=ownerId, assistantSpace=spaceId;
  const memoNetwork=await page.context().newCDPSession(page);
  await memoNetwork.send('Network.enable');
  memoNetwork.on('Network.requestWillBeSent',event=>{
@@ -84,7 +85,7 @@ test('the private site launches one scoped assistant on mobile and desktop and s
   if(url.origin!==origin){network.push('external');return route.abort();}
   if(!path.startsWith('/api/platform/'))return route.continue();
   if (/\/(agent|mcp|capture|chat|ai)(\/|$)/.test(path)) network.push(path);
-  if (path.endsWith('/assistant/status')) return route.fulfill({json:{binding:{ownerId:statusOwner,spaceId:assistantSpace},model:{configured:model,mode:model?'approved-live':null},allowedKinds:['todo'],...(multi?{proposalKinds:['todo','calendar','memo']}:{} )}});
+  if (path.endsWith('/assistant/status')) return route.fulfill({json:{binding:{ownerId:statusOwner,spaceId:assistantSpace},model:{configured:model==='approved-live',mode:model},allowedKinds:['todo'],...(multi?{proposalKinds:['todo','calendar','memo']}:{} )}});
   if (path.endsWith('/assistant/preview')) {
    previewBodies.push(request.postDataJSON());
    if(multi)return route.fulfill({json:{binding:{ownerId:statusOwner,spaceId:assistantSpace},preview:{version:'proposal-set-v1',items:[
@@ -208,10 +209,27 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  assert.deepEqual(previewBodies,[]);
  assert.equal(writes.length,0);
 
- model=true;
+ model='synthetic-sdk-test';
  await floating.click();
+ await expect(assistant).toHaveAccessibleDescription('当前使用测试模型。');
  await expect(input).toHaveValue(transcript);
- await assistant.getByRole('button',{name:'发送并生成草稿'}).click();
+ await expect(assistant).not.toContainText('OpenAI');
+ await page.keyboard.press('Escape');
+
+ model='approved-live';
+ await floating.click();
+ const liveDisclosure='本次输入会发送给 OpenAI。确认保存后才会写入记录。';
+ await expect(assistant).toHaveAccessibleDescription(liveDisclosure);
+ await expect(input).toHaveValue(transcript);
+ await input.press('End');
+ await input.press('Enter');
+ await expect(input).not.toHaveValue(transcript);
+ assert.deepEqual(previewBodies,[]);
+ assert.equal(writes.length,0);
+ await input.fill(transcript);
+ const sendDraft=assistant.getByRole('button',{name:'发送并生成草稿'});
+ await sendDraft.focus();
+ await sendDraft.press('Enter');
  await expect(assistant.getByRole('region',{name:'待办草稿'})).toContainText('合成模型草稿');
  assert.deepEqual(previewBodies,[{text:transcript,kind:'todo',timeZone:await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone),confirmSend:true}]);
  await page.keyboard.press('Escape');
@@ -237,7 +255,10 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  multi=true;
  await page.setViewportSize({width:360,height:800});
  await floating.click();
+ await expect(assistant).toHaveAccessibleDescription(liveDisclosure);
  await input.fill('一段合成原文包含日程、待办和随手记');
+ assert.equal(previewBodies.length,1);
+ assert.equal(writes.length,1);
  await assistant.getByRole('button',{name:'发送并生成建议'}).click();
  const proposals=assistant.getByRole('region',{name:'记录建议'});
  await expect(proposals.getByRole('heading')).toHaveText(['日程','待办','随手记']);
