@@ -10,7 +10,7 @@ import s from './styles.module.css';
 
 const emptyDraft:SearchDraft={query:'',range:{}};
 
-type SearchContext={criteria:SearchDraft;selected:SearchRow|null;page:number};
+type SearchContext={criteria:SearchDraft;selected:{row:SearchRow;results:PersonalSearchData}|null;page:number};
 function SearchDialogBody({href,draft,onChange}:{href:string;draft:SearchDraft;onChange:(draft:SearchDraft)=>void}){
  const prefix=useId(),content=useRef<HTMLDivElement>(null);
  const request=useRef<AbortController|null>(null);
@@ -77,26 +77,26 @@ function SearchDialogBody({href,draft,onChange}:{href:string;draft:SearchDraft;o
   if(state.phase!=='ready')return;
   const results=state.data;
   resultFocus.current=row.id;
-  read({...context,selected:row},signal=>loadPersonalSearchOriginal(results,row,signal));
+  read({...context,selected:{row,results}},signal=>loadPersonalSearchOriginal(results,row,signal));
  }
  function back(){
-  if(state.phase!=='ready')return;
-  const results=state.data;
+  if(!context.selected)return;
+  const {results}=context.selected;
   read({...context,selected:null},async signal=>{
    await verifyPersonalSearchBinding(results.binding,signal);
-   return {...results,detail:null,detailUnavailable:false};
+   return results;
   });
  }
 
  const {criteria,selected,page}=context;
  const draftLink=searchHref(draft.query,undefined,draft.range);
  const pageLink=state.phase==='ready'&&selected
-  ?searchHref(criteria.query,selected,criteria.range,page)
+  ?searchHref(criteria.query,selected.row,criteria.range,page)
   :draft.query||draft.range.from||draft.range.to||draft.range.monthDay
    ?draftLink===searchHref(criteria.query,undefined,criteria.range)?searchHref(draft.query,undefined,draft.range,page):draftLink
    :href;
  return <div ref={content}>
-  <PersonalSearchView query={criteria.query} range={criteria.range} selection={selected} state={state} onRetry={()=>retry.current?.()}
+  <PersonalSearchView query={criteria.query} range={criteria.range} selection={selected?.row??null} state={state} onRetry={()=>retry.current?.()}
    interaction={{prefix,standaloneHref:pageLink,draft,onChange,onSubmit:submit,onSelect:select,onBack:back,onPage:page=>submit(criteria,page,true)}}/>
  </div>;
 }

@@ -9,7 +9,8 @@ export function PersonalSearchPage({query='',type,id,from,to,monthDay,searchPage
  const[state,setState]=useState<SearchViewState>({phase:'loading'}),[retry,setRetry]=useState(0);
  const range={from:typeof from==='string'?from:undefined,to:typeof to==='string'?to:undefined,monthDay:typeof monthDay==='string'?monthDay:undefined};
  let selection=null,invalid='';
- try{const checked=readPersonalSearchDateRange(from,to,monthDay);readPersonalSearchPage(searchPage,checked.monthDay);}
+ let returnPage:number|undefined;
+ try{const checked=readPersonalSearchDateRange(from,to,monthDay);returnPage=readPersonalSearchPage(searchPage,checked.monthDay);}
  catch(error){invalid=error instanceof Error?error.message:'请核对搜索日期。';}
  try{selection=readSearchSelection(type,id);}catch{invalid='原记录链接无效，未读取其他记录。';}
  useEffect(()=>{let generation=0;let controller:AbortController|null=null;let alive=true;
@@ -19,5 +20,5 @@ export function PersonalSearchPage({query='',type,id,from,to,monthDay,searchPage
   const pageShow=()=>void load();void load();window.addEventListener('pagehide',hide);window.addEventListener('pageshow',pageShow);document.addEventListener('visibilitychange',visibility);
   return()=>{alive=false;generation++;controller?.abort();window.removeEventListener('pagehide',hide);window.removeEventListener('pageshow',pageShow);document.removeEventListener('visibilitychange',visibility);};
  },[query,type,id,from,to,monthDay,searchPage,retry,invalid]);
- return <LifeOSWorkspace desktopNavigation state={{status:'unknown'}} access={{authenticated:true,writable:null,loginAllowed:true}} contentPage={{wide:true,title:'搜索本人记录',content:<PersonalSearchView key={JSON.stringify([query,from,to,monthDay])} query={query} range={range} selection={selection} state={state} onRetry={()=>setRetry(value=>value+1)}/>}}/>;
+ return <LifeOSWorkspace desktopNavigation state={{status:'unknown'}} access={{authenticated:true,writable:null,loginAllowed:true}} contentPage={{wide:true,title:'搜索本人记录',content:<PersonalSearchView key={JSON.stringify([query,from,to,monthDay])} query={query} range={range} selection={selection} state={state} onRetry={()=>setRetry(value=>value+1)} returnPage={returnPage}/>}}/>;
 }
