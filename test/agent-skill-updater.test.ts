@@ -78,7 +78,7 @@ test('monotonic high-water rejects rollback and same-sequence substitution; loca
   await updateSkillBeforeUse(f.options);
   const target=await readlink(f.skillDirectory);
   const original=JSON.parse(buildSkillRelease().manifestBytes.toString());
-  f.setManifest(await readFile(new URL('./fixtures/agent-skill-2026120201-manifest.json',import.meta.url)));
+  f.setManifest(Buffer.from(JSON.stringify({...original,releaseSequence:original.releaseSequence-1})));
   await assert.rejects(updateSkillBeforeUse(f.options),/rollback/);
   f.setManifest(Buffer.from(JSON.stringify(original))); // exact raw manifest digest must also match
   await assert.rejects(updateSkillBeforeUse(f.options),/sequence/);
@@ -111,7 +111,6 @@ test('public routes bind the advertised manifest to exact content-addressed arti
   assert.equal(artifact.status,200);
   assert.equal(hash(new Uint8Array(await artifact.arrayBuffer())),manifest.archive.sha256);
   assert.equal((await archiveGET(new Request(origin),{params:Promise.resolve({digest:'0'.repeat(64)+'.tar.gz'})})).status,404);
-  assert.equal((await archiveGET(new Request(origin),{params:Promise.resolve({digest:'fee05b2c081dbdbbfd6478b875adbd21e53491d55d1cb800a5415fbcdcba3bdc.tar.gz'})})).status,404);
 });
 
 

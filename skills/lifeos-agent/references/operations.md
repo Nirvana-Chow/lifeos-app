@@ -91,11 +91,6 @@ Read [the credential-runtime guide](credential-runtime.md) for server MCP versus
 | `getOrganization` | `GET` | `/v1/organization/{type}/{id}` | `organization:read` | Read one project, domain or topic with complete fields and its current revision. |
 | `createOrganization` | `POST` | `/v1/organization/{type}` | `organization:read, organization:write` | Create one project, domain or topic with fields and an idempotency key; project personal metadata accepts optional plannedStartOn/plannedEndOn; identical names remain independent records. |
 | `updateOrganization` | `PATCH` | `/v1/organization/{type}/{id}` | `organization:read, organization:write` | Update one project, domain or topic with expectedRevision, all four fields (title, text, occurredOn, personal) and an idempotency key; omitted optional project planning dates preserve saved dates, explicit null clears. |
-| `snapshotRecipeSelections` | `GET` | `/v1/recipe-selections` | `recipe-selection:read` | List personal recipe selections, including removed entries, with fixed original attribution and current revisions. |
-| `getRecipeSelection` | `GET` | `/v1/recipe-selections/{recipeId}` | `recipe-selection:read` | Read a personal recipe selection and its fixed original attribution by exact catalog recipe ID. |
-| `getRecipeSelectionHistory` | `GET` | `/v1/recipe-selections/{recipeId}/history` | `recipe-selection:read` | Read recent revisions of a personal recipe selection by exact catalog recipe ID; inspect the truncation marker. |
-| `saveRecipeSelection` | `PATCH` | `/v1/recipe-selections/{recipeId}` | `recipe-selection:read, recipe-selection:write` | Save or reselect one confirmed catalog recipe with expectedRevision and an idempotency key. This does not log cooking. |
-| `removeRecipeSelection` | `POST` | `/v1/recipe-selections/{recipeId}/remove` | `recipe-selection:read, recipe-selection:write` | Reversibly remove one confirmed recipe from the current collection using expectedRevision and an idempotency key. |
 
 ## Native event transports — not JSON operations
 

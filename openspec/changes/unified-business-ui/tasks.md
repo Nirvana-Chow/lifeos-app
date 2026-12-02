@@ -161,6 +161,8 @@ The owner approved implementation and ordinary main deployment on 2026-11-09. Co
 
 选菜切片的本地证据：HowToCook 1.6.0 固定文本覆盖 357 道、10 类。390px 真实 Chrome 的隔离合成会话通过匿名跳转、移动导航、换菜、食材和分类筛选、原菜谱详情、深色切换与无效菜谱 404，浏览期间无业务写入和外站请求。首版从详情返回菜谱库会重新开始筛选。记录、照片、生产读回和本人体验未由该验证覆盖。
 
+个人菜谱收藏沿原 1.2、3.1、3.2 交付兼容源码，线上默认关闭。本次继续提供完全相同的 Skill 2026120201 包和清单，确保回退到前一版本后仍可通过客户端的版本校验。后续经授权启用时，先验证已有收藏在回滚版本中仍受隔离且可恢复。需要开放 Agent 时，按原权限流程审定专用授权与 PostgreSQL 授权检查，并在同一次受控启用中发布已审阅的 Skill 2026120202 文档，验证能力发现、保存与独立读回。文档草稿保留在提交 `21d78b8`。
+
 ## Owner storage review ([Issue #41](https://github.com/Nirvana-Chow/lifeos-app/issues/41))
 
 Continue the existing private workspace and tasks 3.1/3.2. Use the existing authenticated owner boundary at `/personal/storage-review`. Each checklist revision identifies one snapshot, including when the same snapshot is offered as CSV and JSON. An imported checklist is previewed locally. Explicit saves and decisions are revision-checked in the owner space. Source fixtures are synthetic. See the [persistence plan](../../../docs/superpowers/plans/2026-11-10-owner-storage-review-persistence.md).
