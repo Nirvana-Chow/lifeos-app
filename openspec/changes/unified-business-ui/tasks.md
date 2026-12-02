@@ -293,3 +293,7 @@ Continue the approved batch attribute request in [Issue #5](https://github.com/N
 ### Standalone search original and return focus (LO-SEARCH-001)
 
 Continue [Issue #9](https://github.com/Nirvana-Chow/lifeos-app/issues/9) under the existing 1.2/3.1/3.2. On the standalone search route, opening an authorized original by keyboard focuses the original title after verified readback. Returning explicitly restores the keyword, filters, page and focus on the same authorized result. If the result disappeared, focus returns to the search input. Verify failed detail reads and revoked results without exposing the original, and preserve the dialog, paging, browser history and permission checks. Production readback and owner acceptance remain open.
+
+### Cooking subpage return (LO-COOK-001)
+
+Continue [Issue #45](https://github.com/Nirvana-Chow/lifeos-app/issues/45) under the existing 1.2/3.1/3.2. Recipe detail, cooking history and recipe collection use their existing direct return to the recipe catalog. The catalog root retains its workspace exit. With the ordinary cooking log open, verify that rejecting the catalog navigation keeps unsaved input and issues no POST. Accepting navigation returns directly to the catalog. In-flight or unknown saves remain on the log and retain the original request. Production readback and owner acceptance remain open.
