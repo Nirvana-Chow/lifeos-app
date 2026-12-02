@@ -107,6 +107,33 @@ test('filtering the ledger cannot replace the authorized snapshot powering the c
  }finally{h.dispose();}
 });
 
+test('verified repayments keep their own exact total alongside the income and net expense chart', async () => {
+ const f=fixture(),h=harness(f);
+ const repayments=(tree:Node)=>find(tree,node=>node.props['aria-label']==='还款');
+ try{
+  await f.seed({kind:'income',amountMinor:10000,notes:'synthetic income'});
+  const expense=await f.seed({amountMinor:2901});
+  await f.seed({kind:'refund',amountMinor:101,originalEntryId:expense.entry.id});
+  await f.seed({kind:'transfer',amountMinor:2000,fromAccountRef:'cash',toAccountRef:'savings'});
+  assert.match(text(repayments(await start(h))),/已读取流水中暂无还款/);
+
+  await f.seed({kind:'repayment',amountMinor:1234,fromAccountRef:'cash',toAccountRef:'card'});
+  await f.seed({kind:'repayment',amountMinor:1,fromAccountRef:'cash',toAccountRef:'card'});
+  h.button('刷新').props.onClick();
+  await settle();
+  const search=find(h.render(),node=>node.type==='input'&&node.props.placeholder==='摘要、分类或账户');
+  assert.ok(search);
+  search.props.onChange({target:{value:'synthetic income'}});
+  const tree=h.render(),chart=find(tree,node=>node.type==='recorded-flow');
+  assert.equal(text(repayments(tree)),'还款已记录 2 笔 · 合计 CNY 12.35');
+  assert.ok(chart);
+  assert.equal(chart.props.income,10000n);
+  assert.equal(chart.props.netExpense,2800n);
+  assert.equal(chart.props.difference,7200n);
+  assert.equal(repayments(h.hide()),undefined);
+ }finally{h.dispose();}
+});
+
 test('recorded cash flow keeps the full proportional nodes inside the viewport', () => {
  const module={exports:{} as {RecordedFlowDiagram:(input:{income:bigint;netExpense:bigint;difference:bigint})=>Node}};
  const jsx=(type:unknown,props:Node['props'])=>({type,props});

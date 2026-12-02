@@ -16,7 +16,7 @@ test('OPT-IN media fields and board render on desktop/mobile and preserve owner 
  await Promise.all([cp(join(source,'src'),join(root,'src'),{recursive:true}),...['layout.tsx','globals.css','theme.css'].map(file=>cp(join(source,'app',file),join(root,'app',file))),cp(join(source,'postcss.config.mjs'),join(root,'postcss.config.mjs')),symlink(join(source,'node_modules'),join(root,'node_modules')),symlink(join(source,'components'),join(root,'components'))]);
  await writeFile(join(root,'app/page.tsx'),`'use client';
 import {useState} from 'react';import {MediaFields} from '../src/personal-media/fields';import {MediaBoard} from '../src/personal-media/board';import {emptyMediaPersonal,normalizeMediaPersonalFields,type MediaPersonalFields} from '../src/personal-media/domain';import type {MediaEntry} from '../src/personal-media/projection';
-export default function Page(){const [fields,setFields]=useState<MediaPersonalFields>({title:'内部合成书籍',text:'',occurredOn:null,personal:emptyMediaPersonal()}),[records,setRecords]=useState<MediaEntry[]>([]),[opened,setOpened]=useState(''),[error,setError]=useState(''),[disabled,setDisabled]=useState(false);return <main className="internal-media" style={{maxWidth:1280,margin:'auto',padding:16}}><h1>内部阅读与观影验证</h1><button type="button" onClick={()=>setRecords(rows=>[...rows,...(['music','photography'] as const).map((kind,index)=>({id:'prior-'+kind,revision:1,fields:{title:index===0?'内部合成音乐':'内部合成摄影',text:'',occurredOn:null,personal:{...emptyMediaPersonal(kind),external:{provider:'manual' as const,id:null,url:'https://example.invalid/reference'}}}}))])}>载入兼容记录</button><label><input type="checkbox" checked={disabled} onChange={event=>setDisabled(event.target.checked)}/>只读验证</label><form style={{maxWidth:700,display:'grid',gap:16}} onSubmit={event=>{event.preventDefault();try{const saved=normalizeMediaPersonalFields(fields);setRecords(rows=>[...rows,{id:'internal-'+rows.length,revision:1,fields:saved}]);setError('');}catch(error){setError((error as Error).message);}}}><label>作品名称<input style={{minHeight:44,width:'100%'}} value={fields.title} onChange={event=>setFields({...fields,title:event.target.value})}/></label><MediaFields value={fields.personal} onChange={personal=>setFields({...fields,personal})} options={{}} disabled={disabled}/><button disabled={disabled}>内部添加</button></form>{error&&<p role="alert">{error}</p>}<MediaBoard records={records} onOpenRecord={setOpened} onMoveRecord={(id,state)=>setRecords(rows=>rows.map(row=>row.id===id?{...row,fields:{...row.fields,personal:{...row.fields.personal,state}}}:row))} disabled={disabled}/><output aria-label="内部打开记录">{opened}</output><output aria-label="内部已保存字段" style={{display:'block',overflowWrap:'anywhere',fontSize:12}}>{JSON.stringify(records)}</output></main>;}
+export default function Page(){const [fields,setFields]=useState<MediaPersonalFields>({title:'内部合成书籍',text:'',occurredOn:null,personal:emptyMediaPersonal()}),[records,setRecords]=useState<MediaEntry[]>([]),[opened,setOpened]=useState(''),[error,setError]=useState(''),[disabled,setDisabled]=useState(false);return <main className="internal-media" style={{maxWidth:1280,margin:'auto',padding:16}}><h1>内部阅读与观影验证</h1><label><input type="checkbox" checked={disabled} onChange={event=>setDisabled(event.target.checked)}/>只读验证</label><form style={{maxWidth:700,display:'grid',gap:16}} onSubmit={event=>{event.preventDefault();try{const saved=normalizeMediaPersonalFields(fields);setRecords(rows=>[...rows,{id:'internal-'+rows.length,revision:1,fields:saved}]);setError('');}catch(error){setError((error as Error).message);}}}><label>作品名称<input style={{minHeight:44,width:'100%'}} value={fields.title} onChange={event=>setFields({...fields,title:event.target.value})}/></label><MediaFields value={fields.personal} onChange={personal=>setFields({...fields,personal})} options={{}} disabled={disabled}/><button disabled={disabled}>内部添加</button></form>{error&&<p role="alert">{error}</p>}<MediaBoard records={records} onOpenRecord={setOpened} onMoveRecord={(id,state)=>setRecords(rows=>rows.map(row=>row.id===id?{...row,fields:{...row.fields,personal:{...row.fields.personal,state}}}:row))} disabled={disabled}/><output aria-label="内部打开记录">{opened}</output><output aria-label="内部已保存字段" style={{display:'block',overflowWrap:'anywhere',fontSize:12}}>{JSON.stringify(records)}</output></main>;}
 `);
  const server=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],{cwd:root,env:{PATH:process.env.PATH,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe']});const stopped=once(server,'exit');let log='';server.stdout.on('data',chunk=>log+=chunk);server.stderr.on('data',chunk=>log+=chunk);
  t.after(async()=>{server.kill('SIGTERM');await stopped;await rm(root,{recursive:true,force:true});});
@@ -31,16 +31,28 @@ export default function Page(){const [fields,setFields]=useState<MediaPersonalFi
  await mkdir(join(source,'.review-results'),{recursive:true});await page.screenshot({path:join(source,'.review-results/personal-media-desktop-light.png'),fullPage:true});
  await page.setViewportSize({width:390,height:844});await page.evaluate(()=>{document.documentElement.dataset.lifeosTheme='dark';});const facts=await page.getByRole('combobox',{name:'阅读 / 观看状态',exact:true}).evaluate(node=>({font:parseFloat(getComputedStyle(node).fontSize),height:node.getBoundingClientRect().height}));assert.ok(facts.font>=16&&facts.height>=44,JSON.stringify(facts));assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await page.screenshot({path:join(source,'.review-results/personal-media-mobile-dark.png'),fullPage:true});
  const kindSelector=page.getByRole('combobox',{name:'作品类型',exact:true});
- await expect(kindSelector.getByRole('option')).toHaveCount(3);
- await page.getByRole('button',{name:'载入兼容记录',exact:true}).click();
+ await page.getByText('作品来源与关联',{exact:true}).click();
  for(const [kind,title] of [['music','内部合成音乐'],['photography','内部合成摄影']] as const){
+  await kindSelector.selectOption(kind);
+  await page.getByLabel('作品名称',{exact:true}).fill(title);
+  const state=page.getByRole('combobox',{name:'记录状态',exact:true});
+  await expect(state.getByRole('option',{name:'未开始',exact:true})).toHaveCount(1);
+  await state.selectOption('wish');
+  const provider=page.getByRole('combobox',{name:'资料来源',exact:true});
+  await expect(provider.getByRole('option')).toHaveCount(1);
+  await expect(provider).toHaveValue('manual');
+  await page.getByLabel('作品来源网址',{exact:true}).fill('https://example.invalid/reference');
+  await page.getByRole('button',{name:'内部添加',exact:true}).click();
   await page.getByRole('combobox',{name:'筛选作品',exact:true}).selectOption(kind);
   const action=page.getByRole('button',{name:'打开作品：'+title,exact:true});
   await expect(action).toBeVisible();
-  await expect(page.getByRole('combobox',{name:title+'的状态',exact:true})).toBeDisabled();
   await action.click();
-  await expect(page.getByLabel('内部打开记录',{exact:true})).toHaveText('prior-'+kind);
+  const results=JSON.parse(await page.getByLabel('内部已保存字段',{exact:true}).innerText());
+  const current=results.find((record:{fields:{title:string}})=>record.fields.title===title);
+  assert.equal(current.fields.personal.mediaKind,kind);
+  assert.equal(current.fields.personal.external.url,'https://example.invalid/reference');
  }
+ await kindSelector.selectOption('film');
  await page.getByRole('combobox',{name:'筛选作品',exact:true}).selectOption('all');
  await page.getByLabel('只读验证',{exact:true}).check();await expect(page.getByRole('combobox',{name:'阅读 / 观看状态',exact:true})).toBeDisabled();await expect(page.getByRole('combobox',{name:'内部合成书籍的状态',exact:true})).toBeDisabled();await expect(page.getByRole('button',{name:'打开作品：内部合成书籍',exact:true})).toBeEnabled();assert.deepEqual(errors,[]);
 });

@@ -8,7 +8,7 @@ import {reminderSourceDigest} from '../import-preview/reminders.ts';
 import {appleOriginMarker,readAppleOrigin} from './apple-origin.ts';
 import {normalizePersonalFields,personalTypes,personalReferences,type ObjectFields} from './business.ts';
 import {preserveOmittedPlanning} from './planning.ts';
-import {isExtendedMediaPersonal,isMediaEntryReadOnly} from '../personal-media/domain.ts';
+import {extendedMediaKind} from '../personal-media/domain.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {PlatformError,object,validateId,validateIdempotencyKey,validateRevision,validateTodo,validateInbox,type TodoDraft,type InboxDraft} from '../platform/domain.ts';
 import type {PlatformRepository,StoredEntry,PublicEntry,MutationResult,Transaction} from '../platform/contracts.ts';
@@ -129,10 +129,11 @@ export class PersonalService{
     if(!this.matches(old,owner,type,id))return missing();
     if(old.revision!==body.expectedRevision||old.revision===2147483647)fail(409,'REVISION_CONFLICT','记录版本已变化，请重新核对。');
    }
-   // Until the compatible reader is the rollback baseline, only replay
-   // already committed requests for the newly readable media kinds.
-   if(type==='media'&&(isExtendedMediaPersonal(draft.personal)||(old&&isMediaEntryReadOnly(old))))
-    fail(409,'MEDIA_WRITE_DEFERRED','音乐与摄影记录当前只读。');
+   // A legacy full replacement must not change the kind of an existing
+   // music or photography record, even with its current revision.
+   const savedMediaKind=type==='media'&&old&&'personal' in old.draft?extendedMediaKind(old.draft.personal):null;
+   if(savedMediaKind&&extendedMediaKind(draft.personal)!==savedMediaKind)
+    fail(409,'MEDIA_KIND_CHANGED','已保存的音乐或摄影记录可以编辑内容，不能更改作品类型。');
    if(old){if(type==='cooking')checkNewCookingPin(draft,old.draft);entry={...old,draft:preserveOmittedPlanning(type,(raw as {fields:unknown}).fields,old.draft,draft),revision:old.revision+1,updatedAt:now};}
    else{if(type==='cooking')checkNewCookingPin(draft);const recordId=randomUUID();entry={id:recordId,ownerId:owner,kind,draft,source:{id:randomUUID(),system:'website',externalId:recordId,version:1,asOf:now,original:{marker:'personal-manual-v1',spaceId:this.config.spaceId,type,input:raw}},revision:1,createdAt:now,updatedAt:now,syncState:'draft',externalStatus:null};}
    for(const reference of references){
