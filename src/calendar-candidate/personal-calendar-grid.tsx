@@ -82,7 +82,8 @@ export function PersonalCalendarGrid({snapshot, mode, day, today, selectDay, ope
         const covered = from <= date && date < to;
         return <td key={date} className={covered ? undefined : s.outside} data-selected={day===date || undefined}>
           {covered ? <button className={s.date} type="button" aria-label={`查看 ${date} 的日程`}
-            aria-current={today === date ? 'date' : undefined} aria-pressed={day===date} onClick={() => selectDay(date)}>
+            aria-current={today === date ? 'date' : undefined} aria-pressed={day===date}
+            onClick={() => mode === 'month' ? showDate(date) : selectDay(date)}>
             <time dateTime={date}>{Number(date.slice(8))}</time>
             {items.length > 0 && <span>{items.length} 条</span>}
           </button> : <time dateTime={date} aria-label={date + '（不在本月读取范围内）'}>{Number(date.slice(8))}</time>}

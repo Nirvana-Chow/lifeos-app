@@ -13,8 +13,10 @@ import type{PublicEntry}from'../platform/contracts';
 import type{WorkspaceTask}from'./workspace-data';
 import{useOwnerPageVerification}from'./privacy';
 import{useWebAssistantTodoReview}from'../web-assistant/web-assistant';
+import type{TaskStatusBatchAccess}from'./task-status-batch-context';
 type EditorContext={target:TaskTarget;binding:PersonalBinding;singleCreate:boolean;inPlaceDetail:boolean;initialFields?:PersonalEditorFields;onSaved?:()=>void};
 type TaskActions={
+ taskStatusBatch:TaskStatusBatchAccess|null;
  viewPreferenceScope:string|null;
  onRefresh:()=>void;onLogin:()=>void;onLogout:()=>void;onCreateTask:(trigger?:HTMLElement)=>boolean;
  onOpenTask:(task:TaskIdentity,trigger?:HTMLElement)=>boolean;
@@ -33,6 +35,7 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
  const ownerVerified=useOwnerPageVerification();
  const controller=useRef<PersonalWorkspaceController|null>(null);
  const commandStorage=useRef(false);
+ const ownerActive=useRef(ownerVerified===true);ownerActive.current=ownerVerified===true;
  const cellDrafts=useRef(new TaskCellDraftMemory()).current;
  const[snapshot,setSnapshot]=useState<ControllerSnapshot>({state:{status:'unknown'},access:{authenticated:null,writable:null,loginAllowed:null},pendingTaskIds:[],mutationError:null,uncertain:false,saving:false,undoDeadline:null});
  const[editor,setEditor]=useState<EditorContext|null>(null),initialOpened=useRef(false),returnFocus=useRef<HTMLElement|null>(null);
@@ -133,8 +136,24 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
   onRestoreFocus={restoreFocus}
   closeGuard={editorCloseGuard}
  />;
+ const statusBatchPending=controller.current?.hasPendingBatchStatus()===true;
+ const boundController=()=>{
+  const host=controller.current,binding=host?.getEditorBinding();
+  return ownerActive.current&&commandStorage.current&&binding&&verifiedBinding&&sameBinding(verifiedBinding,binding)?host:null;
+ };
+ const statusBatchAccess=ownerVerified===true&&verifiedBinding&&commandStorage.current?{
+  binding:verifiedBinding,
+  describe:(task:TaskIdentity)=>boundController()?.describeBatchStatus(task)??null,
+  prepare:(target:Parameters<PersonalWorkspaceController['prepareBatchStatus']>[0])=>boundController()?.prepareBatchStatus(target)??null,
+  submit:(...input:Parameters<PersonalWorkspaceController['saveBatchStatus']>)=>boundController()?.saveBatchStatus(...input)??Promise.resolve('unknown' as const),
+  ownsPending:(command:Parameters<PersonalWorkspaceController['saveBatchStatus']>[1])=>{
+   const host=boundController();return !!host&&host.hasPendingBatchStatus()&&host.matchesPendingBatchCommand(command);
+  },
+  beforeStart:beforeNavigate,
+ }:null;
  return <>{children({
   ...snapshot,
+  taskStatusBatch:statusBatchAccess,
   viewPreferenceScope:verifiedBinding?JSON.stringify([verifiedBinding.ownerId,verifiedBinding.spaceId]):null,
   onRefresh:refresh,
   onLogin:login,
@@ -173,6 +192,6 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
   onStop={()=>controller.current?.cancel()} closeGuard={batchCloseGuard}/>}
 
  {batchBinding&&!verifiedBinding&&<section role="alert" className={editorStyles.recovery}><p>当前身份尚未核实，批次内容已隐藏，原请求已保留。</p><button onClick={login}>前往登录</button><button onClick={refresh}>重新验证本人身份</button></section>}
- {!batchBinding&&(!editor||concealed)&&snapshot.uncertain&&<section role="alert" className={editorStyles.recovery}><p>保存结果尚未确认，原请求已保留。</p><button onClick={async()=>{if(await retry())close();}} disabled={snapshot.saving}>重试同一请求</button></section>}
+ {!batchBinding&&(!editor||concealed)&&snapshot.uncertain&&<section role="alert" className={editorStyles.recovery}><p>{statusBatchPending?'批量状态保存结果尚未确认，请在待办表格中继续原批次。':'保存结果尚未确认，原请求已保留。'}</p>{!statusBatchPending&&<button onClick={async()=>{if(await retry())close();}} disabled={snapshot.saving}>重试同一请求</button>}</section>}
  {!batchBinding&&(!editor||concealed)&&snapshot.saving&&<button onClick={()=>controller.current?.cancel()}>停止等待并保留请求</button>}</>;
 }

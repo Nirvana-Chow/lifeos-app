@@ -1,6 +1,7 @@
 'use client';
 import {createContext,useContext,useLayoutEffect,type RefObject} from 'react';
 import type {LifeOSWorkspaceProps} from '../ui-review/contract';
+import type {TaskStatusBatchAccess} from './task-status-batch-context';
 
 export const businessRecordWorkspaceTitles={
  '/personal/career':'职业','/personal/resume':'简历','/personal/media':'书影音','/personal/portfolio':'账户资产投资',
@@ -15,7 +16,7 @@ export function isWorkspaceRoute(path:string):path is WorkspaceRoutePath{
   ||isBusinessRecordWorkspaceRoute(path);
 }
 export type WorkspaceRoute={path:WorkspaceRoutePath;push:(href:string)=>void};
-export type TaskShellFrame=LifeOSWorkspaceProps&{showApiKeys?:boolean;passwordEnabled?:boolean};
+export type TaskShellFrame=LifeOSWorkspaceProps&{showApiKeys?:boolean;passwordEnabled?:boolean;taskStatusBatch?:TaskStatusBatchAccess|null};
 export const WorkspaceRouteContext=createContext<{
  activeContentGuard:RefObject<(()=>boolean)|null>;
  publishTaskFrame:(frame:TaskShellFrame|null)=>void;

@@ -7,6 +7,8 @@ import{workspaceData,type WorkspaceData,type WorkspaceTask}from'./workspace-data
 import type{PublicEntry}from'../platform/contracts.ts';
 import{validateId}from'../platform/domain.ts';
 import {taskWorkspaceOwnerRechecked} from './task-read-recovery.ts';
+import {batchStatusCommandMatches,isTaskStatusBatchCommand,taskStatusBatchCommandKey,taskStatusBatchStatus,
+ type BatchStatusOutcome,type BatchStatusTarget} from './task-status-batch.ts';
 export type WorkspaceState={status:'unknown'|'loading';message?:string}|{status:'error'|'forbidden';message:string}|{status:'ready';data:WorkspaceData};
 export type WorkspaceAccess={authenticated:boolean|null;writable:boolean|null;loginAllowed:boolean|null;allowedTypes?:readonly PersonalType[];displayName?:string|null;message?:string|null};
 export type ControllerSnapshot={singleTask?:{entry:PublicEntry;spaceId:string};state:WorkspaceState;access:WorkspaceAccess;pendingTaskIds:readonly string[];mutationError:string|null;uncertain:boolean;saving:boolean;undoDeadline:number|null};
@@ -210,7 +212,10 @@ export class PersonalWorkspaceController{
   const baseline=context.base??current;
   if(baseline&&(saved.kind!==baseline.kind||canonical(saved.source)!==canonical(baseline.source)))throw Error('保存回执的来源或版本不符，请重新读取核对。');
   let observed=saved;
-  if(command.id&&'status'in saved.draft&&planningKeys.some(key=>Object.hasOwn(saved.draft,key)||baseline&&Object.hasOwn(baseline.draft,key))){
+  if(isTaskStatusBatchCommand(command)){
+   if(!state.observed)throw Error('批量待办回读未确认。');
+   observed=state.observed;
+  }else if(command.id&&'status'in saved.draft&&planningKeys.some(key=>Object.hasOwn(saved.draft,key)||baseline&&Object.hasOwn(baseline.draft,key))){
    this.planningReadbackRequired=true;
    try{
     const result=await this.json('/api/platform/personal/todo/'+saved.id,this.preflight?.signal);
@@ -227,7 +232,8 @@ export class PersonalWorkspaceController{
   // Confirming an original operation is independent of installing its old revision.
   // A newer authoritative snapshot stays intact even after the original key resolves.
   if(current&&current.revision>saved.revision||command.id&&!current){this.pending=null;return clonePersonalJSON(saved);}
-  const already=current&&canonical(current)===canonical(observed);
+  const already=current&&(canonical(current)===canonical(observed)||
+   isTaskStatusBatchCommand(command)&&canonical(current)===canonical(saved));
   if(current&&!already&&(!command.id||current.revision!==command.body.expectedRevision))throw Error('本地版本或内容已变化，请重新读取核对。');
   const entries=this.entries.map(e=>e.id===saved.id?clonePersonalJSON(observed):e);if(!current)entries.push(clonePersonalJSON(observed));
   const data=this.value.state.data,checked=workspaceData({items:entries,total:entries.length,scope:'full-current-snapshot',truncated:false,today:data.today,observedAt:data.asOf},this.binding.spaceId,data.today);
@@ -242,6 +248,54 @@ export class PersonalWorkspaceController{
   const fields=command.body.fields;
   if(!('title'in fields)||!('notes'in fields))return null;
   return this.save(null,{title:fields.title,text:fields.notes,date:'',status:'open'},undefined,command);
+ }
+ describeBatchStatus(task:Pick<WorkspaceTask,'id'|'revision'>):BatchStatusTarget|null{
+  const entry=this.getTaskEntry(task);
+  if(!entry||!this.value.access.writable||!('status'in entry.draft)||entry.draft.status===taskStatusBatchStatus)return null;
+  return {id:entry.id,sourceId:entry.source.id,revision:entry.revision,title:entry.draft.title};
+ }
+ prepareBatchStatus(target:BatchStatusTarget):PersonalCommand|null{
+  const entry=this.getTaskEntry(target),binding=this.binding;
+  if(!entry||!binding||entry.source.id!==target.sourceId||!this.describeBatchStatus(target))return null;
+  return this.batchStatusCommand(entry,binding,taskStatusBatchCommandKey(this.options.key()));
+ }
+ private batchStatusCommand(entry:PublicEntry,binding:PersonalBinding,key:string){
+  const fields=editorFromEntry(entry,binding.spaceId).fields;
+  return makePersonalCommand(binding,'todo',entry.id,todoDraftFromEditor({...fields,status:taskStatusBatchStatus}),key,true,entry.revision);
+ }
+ hasPendingBatchStatus():boolean{
+  const pending=this.session?.getSnapshot().pending;
+  return !!pending&&isTaskStatusBatchCommand(pending);
+ }
+ async saveBatchStatus(target:BatchStatusTarget,command:PersonalCommand,recovery:boolean):Promise<BatchStatusOutcome>{
+  const binding=this.binding,session=this.session;
+  if(!binding||!session||!this.options.storage||this.busy||this.planningReadbackRequired||this.value.state.status!=='ready'||
+   !this.value.access.writable||!this.value.access.allowedTypes?.includes('todo')||!batchStatusCommandMatches(command,target,binding))return 'unknown';
+  const {pending,phase}=session.getSnapshot();
+  if(phase==='saving'||(phase==='uncertain'&&(!recovery||!pending||canonical(pending)!==canonical(command))))return 'unknown';
+  const entry=this.entries.find(entry=>entry.id===target.id&&entry.kind==='todo');
+  if(!entry||entry.source.id!==target.sourceId||entry.revision<target.revision||(!recovery&&entry.revision!==target.revision)||
+   (entry.revision===target.revision&&canonical(this.batchStatusCommand(entry,binding,command.key))!==canonical(command)))
+   return phase==='uncertain'?'unknown':'conflict';
+  this.busy=true;this.clearUndo();this.emit({saving:true,pendingTaskIds:[target.id],mutationError:null});
+  const token=this.generation,preflight=new AbortController();this.preflight=preflight;
+  try{
+   const check=await this.json('/api/platform/personal/status',preflight.signal);
+   if(token!==this.generation||session!==this.session)return 'unknown';
+   if(!check.response.ok||!obj(check.body)||check.body.scope!=='personal-manual-candidate'||check.body.ownerId!==binding.ownerId||
+    check.body.spaceId!==binding.spaceId||check.body.storageVerified!==true||check.body.writable!==true||
+    !Array.isArray(check.body.allowedTypes)||!check.body.allowedTypes.includes('todo')){this.suspend();return 'unknown';}
+   const context={command,base:entry,generation:token,session};this.pending=context;
+   if(phase==='uncertain')await session.retry(true);else await session.submit(command,true);
+   if(token!==this.generation||session!==this.session)return 'unknown';
+   const result=session.getSnapshot();
+   if(result.phase==='rejected')return 'conflict';
+   return await this.applyReceipt(context)?'verified':'unknown';
+  }catch{return 'unknown';}
+  finally{
+   if(this.preflight===preflight)this.preflight=null;
+   if(session===this.session&&token===this.generation){this.busy=false;this.readMutation();}
+  }
  }
  async saveTask(task:Pick<WorkspaceTask,'id'|'revision'>|null,fields:PersonalEditorFields):Promise<PublicEntry|null>{
   const entry=task?this.getTaskEntry(task):null,previous=entry&&this.binding?editorFromEntry(entry,this.binding.spaceId).fields:null;
@@ -275,7 +329,7 @@ export class PersonalWorkspaceController{
  }
  async retry(verifyReadback=false):Promise<PublicEntry|null>{
   const session=this.session;if(!session||!this.binding||this.value.state.status!=='ready'||this.value.saving||this.busy)return null;
-  const command=session.getSnapshot().pending;if(!command)return null;
+  const command=session.getSnapshot().pending;if(!command||isTaskStatusBatchCommand(command))return null;
   const current=command.id?this.entries.find(e=>e.id===command.id)??null:null;
   const context=this.pending?{...this.pending,generation:this.generation}:{command,base:current,generation:this.generation,session};
   // Retry preserves the original command and key; it never creates a second mutation.

@@ -6,6 +6,30 @@ function fixture(allowedTypes:unknown=['todo'],now=()=>0){let entry:any={created
 test('controller reads full real endpoint and patches expected revision preserving fields',async()=>{const f=fixture();await f.controller.refresh();assert.equal(f.controller.getSnapshot().state.status,'ready');await f.controller.setTaskStatus({id,revision:3},'done');assert.equal(f.writes.length,1);assert.deepEqual(f.writes[0].body,{spaceId:'fixture-space',confirmed:true,expectedRevision:3,fields:{title:'Fixture',notes:'Preserved',dueOn:null,status:'done'}});const s=f.controller.getSnapshot();assert.equal(s.state.status==='ready'&&s.state.data.tasks[0].revision,4);});
 test('expired session, disabled writes, stale row and incomplete snapshot never submit',async()=>{for(const mode of['auth','write','stale','truncate']){const f=fixture();await f.controller.refresh();if(mode==='auth')f.setAuth(false);if(mode==='write')f.setWritable(false);if(mode==='truncate'){f.setTruncated();await f.controller.refresh();}await f.controller.setTaskStatus({id,revision:mode==='stale'?2:3},'done');assert.equal(f.writes.length,0);}});
 test('lost response keeps exact command/key; retry recovers receipt rather than fresh mutation',async()=>{const f=fixture();await f.controller.refresh();f.lose();await f.controller.setTaskStatus({id,revision:3},'done');assert.equal(f.controller.getSnapshot().uncertain,true);await f.controller.setTaskStatus({id,revision:3},'open');assert.equal(f.writes.length,1);await f.controller.retry();assert.equal(f.writes.length,2);assert.deepEqual(f.writes[0],f.writes[1]);assert.equal(f.storage.size,0);assert.equal(f.controller.getSnapshot().state.status,'ready');});
+test('batch status rechecks owner, space and write access after confirmation, and normal retry cannot send it',async()=>{
+ for(const deny of ['owner','space','write'] as const){
+  const f=fixture();await f.controller.refresh();
+  const target=f.controller.describeBatchStatus({id,revision:3})!;
+  const command=f.controller.prepareBatchStatus(target)!;
+  if(deny==='owner')f.setAuth(false);
+  if(deny==='space')f.changeSpace();
+  if(deny==='write')f.setWritable(false);
+  assert.equal(await f.controller.saveBatchStatus(target,command,false),'unknown');
+  assert.equal(f.writes.length,0);
+  assert.equal(f.controller.getEditorBinding(),null);
+ }
+ const f=fixture();await f.controller.refresh();
+ const target=f.controller.describeBatchStatus({id,revision:3})!;
+ const command=f.controller.prepareBatchStatus(target)!;
+ f.lose();
+ assert.equal(await f.controller.saveBatchStatus(target,command,false),'unknown');
+ assert.equal(await f.controller.retry(),null);
+ assert.equal(f.writes.length,1);
+ f.setAuth(false);
+ assert.equal(await f.controller.saveBatchStatus(target,command,true),'unknown');
+ assert.equal(f.writes.length,1);
+ assert.equal(f.storage.size,1);
+});
 test('suspend clears cached private rows and logout does not depend on business writes',async()=>{const f=fixture();await f.controller.refresh();f.controller.suspend();assert.deepEqual(f.controller.getSnapshot().state,{status:'unknown'});await f.controller.setTaskStatus({id,revision:3},'done');assert.equal(f.writes.length,0);f.setWritable(false);await f.controller.logout();assert.equal(f.controller.getSnapshot().access.authenticated,false);});
 test('double click serializes during permission preflight',async()=>{const f=fixture();await f.controller.refresh();await Promise.all([f.controller.setTaskStatus({id,revision:3},'done'),f.controller.setTaskStatus({id,revision:3},'done')]);assert.equal(f.writes.length,1);});
 test('cancel or suspend settles a held permission preflight before its late response and sends zero writes',async()=>{

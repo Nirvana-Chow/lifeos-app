@@ -68,6 +68,7 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    });
    repository.readCurrentSnapshot=async verifiedOwner=>structuredClone([...repository.rows.values()].filter(row=>row.ownerId===verifiedOwner));
    let writable=true;
+   let dropBatchResponse=false,batchAttempts=0;
    const make=(type:PersonalType,fields:object,key:string)=>new PersonalService(repository,config).mutate(ownerId,type,null,{spaceId,confirmed:true,fields},key);
    const reference=(entry:PublicEntry)=>({id:entry.id,sourceId:entry.source.id,revision:entry.revision});
    const domain=reference((await make('domain',{title:'合成旧领域',text:'',occurredOn:null,personal:{type:'domain'}},'flat-fixture-domain')).entry);
@@ -90,7 +91,7 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    const runtime=createPersonalPlatformHandler({repository,config,storageVerified:true,assertWritable:async()=>{
     if(!writable)throw Error('Synthetic permission closes writes');
    },sessions:{read:async headers=>hasSession(headers)?{userId:ownerId,email:owner.email}:null}});
-   const requests:{method:string;path:string;body:unknown}[]=[],errors:string[]=[];
+   const requests:{method:string;path:string;body:unknown;key:string|null}[]=[],errors:string[]=[];
    page.on('pageerror',error=>errors.push(error.message));
    const rootPath='/api/platform/personal/';
    await page.route('**/api/platform/**',async route=>{
@@ -98,8 +99,13 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
     assert.equal(url.origin,origin);
     const headers=new Headers(await request.allHeaders());headers.set('host',url.host);
     const body=request.postData()??undefined;
-    requests.push({method,path:url.pathname,body:body?JSON.parse(body):null});
+    requests.push({method,path:url.pathname,body:body?JSON.parse(body):null,key:headers.get('idempotency-key')});
     const reply=await runtime(new Request(url,{method,headers,body}));
+    if(dropBatchResponse&&method==='PATCH'&&headers.get('idempotency-key')?.startsWith('todo-status-batch-')&&++batchAttempts===2){
+     assert.equal(reply.status,200);
+     await reply.text();
+     return route.abort();
+    }
     await route.fulfill({status:reply.status,headers:Object.fromEntries(reply.headers),body:await reply.text()});
    });
    const read=async(path:string)=>{
@@ -271,6 +277,49 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    await expect(otherButton).toHaveCount(0);
    await page.getByRole('button',{name:'清除关联筛选',exact:true}).click();
    await expect(otherButton).toBeVisible();
+   await page.getByRole('button',{name:'批量修改状态',exact:true}).click();
+   const select=(name:string)=>grid.getByRole('checkbox',{name:'选择待办：'+name,exact:true});
+   await select('合成历史待办').check();
+   await select('合成第二条待办').check();
+   await select('合成列表首行 0').check();
+   await search.fill('待办');
+   await expect(grid.getByText('已选 3 条，本次可处理 2 条')).toBeVisible();
+   await grid.getByRole('button',{name:'预览修改为进行中',exact:true}).click();
+   const batchPreview=grid.getByRole('group',{name:'批量状态确认'});
+   await expect(batchPreview.getByRole('listitem')).toHaveCount(2);
+   await expect(batchPreview.getByRole('listitem')).toContainText(['未完成','未完成']);
+   assert.equal(writes().length,3,'preview does not change any row');
+   const batchReadStart=requests.length;
+   dropBatchResponse=true;
+   await batchPreview.getByRole('button',{name:'确认批量修改',exact:true}).click();
+   const batchResult=grid.getByRole('group',{name:'批量状态结果'});
+   await expect(batchResult.getByRole('status')).toHaveText('1 / 2 条已核对，已停止后续修改');
+   page.once('dialog',dialog=>void dialog.accept());
+   await page.reload({waitUntil:'domcontentloaded'});
+   await expect(batchResult.getByRole('status')).toHaveText('1 / 2 条已核对，已停止后续修改');
+   const lostId=writes().at(-1)!.path.slice((rootPath+'todo/').length);
+   const lostEntry=(await read('todo/'+lostId)).entry;
+   const laterDue='2030-06-17';
+   await new PersonalService(repository,config).mutate(ownerId,'todo',lostId,{spaceId,confirmed:true,
+    expectedRevision:lostEntry.revision,fields:{...lostEntry.draft,dueOn:laterDue}},'fixture-concurrent-batch-edit');
+   await batchResult.getByRole('button',{name:'继续原批次',exact:true}).click();
+   await expect(batchResult.getByRole('status')).toHaveText('2 / 2 条已核对');
+   await expect(grid.locator('tr[data-row-id="'+lostId+'"] td[data-col-id="due"]')).toContainText(laterDue);
+   assert.equal((await read('todo/'+lostId)).entry.revision,lostEntry.revision+1);
+   const batchWrites=writes().slice(3);
+   assert.deepEqual(batchWrites[1],batchWrites[2],'the lost result retries only its own frozen PATCH');
+   assert.deepEqual(new Set(batchWrites.map(call=>call.path)),new Set([rootPath+'todo/'+oldTask.id,rootPath+'todo/'+otherTask.id]));
+   const taskCalls=requests.slice(batchReadStart).filter(call=>call.path===batchWrites[0].path||call.path===batchWrites[1].path);
+   assert.deepEqual(taskCalls.map(({method,path})=>[method,path]),[
+    ['PATCH',batchWrites[0].path],['GET',batchWrites[0].path],['PATCH',batchWrites[1].path],
+    ['PATCH',batchWrites[1].path],['GET',batchWrites[1].path],
+   ]);
+   assert.equal((await read('todo/'+oldTask.id)).entry.draft.status,'in_progress');
+   assert.equal((await read('todo/'+otherTask.id)).entry.draft.status,'in_progress');
+   assert.deepEqual((await read('todo/'+oldTask.id)).entry.draft.personal,{domain,project:nextProject,topics:[firstTag,secondTag]});
+   assert.equal((await read('todo/'+oldTask.id)).entry.draft.notes,notes);
+   assert.equal(writes().length,6);
+   await batchResult.getByRole('button',{name:'关闭批次结果',exact:true}).click();
    writable=false;
    await page.reload({waitUntil:'domcontentloaded'});
    await oldButton.click();
@@ -283,7 +332,7 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    await otherButton.click();
    await captureSummary.click();
    assert.equal(await sourceText.textContent(),originalLine);
-   assert.equal(writes().length,3);
+   assert.equal(writes().length,6);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
    writable=true;
    await page.reload({waitUntil:'domcontentloaded'});

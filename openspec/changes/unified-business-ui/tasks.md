@@ -279,3 +279,11 @@ Continue [Issue #6](https://github.com/Nirvana-Chow/lifeos-app/issues/6) and [Is
 ### Exact CI evidence availability (LO-OPS-001)
 
 Continue [Issue #30](https://github.com/Nirvana-Chow/lifeos-app/issues/30) under 3.2. [Run 46939331100, attempt 1](https://github.com/Nirvana-Chow/lifeos-app/actions/runs/46939331100/attempts/1) failed at the eligibility check with `REQUIRED_JOB_UNCONFIRMED`. Its dependency report had succeeded. The same exact verifier later accepted the run's corroborated job and compiled artifact metadata. Keep the failed run as evidence. Re-observe only pending or missing required job rows within the same attempt and stop on conflicting evidence. The full original policy, named steps, artifacts, authorized event and production readback remain required.
+
+### Month date selection and agenda focus (LO-SCHEDULE-001)
+
+Continue [Issue #12](https://github.com/Nirvana-Chow/lifeos-app/issues/12) under the existing 1.2/3.1/3.2. Choosing a date in the month calendar brings the matching agenda into view and focuses its date heading, as choosing the same date in the event-day list already does. Verify desktop Enter and a 390 px touch flow, including the matching date, zero additional same-month snapshot requests and zero calendar writes. Keep week navigation, month-end selection and loading/recovery behavior covered. Production readback and owner acceptance remain open.
+
+### Selected Todo status (LO-TASK-001)
+
+Continue the approved batch attribute request in [Issue #5](https://github.com/Nirvana-Chow/lifeos-app/issues/5#issuecomment-7355325300) under the existing 1.2/3.1/3.2. Verify that the authenticated owner can select visible Todo rows, preview their current statuses and confirm moving them to in progress. Bind each confirmation to its exact Todo ID and revision. Reuse the existing single-record Todo mutation and require independent readback per attempted row. Stop before subsequent rows when authority changes, a version conflicts or a result is unknown. Keep confirmed results and recover the exact pending request with its original key after reload. Verify no changes to unselected or hidden rows. The existing Agent Skill documents one-at-a-time `getTodo` and `updateTodo`. This website workflow uses the existing Todo authorization. Other batch attributes and original acceptance remain open.
