@@ -32,6 +32,10 @@ class ArticleAccessError extends Error {}
 async function read<T>(path:string,signal?:AbortSignal):Promise<T>{
   const response=await fetch('/api/platform/personal/'+path,{credentials:'same-origin',cache:'no-store',signal});
   if(response.status===401||response.status===403)throw new ArticleAccessError('本人会话已失效。');
+  if(response.status===404){
+    const problem=await response.json().catch(()=>null);
+    if(problem?.error?.code==='PERSONAL_MODULE_UNAVAILABLE')throw new ArticleAccessError('文章模块尚未开放。');
+  }
   if(!response.ok)throw Error('暂时无法读取文章，请重试。');
   return response.json() as Promise<T>;
 }
@@ -48,13 +52,15 @@ function errorText(error:unknown){
 function ArticleReader({reading,canEdit,onEdit}:{reading:Reading;canEdit:boolean;onEdit:()=>void}){
   const [selected,setSelected]=useState<number|null>(null);
   const item=reading.history.find(version=>version.revision===selected)??reading.entry;
+  const current=item.revision===reading.entry.revision;
   const article=present(item);
   return <article className={s.reader} aria-label={article.title}>
     <header className={s.heading}>
       <h2>{article.title}</h2>
-      {canEdit&&<Button type="button" variant="outline" onClick={onEdit}>编辑文章</Button>}
+      {current&&canEdit&&<Button type="button" variant="outline" onClick={onEdit}>编辑文章</Button>}
     </header>
     <div className={s.meta}>
+      {!current&&<span>历史版本 {item.revision}（只读）</span>}
       {article.personal.author&&<span>{article.personal.author}</span>}
       <span>{articleAttributionLabels[article.personal.attribution]}</span>
       {article.occurredOn&&<time dateTime={article.occurredOn}>{article.occurredOn}</time>}
@@ -64,7 +70,9 @@ function ArticleReader({reading,canEdit,onEdit}:{reading:Reading;canEdit:boolean
     {reading.history.length>0&&<details className={s.history}>
       <summary>版本历史</summary>
       <ul>{reading.history.map(row=><li key={row.revision}>
-        <Button type="button" variant="ghost" aria-pressed={item.revision===row.revision} onClick={()=>setSelected(row.revision)}>版本 {row.revision}</Button>
+        <Button type="button" variant="ghost" aria-pressed={item.revision===row.revision} onClick={()=>setSelected(row.revision)}>
+          {row.revision===reading.entry.revision?'当前版本':'版本'} {row.revision}
+        </Button>
       </li>)}</ul>
       {reading.truncated&&<p>这里只显示最近的版本。</p>}
     </details>}
@@ -155,6 +163,12 @@ export function ArticleWorkspace(){
     setAccess(null);setItems([]);setReading(null);setEditor(null);setLatest(null);setMutation(null);setBusy(false);setNotice('');
     setError(message);
   }
+  function updateWriteAccess(after:Access){
+    if(binding.current?.writable===after.writable)return;
+    binding.current=after;
+    setAccess(after);
+  }
+
   function mayLeave(){
     return !submitting.current&&(!dirty||window.confirm('放弃尚未保存的修改？'));
   }
@@ -181,6 +195,7 @@ export function ArticleWorkspace(){
       const after=await checkAccess(controller.signal);
       if(controller.signal.aborted||!binding.current)return;
       if(!sameScope(owner,after)||!sameScope(binding.current,after))throw new ArticleAccessError('本人空间已变化。');
+      updateWriteAccess(after);
       const entry=ownerRecord(current.entry,'article',after.spaceId);
       const history=versions.items.map(row=>ownerRecord(row,'article',after.spaceId));
       if(entry.id!==id||history[0]?.revision!==entry.revision||history.some(row=>row.id!==id||row.source.id!==entry.source.id))throw Error('文章版本已更新，请重新打开。');
@@ -207,6 +222,7 @@ export function ArticleWorkspace(){
       const after=await checkAccess(controller.signal);
       if(controller.signal.aborted||!binding.current)return;
       if(!sameScope(owner,after)||!sameScope(binding.current,after))throw new ArticleAccessError('本人空间已变化。');
+      updateWriteAccess(after);
       const current=ownerRecord(entry,'article',after.spaceId);
       if(current.id!==baseline.id||current.source.id!==baseline.source.id||current.revision<=baseline.revision)
         throw Error('无法核对文章的更新版本。');

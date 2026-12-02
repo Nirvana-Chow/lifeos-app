@@ -93,3 +93,13 @@ test('month-day page rejects wrong date or page metadata and hides previously re
   await assert.rejects(mod.loadPersonalSearch('needle',null,undefined,fetchPage(fault),dates,2),{kind:fault==='revoked'?'auth':'unavailable'});
  }
 });
+
+test('a continuation bound to another owner or space stops before reading search results',async()=>{
+ assert.ok(mod);
+ const f=await fixture(),signal=new AbortController().signal;
+ for(const binding of [{ownerId:'other-owner',spaceId:config.spaceId},{ownerId:config.ownerId,spaceId:'other-space'}]){
+  const start=f.paths.length;
+  await assert.rejects(mod.loadPersonalSearch('needle',null,signal,f.fetcher,{},1,binding),{kind:'auth'});
+  assert.deepEqual(f.paths.slice(start),['/api/platform/personal/status']);
+ }
+});
