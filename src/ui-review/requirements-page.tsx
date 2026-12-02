@@ -238,7 +238,7 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
      const {state,latest}=requirementRowProgress(row,delivery.get(item.id),summary.observedAt);
      return <li key={item.id}>
       <Button type="button" variant="ghost" onClick={event=>open(item,event.currentTarget)}>{item.title}</Button>
-      <p className={styles.summaryRowState}><strong>{state}</strong></p>
+      <p className={styles.summaryRowState}><span className={styles.summaryRowId}>{item.id}</span><strong>{state}</strong></p>
       <p className={styles.summaryRowEvidence}>最近进展：
        {latest?.href?<a href={latest.href} target="_blank" rel="noreferrer">{latest.label}</a>:latest?.label??'暂无可核实的跟进'}
        {latest?.at&&<time dateTime={latest.at} title="北京时间">{formatDeliveryTime(latest.at)}</time>}

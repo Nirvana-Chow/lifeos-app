@@ -19,14 +19,15 @@ const publishedEvidence:Requirement['evidence']=[
 ];
 const states=['done','planned','done','blocked','awaiting_review',null] as const;
 const titles=['开发完成待上线','待开发','已上线待验收','上线且已验收','待工程审查','未标记'];
+const privateRequirementId='2be44e10-2511-4bc2-8a50-54e540dde112';
 const items:RequirementItem[]=states.map((state,index)=>{
- const requirement:Requirement={...baseline.requirements[index],title:'合成需求 '+titles[index],
+ const requirement:Requirement={...baseline.requirements[index],...(index===4?{id:privateRequirementId}:{}),title:'合成需求 '+titles[index],
   status:[2,3,5].includes(index)?'accepted':'not_started',blockedBy:[],
   acceptance:[2,3,5].includes(index)?{by:'user',baselineVersion:baseline.baselineVersion,
    ref:index===2?'synthetic-future-acceptance':'synthetic-owner-acceptance',
    at:index===2?'2026-11-26T01:00:01Z':index===3?'2026-11-26T00:00:00Z':undefined}:undefined,
   evidence:index===2||index===3?publishedEvidence:index===5?publishedEvidence.map(evidence=>({...evidence,at:'2026-11-26T02:00:00Z'})):[]};
- return {id:requirement.id,requirement,sourceId:index===4?'10000000-0000-4000-8000-000000000001':null,revision:index===4?1:0,baselineConflict:false,baselineBinding:requirementBinding(baseline,requirement.id),
+ return {id:requirement.id,requirement,sourceId:index===4?'10000000-0000-4000-8000-000000000001':null,revision:index===4?1:0,baselineConflict:false,baselineBinding:index===4?null:requirementBinding(baseline,requirement.id),
   fields:{title:requirement.title,body:index===4?'【开发跟进 2026-11-25T16:00:00Z】\n私有跟进正文哨兵':'合成说明',phaseId:requirement.roadmap!.phaseId,priority:requirement.roadmap!.priority,plannedStartOn:null,plannedEndOn:null,
    ...(state?{workflow:{state,purpose:'合成用途',nextStep:'合成下一步'}}:{})}};
 });
@@ -136,6 +137,8 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
   const list=pool.getByRole('list',{name:'需求清单'});
   await expect(list.getByRole('listitem')).toHaveCount(6);
   const row=(title:string)=>list.getByRole('listitem').filter({has:page.getByRole('button',{name:'合成需求 '+title,exact:true})});
+  await expect(row('开发完成待上线').getByText(items[0].id,{exact:true})).toBeVisible();
+  await expect(row('待工程审查').getByText(privateRequirementId,{exact:true})).toBeVisible();
   await expect(row('开发完成待上线')).toContainText('待核实上线');
   await expect(row('待开发')).toContainText('暂无可核实的跟进');
   await expect(row('已上线待验收')).toContainText('已上线，待验收');
@@ -166,6 +169,7 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
   await expect(list.getByRole('listitem')).toHaveCount(1);
   await list.getByRole('button',{name:'合成需求 上线且已验收',exact:true}).click();
   const detail=page.getByRole('dialog');
+  await expect(detail.getByText(items[3].id,{exact:true})).toBeVisible();
   await expect(detail.getByRole('textbox',{name:'需求标题',exact:true})).toHaveValue('合成需求 上线且已验收');
   await expect(detail.getByRole('button',{name:'保存需求',exact:true})).toBeEnabled();
   assert.ok(details.includes(items[3].id));
@@ -272,6 +276,7 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
 
   await all.click();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  assert.equal(await list.evaluate(element=>element.scrollWidth<=element.clientWidth),true);
   if(process.env.LIFEOS_REQUIREMENTS_EVIDENCE)await page.screenshot({path:join(process.env.LIFEOS_REQUIREMENTS_EVIDENCE,'requirements-'+width+'.png'),animations:'disabled'});
   await row('已上线待验收').getByRole('button').click();
   await expect(title).toHaveValue('合成需求 已上线待验收');
