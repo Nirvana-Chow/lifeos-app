@@ -303,7 +303,7 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
     const title='合成待恢复日程',body='合成日程原草稿';
     const editor=page.getByRole('dialog',{name:'新建日程',exact:true});
     await editor.getByLabel('名称',{exact:true}).fill(title);
-    await editor.getByLabel('正文',{exact:true}).fill(body);
+    await editor.getByRole('textbox',{name:'正文',exact:true}).fill(body);
     const relogin=page.getByRole('button',{name:'重新登录',exact:true});
     const expiry=async()=>{
       ownerAllowed=false;
@@ -323,7 +323,7 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
     await page.getByLabel('验证器动态码',{exact:true}).fill('123456');
     await page.getByRole('button',{name:'登录',exact:true}).click();
     await expect(editor.getByLabel('名称',{exact:true})).toHaveValue(title);
-    await expect(editor.getByLabel('正文',{exact:true})).toHaveValue(body);
+    await expect(editor.getByRole('textbox',{name:'正文',exact:true})).toHaveValue(body);
     await expect(page).toHaveURL(destination);
     assert.deepEqual(writes,[]);
 
@@ -351,7 +351,7 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
     await page.getByRole('button',{name:'已完成登录，继续编辑',exact:true}).click();
     const pending=page.getByRole('dialog',{name:'待确认日程',exact:true});
     await expect(pending.getByLabel('名称',{exact:true})).toHaveValue(title);
-    await expect(pending.getByLabel('正文',{exact:true})).toHaveValue(body);
+    await expect(pending.getByRole('textbox',{name:'正文',exact:true})).toHaveValue(body);
     assert.deepEqual(writes,[]);
     assert.equal(await savedRequest(),frozen);
     await pending.getByRole('button',{name:'重试原请求',exact:true}).click();
