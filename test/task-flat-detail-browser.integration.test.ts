@@ -22,12 +22,12 @@ test('OPT-IN flat owner tasks preserve the shell, draft and relation receipts in
  const hasSession=(headers:Headers)=>headers.get('cookie')?.split(';').some(part=>part.trim()===sessionCookie+'=owner')===true;
  let server:FixtureProcess|undefined,browserProcess:FixtureProcess|undefined,browserServer:BrowserServer|undefined,browser:Browser|undefined;
  try{
-  await mkdir(join(root,'app/personal'),{recursive:true});
+  await mkdir(join(root,'app/personal/edit'),{recursive:true});
   await mkdir(join(root,'app/login'),{recursive:true});
   await writeFile(join(root,'app/login/page.tsx'),'export default function Page(){return <h1>合成登录</h1>}');
   await Promise.all([
    cp(join(source,'src'),join(root,'src'),{recursive:true}),
-   ...['layout.tsx','globals.css','theme.css','personal/page.tsx','personal/layout.tsx','personal/error.tsx'].map(file=>cp(join(source,'app',file),join(root,'app',file))),
+   ...['layout.tsx','globals.css','theme.css','personal/page.tsx','personal/layout.tsx','personal/error.tsx','personal/edit/page.tsx'].map(file=>cp(join(source,'app',file),join(root,'app',file))),
    cp(join(source,'postcss.config.mjs'),join(root,'postcss.config.mjs')),
    symlink(join(source,'node_modules'),join(root,'node_modules')),symlink(join(source,'components'),join(root,'components')),
   ]);
@@ -369,6 +369,24 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    assert.equal(captureReadback.entry.draft.title,'合成编辑来源待办');
    assert.equal(captureReadback.entry.source.original.input.originalLine,originalLine);
    assert.equal(captureReadback.entry.source.original.input.fields.title,'合成初次确认标题');
+   await search.fill('合成历史待办');
+   await expect(oldButton).toBeVisible();
+   await expect(heading('合成编辑来源待办')).toHaveCount(0);
+   await oldButton.click();
+   await detail.getByText('关联',{exact:true}).click();
+   const linkedProject=detail.getByRole('link',{name:'合成新项目',exact:true});
+   await expect(linkedProject).toBeVisible();
+   const beforeProjectNavigation=writes().length;
+   if(width===1365)await linkedProject.press('Enter');else await linkedProject.tap();
+   await expect(page.getByRole('textbox',{name:'标题',exact:true})).toHaveValue('合成新项目',{timeout:15000});
+   const destination=new URL(page.url());
+   assert.equal(destination.pathname,'/personal/edit');assert.equal(destination.searchParams.get('id'),nextProject.id);
+   const reopenTasks=page.getByRole('link',{name:'返回事项',exact:true});
+   await reopenTasks.click({timeout:2500});
+   await expect(page).toHaveURL(origin+'/personal?page=tasks');
+   await expect(search).toHaveValue('合成历史待办');
+   await expect(oldButton).toBeFocused();
+   assert.equal(writes().length,beforeProjectNavigation);
    assert.deepEqual(errors,[]);
    console.log('TASK_FLAT_DETAIL_PASS '+JSON.stringify({width,scroll:before,shell:true,inlineDraft:true,manualWrites:writes().length,readonly:true}));
    await page.close();
