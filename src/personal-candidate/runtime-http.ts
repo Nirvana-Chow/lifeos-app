@@ -1,3 +1,6 @@
+import {handleAssistantPreview} from './assistant-preview-http.ts';
+import type {OpenAIAssistantRuntime} from './openai-assistant.ts';
+import type {CaptureExtractor} from '../platform/capture.ts';
 import {handleFileIndexRequest} from '../personal-file-index/http.ts';
 import {readRecentMemoRow,recentMemosLimit,recentMemosPath,type RecentMemosReader} from '../personal-journal/recent-memos.ts';
 import {PersonalFinanceService} from '../personal-finance/service.ts';
@@ -41,7 +44,7 @@ export function requirePersonalBusinessWrite(config:PersonalConfig,sourceSha:str
  requirePersonalWritePermit(config,sourceSha);
 }
 const respond=(value:unknown,status=200,extra:Record<string,string>={})=>Response.json(value,{status,headers:{'Cache-Control':'private, no-store','Vary':'Cookie','X-Content-Type-Options':'nosniff',...extra}});
-export function createPersonalPlatformHandler(options:{repository:PlatformRepository & Partial<TaskWorkspaceReader & RecentMemosReader>;sessions:SessionReader;config:PersonalConfig;storageVerified:boolean;fileIndexManifest?:string;appleCalendarPreview?:AppleCalendarPreviewReader;classification?:{authority:AuthorityService;service:ClassificationService};fileHandoff?:{runtime:FileHandoffRuntime;authority:AuthorityService};releaseArtifact?:()=>ReleaseArtifact|null;assertWritable:()=>Promise<void>}):(request:Request)=>Promise<Response>{
+export function createPersonalPlatformHandler(options:{repository:PlatformRepository & Partial<TaskWorkspaceReader & RecentMemosReader>;sessions:SessionReader;config:PersonalConfig;storageVerified:boolean;assistantCapture?:CaptureExtractor;openAIAssistant?:OpenAIAssistantRuntime;fileIndexManifest?:string;appleCalendarPreview?:AppleCalendarPreviewReader;classification?:{authority:AuthorityService;service:ClassificationService};fileHandoff?:{runtime:FileHandoffRuntime;authority:AuthorityService};releaseArtifact?:()=>ReleaseArtifact|null;assertWritable:()=>Promise<void>}):(request:Request)=>Promise<Response>{
  const artifact=options.releaseArtifact??readReleaseArtifact;
  const serviceConfig=options.storageVerified?options.config:{...options.config,mediaEnabled:undefined,articleEnabled:undefined,careerEnabled:undefined,portfolioEnabled:undefined,cookingEnabled:undefined};
  const service=new PersonalService(options.repository,serviceConfig,{currentSourceSha:()=>artifact()?.sourceSha??null});
@@ -83,6 +86,8 @@ export function createPersonalPlatformHandler(options:{repository:PlatformReposi
    }
    // Personal mode has a narrow independent API. Legacy fixture/AI/import/finance routes stay closed.
    if(!url.pathname.startsWith('/api/platform/personal/'))throw new PlatformError(404,'PERSONAL_ROUTE_ONLY','本人模式仅开放手工待办与日记入口。');
+   const assistantResponse=await handleAssistantPreview(request,url,{config:options.config,storageVerified:options.storageVerified,assertOwner,extractor:options.assistantCapture,openAI:options.openAIAssistant});
+   if(assistantResponse)return assistantResponse;
    if(url.pathname===recentMemosPath){
     const origin=request.headers.get('origin'),site=request.headers.get('sec-fetch-site');
     if(request.headers.has('authorization')||origin!==null&&origin!==new URL(options.config.baseURL).origin||site==='cross-site'||site==='same-site')

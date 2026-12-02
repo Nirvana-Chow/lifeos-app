@@ -1,0 +1,41 @@
+.floating:global([data-slot='button']) {
+  position: fixed;
+  inset-inline-end: max(1rem, env(safe-area-inset-right));
+  inset-block-end: max(1rem, env(safe-area-inset-bottom));
+  z-index: 35;
+  border-radius: 50%;
+  inline-size: 3rem;
+  block-size: 3rem;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 16%);
+}
+
+.dialog {
+  max-block-size: calc(var(--lo-keyboard-height, 100dvh) - 2rem);
+  top: calc(var(--lo-keyboard-top, 0px) + var(--lo-keyboard-height, 100dvh) / 2);
+  overflow: auto;
+}
+
+.heading { text-align: start; }
+.field { display: grid; gap: 0.5rem; font-size: 0.875rem; }
+.field textarea {
+  inline-size: 100%;
+  min-block-size: 5.5rem;
+  max-block-size: 46vh;
+  resize: vertical;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  color: var(--foreground);
+  padding: 0.625rem 0.75rem;
+  font: inherit;
+  font-size: 1rem;
+}
+.field textarea:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.preview { display: grid; gap: 0.25rem; overflow-wrap: anywhere; }
+.preview p { white-space: pre-wrap; }
+.actions { display: flex; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap; }
+
+:global(html[data-lifeos-workspace-layout='mobile']) .header:global([data-slot='button']) { display: none; }
+@media (max-width: 850px) {
+  :global(html:not([data-lifeos-workspace-layout='desktop'])) .header:global([data-slot='button']) { display: none; }
+}

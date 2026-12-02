@@ -66,6 +66,7 @@ import {WorkspaceLayoutSettings, WorkspaceLayoutToggle} from "../workbench/works
 import {CategoryGrid} from "./category-grid";
 import {CollapseSidebarIcon,ExpandSidebarIcon,OpenNavigationIcon,SearchNavigationIcon,SettingsNavigationIcon,TodoNavigationIcon} from '../workbench/navigation-icons';
 import {useOwnerModules,OwnerModuleLinks} from './owner-module-navigation';
+import {WebAssistantHeaderButton} from '../web-assistant/web-assistant';
 import {PersonalSearchDialogTrigger} from '../personal-search/dialog';
 import {OwnerReleaseNotice} from './owner-release-notice';
 import {LogoutButton} from '../personal-candidate/privacy';
@@ -931,6 +932,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
         </Button>
         {moduleSwitch()}
         <div className="lo-header-actions">
+          <WebAssistantHeaderButton />
           {props.desktopNavigation && <WorkspaceLayoutToggle className={`lo-icon-button ${workspaceStyles.layoutToggle}`}/>}
           <Button variant="ghost" size="icon" className="lo-icon-button" aria-label="打开设置" title="设置"
             data-workspace-nav onClick={()=>openSettings()}><SettingsNavigationIcon/></Button>

@@ -7,6 +7,7 @@ import {Button} from '../ui-review/ui/button';
 import {Dialog,DialogContent,DialogTitle,DialogDescription} from '../ui-review/ui/dialog';
 import type {FinanceDraft} from '../platform/domain';
 import type {FinanceBinding,FinanceSnapshot,PersonalFinanceEntry,PersonalFinanceStatus} from './contracts';
+import {AccountFlowDiagram} from './account-flow';
 import {RecordedFlowDiagram} from './recorded-flow';
 import {financeAmountMinor,financeKindLabels,formatFinanceAmount,summarizeFinance} from './domain';
 import {clearPersonalFinanceCommand,freezePersonalFinanceCommand,isRejectedPersonalFinanceCommand,keepPersonalFinanceCommand,PersonalFinanceClientError,readPersonalFinanceCommand,readPersonalFinanceHistory,readPersonalFinanceRecord,readPersonalFinanceSnapshot,readPersonalFinanceStatus,sendPersonalFinanceCommand,type PersonalFinanceCommand} from './client';
@@ -26,6 +27,7 @@ export function PersonalFinanceWorkbench({navigationGuard}:{navigationGuard?:{cu
  const [search,setSearch]=useState(''),[kind,setKind]=useState('all'),[view,setView]=useState<'transactions'|'accounts'>('transactions'),[rowEstimate,setRowEstimate]=useState(52);
  const [repaymentReview,setRepaymentReview]=useState<{scope:string;accountRef:string}|null>(null);
  const repaymentButton=useRef<HTMLButtonElement>(null),repaymentHeading=useRef<HTMLHeadingElement>(null),repaymentFilter=useRef<HTMLSelectElement>(null);
+ const flowTrigger=useRef<HTMLButtonElement|null>(null);
  const repaymentFocus=useRef<'filter'|'summary'|null>(null);
  const generation=useRef(0),saving=useRef(false),bindingRef=useRef<string|null>(null),editorRef=useRef(editor),pendingRef=useRef(pending);editorRef.current=editor;pendingRef.current=pending;
  const owner=status?.configured?{ownerId:status.ownerId,spaceId:status.spaceId}:null,scope=owner?scopeOf(owner):null;
@@ -59,11 +61,11 @@ export function PersonalFinanceWorkbench({navigationGuard}:{navigationGuard?:{cu
    repaymentFocus.current==='summary'?(repaymentButton.current??repaymentHeading.current):null;
   if(target){repaymentFocus.current=null;target.focus();}
  },[review]);
- async function open(record:PersonalFinanceEntry|null){
+ async function open(record:PersonalFinanceEntry|null,trigger?:HTMLButtonElement){
   if(!owner||!shown||locked||!canLeave())return;setError('');setNotice('');const token=generation.current;
   if(!record){const fields=fresh();setEditor({scope:scope!,record:null,fields,amount:'',initial:fingerprint(fields,''),history:null});return;}
   setBusy(true);
-  try{const before=await readPersonalFinanceStatus(fetch);if(!before.configured||scopeOf(before)!==scope)throw new PersonalFinanceClientError('私人空间已变化。',403);const [current,history]=await Promise.all([readPersonalFinanceRecord(fetch,owner,record.id),readPersonalFinanceHistory(fetch,owner,record.id)]);const after=await readPersonalFinanceStatus(fetch);if(!after.configured||scopeOf(after)!==scope)throw new PersonalFinanceClientError('私人空间已变化。',403);if(token!==generation.current)return;const fields=structuredClone(current.fields),amount=formatFinanceAmount(fields.amountMinor);setEditor({scope:scope!,record:current,fields,amount,initial:fingerprint(fields,amount),history});}
+  try{const before=await readPersonalFinanceStatus(fetch);if(!before.configured||scopeOf(before)!==scope)throw new PersonalFinanceClientError('私人空间已变化。',403);const [current,history]=await Promise.all([readPersonalFinanceRecord(fetch,owner,record.id),readPersonalFinanceHistory(fetch,owner,record.id)]);const after=await readPersonalFinanceStatus(fetch);if(!after.configured||scopeOf(after)!==scope)throw new PersonalFinanceClientError('私人空间已变化。',403);if(token!==generation.current)return;const fields=structuredClone(current.fields),amount=formatFinanceAmount(fields.amountMinor);flowTrigger.current=trigger??null;setEditor({scope:scope!,record:current,fields,amount,initial:fingerprint(fields,amount),history});}
   catch(cause){if(token===generation.current)setError(message(cause));}finally{setBusy(false);}
  }
  function close(){if(busy)return;if(shownPending){setEditor(null);return;}if(canLeave())setEditor(null);}
@@ -142,12 +144,7 @@ export function PersonalFinanceWorkbench({navigationGuard}:{navigationGuard?:{cu
       netExpense={BigInt(shown.summary.netExpenseMinor)} difference={BigInt(shown.summary.netRecordedIncomeMinor)}/>
     </> : <p className={s.muted}>暂无已记录流水可绘制。</p>}
    </section>
-   <section aria-label="账户间转账">
-    <h3>账户间转账</h3>
-    {shown.summary.byKind.transfer.count > 0
-     ? <p>已记录 {shown.summary.byKind.transfer.count} 笔 · 转出与转入各 CNY {formatFinanceAmount(shown.summary.byKind.transfer.totalMinor)} · 不计入收入或支出</p>
-     : <p className={s.muted}>已读取流水中暂无账户间转账。</p>}
-   </section>
+   <AccountFlowDiagram key={scope} snapshot={shown} locked={locked} onOpen={open}/>
    <section aria-label="还款">
     <h3 ref={repaymentHeading} tabIndex={-1}>还款</h3>
     {shown.summary.byKind.repayment.count > 0
@@ -186,7 +183,7 @@ export function PersonalFinanceWorkbench({navigationGuard}:{navigationGuard?:{cu
      :<div key={review?'repayment':'ledger'} className={s.table} data-personal-finance-grid="reui"><DataGridContainer><DataGrid table={table} recordCount={entries.length} i18n={{labels:{empty:'没有符合筛选条件的流水'}}} tableLayout={{width:'fixed',headerSticky:true,columnsResizable:true,cellSelection:false}}><DataGridTableVirtual height="100%" estimateSize={rowEstimate} overscan={8}/></DataGrid></DataGridContainer></div>}
    </>:<div className={s.referenceGrid}><section><h3>已使用的账户引用</h3><p className={s.muted}>仅来自已保存流水，未据此推算余额。</p>{shown.accounts.length?<ul>{shown.accounts.map(account=><li key={account.reference}><span>{account.reference}</span><span className={s.muted}>余额未知</span></li>)}</ul>:<p className={s.emptySmall}>尚未填写账户引用。</p>}</section><section><h3>已使用的分类</h3>{shown.categories.length?<ul>{shown.categories.map(category=><li key={category}><span>{category}</span><span className={s.muted}>{shown.entries.filter(entry=>entry.fields.category===category).length} 笔</span></li>)}</ul>:<p className={s.emptySmall}>尚未填写分类。</p>}</section></div>}
   </>}
-  <Dialog open={!!shownEditor} onOpenChange={open=>{if(!open)close();}}><DialogContent className={s.editor} showCloseButton={false} onEscapeKeyDown={event=>{if(busy)event.preventDefault();}} onPointerDownOutside={event=>{event.preventDefault();close();}} onCloseAutoFocus={event=>{if(repaymentFilter.current){event.preventDefault();repaymentFilter.current.focus();}}} aria-describedby="finance-editor-description">
+  <Dialog open={!!shownEditor} onOpenChange={open=>{if(!open)close();}}><DialogContent className={s.editor} showCloseButton={false} onEscapeKeyDown={event=>{if(busy)event.preventDefault();}} onPointerDownOutside={event=>{event.preventDefault();close();}} onCloseAutoFocus={event=>{const trigger=flowTrigger.current;flowTrigger.current=null;if(trigger?.isConnected){event.preventDefault();trigger.focus();}else if(repaymentFilter.current){event.preventDefault();repaymentFilter.current.focus();}}} aria-describedby="finance-editor-description">
    <header><div><DialogTitle>{shownPending?shownRejected?'这笔流水未保存':'待确认的流水':shownEditor?.record?'流水详情':'记一笔'}</DialogTitle><DialogDescription id="finance-editor-description">明确金额与日期。保存后重新读取同一记录。</DialogDescription></div><Button variant="ghost" disabled={busy} onClick={close}>关闭</Button></header>
    {shownEditor&&fields&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={locked||!writable}>
     <div className={s.formRow}><label>流水类型<select value={fields.kind} onChange={event=>edit({kind:event.target.value as FinanceDraft['kind'],originalEntryId:null})}>{Object.entries(financeKindLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label><label>金额（元 · CNY）<input autoFocus required inputMode="decimal" value={shownEditor.amount} placeholder="0.00" onChange={event=>setEditor(current=>current?{...current,amount:event.target.value}:current)}/></label></div>
