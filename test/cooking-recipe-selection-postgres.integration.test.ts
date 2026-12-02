@@ -23,9 +23,9 @@ test('OPT-IN isolated PostgreSQL 17.11 qualifies native recipe selections and th
   const {betterAuth} = await import('better-auth');
   const {apiKey, defaultKeyHasher} = await import('@better-auth/api-key');
   const {createAgentHandler} = await import('../src/agent-api/http.ts');
-  const {readCurrentAgentGrant} = await import('../src/agent-api/runtime.ts');
+  const {agentOperationAvailable, readCurrentAgentGrant} = await import('../src/agent-api/runtime.ts');
   const {recipeSelectionFenceReady} = await import('../src/cooking/recipe-selection-permission.ts');
-  const {createPersonalPlatformHandler} = await import('../src/personal-candidate/runtime-http.ts');
+  const {createPersonalPlatformHandler, requirePersonalBusinessWrite} = await import('../src/personal-candidate/runtime-http.ts');
   const {PostgresPlatformRepository, verifyRestrictedPool} = await import('../src/platform/postgres.ts');
   const {DraftService} = await import('../src/platform/service.ts');
   const {RecordWindowService} = await import('../src/platform/window-service.ts');
@@ -56,7 +56,8 @@ test('OPT-IN isolated PostgreSQL 17.11 qualifies native recipe selections and th
   const agentPath = '/api/platform/agent';
   const collectionPath = agentPath + '/v1/recipe-selections';
   const config = {ownerId, ownerEmail, spaceId, databaseName: database, allowedTypes: ['todo', 'journal'],
-    cookingEnabled: true, recipeSelectionEnabled: true, approval: 'personal-manual-v1', baseURL} as const;
+    cookingEnabled: true, recipeSelectionEnabled: true, businessWriteMode: 'owner-managed',
+    approval: 'personal-manual-v1', baseURL} as const;
   const modules = {organization: false, classification: false, recipeSelection: true} as const;
   const sql = (file: string) => readFileSync(new URL('../db/' + file, import.meta.url), 'utf8');
 
@@ -97,7 +98,8 @@ test('OPT-IN isolated PostgreSQL 17.11 qualifies native recipe selections and th
     const repository = new PostgresPlatformRepository(runtime as SqlPool, true, true, modules, false, true);
     const native = (enabled = true) => createPersonalPlatformHandler({
       config: enabled ? config : {...config, recipeSelectionEnabled: undefined}, repository, storageVerified: true,
-      sessions: {read: async () => ({userId: ownerId, email: ownerEmail})}, assertWritable: async () => {},
+      sessions: {read: async () => ({userId: ownerId, email: ownerEmail})},
+      assertWritable: async () => requirePersonalBusinessWrite(config, ''),
     });
     const nativeGet = (path: string, enabled = true) => native(enabled)(new Request(baseURL + path, {headers: {host}}));
     const nativePut = (id: string, selected: boolean, expectedRevision: number | null, key = randomUUID(),
@@ -188,14 +190,18 @@ test('OPT-IN isolated PostgreSQL 17.11 qualifies native recipe selections and th
       database: verifier, logger: {disabled: true}, telemetry: {enabled: false},
       plugins: [apiKey({enableSessionForAPIKeys: false, enableMetadata: true, startingCharactersConfig: {shouldStore: false}})]});
     const readGrant = (id: string) => readCurrentAgentGrant(verifier, id, undefined, false, false, false, true);
-    const agent = (enabled = true) => createAgentHandler({config: enabled ? config : {...config, recipeSelectionEnabled: undefined},
-      repository, modules, enabled: true, fenceWrites: true,
-      mountPath: agentPath, recipeSelectionReady: () => recipeSelectionFenceReady(runtime),
-      assertWritable: async () => {}, readCurrentGrant: readGrant,
-      verify: async token => {
-        const response = await auth.api.verifyApiKey({body: {key: token}});
-        return response.valid && response.key ? readGrant(response.key.id) : null;
-      }});
+    const agent = (enabled = true) => {
+      const selectedConfig = enabled ? config : {...config, recipeSelectionEnabled: undefined};
+      return createAgentHandler({config: selectedConfig, repository, modules, enabled: true, fenceWrites: true,
+        mountPath: agentPath, recipeSelectionReady: () => recipeSelectionFenceReady(runtime),
+        operationAvailable: id => agentOperationAvailable(id, selectedConfig, true, modules),
+        assertWritable: async () => requirePersonalBusinessWrite(selectedConfig, ''),
+        readCurrentGrant: readGrant,
+        verify: async token => {
+          const response = await auth.api.verifyApiKey({body: {key: token}});
+          return response.valid && response.key ? readGrant(response.key.id) : null;
+        }});
+    };
     const sendAgent = (token: string, path: string, method = 'GET', body?: object, key = randomUUID(), enabled = true) =>
       agent(enabled)(new Request(baseURL + path, {method, headers: {host, origin: baseURL, authorization: 'Bearer ' + token,
         'content-type': 'application/json', 'idempotency-key': key}, ...(body ? {body: JSON.stringify(body)} : {})}));
