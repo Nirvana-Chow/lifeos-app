@@ -299,3 +299,7 @@ Continue [Issue #9](https://github.com/Nirvana-Chow/lifeos-app/issues/9) under t
 ### Cooking subpage return (LO-COOK-001)
 
 Continue [Issue #45](https://github.com/Nirvana-Chow/lifeos-app/issues/45) under the existing 1.2/3.1/3.2. Recipe detail, cooking history and recipe collection use their existing direct return to the recipe catalog. The catalog root retains its workspace exit. With the ordinary cooking log open, verify that rejecting the catalog navigation keeps unsaved input and issues no POST. Accepting navigation returns directly to the catalog. In-flight or unknown saves remain on the log and retain the original request. Production readback and owner acceptance remain open.
+
+### Diary and Memo timeline (LO-JOURNAL-001 / LO-TIMELINE-001)
+
+Continue [Issue #6](https://github.com/Nirvana-Chow/lifeos-app/issues/6) and [Issue #8](https://github.com/Nirvana-Chow/lifeos-app/issues/8) under 1.2/3.1/3.2. Records offers a time-ordered view of the already verified Diary and Memo snapshot alongside its current calendar. Use the existing Beijing date boundary and stable identity ordering. Keep undated records separate and exclude unchecked classifications. Verify that older authorized rows remain reachable through local expansion, opening the original and returning preserves context, and revocation hides previously displayed records. Calendar date and period are retained over view switching. No new fetch is necessary for switching or expansion. The separate Diary gallery, production readback and owner acceptance remain open.
