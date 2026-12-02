@@ -125,3 +125,76 @@ test('Cooking scope wrapper and real session retain post-commit 401 through the 
  assert.deepEqual(f.requests[1],f.requests[0]);assert.equal(f.repository.rows.size,1);
  assert.equal(f.repository.receipts.size,1);assert.equal(f.repository.historyRows.length,1);
 });
+
+test('a known todo receipt survives reload and an unverified GET never authorizes repeat POST',async()=>{
+ const repository=new MemoryPort(),storage=store(),requests:string[]=[];
+ const handler=createPersonalPlatformHandler({repository,config,storageVerified:true,
+  sessions:{read:async()=>owner},assertWritable:async()=>{}});
+ let miss:401|403|404|503|null=503;
+ const fetcher:PersonalFetch=async(input,init)=>{
+  const url=new URL(String(input),baseURL);
+  const headers=new Headers(init?.headers);headers.set('host',url.host);headers.set('origin',baseURL);
+  requests.push((init?.method??'GET')+' '+url.pathname.split('/').at(-1));
+  if(!init?.method&&miss&&url.pathname.includes('/todo/'))return Response.json({}, {status:miss});
+  return handler(new Request(url,{...init,headers}));
+ };
+ const command=makePersonalCommand(binding,'todo',null,{title:'Synthetic committed todo',notes:'',dueOn:null,status:'open'},'synthetic-known-todo-receipt',true);
+ const resume=()=>new PersonalMutationSession({binding,storage:storage.port,fetcher,verifyReadback:true});
+ const first=resume();await first.submit(command);
+ const [id]=repository.rows.keys();assert.ok(id);
+ assert.deepEqual(requests,['POST todo','GET '+id]);
+ assert.deepEqual(JSON.parse(storage.values.get(storageKey)!),command);
+ miss=404;requests.length=0;
+ await first.retry();
+ assert.deepEqual(requests,['GET '+id]);assert.equal(first.getSnapshot().phase,'uncertain');
+ for(const rejection of [401,403] as const){
+  miss=rejection;requests.length=0;
+  const held=resume();await held.retry();
+  assert.deepEqual(requests,['GET '+id]);assert.equal(held.getSnapshot().phase,'uncertain');
+  assert.equal(held.getSnapshot().saved,null);
+  assert.deepEqual(held.getSnapshot().pending,command);
+ }
+ miss=null;requests.length=0;
+ const settled=resume();await settled.retry();
+ assert.deepEqual(requests,['GET '+id,'GET status']);
+ assert.equal(settled.getSnapshot().saved?.id,id);
+ assert.equal(repository.events.length,1);assert.equal(storage.values.size,0);
+});
+
+test('a lost todo POST response replays the original bytes and key before GET of its original ID',async()=>{
+ const repository=new MemoryPort(),storage=store();
+ const handler=createPersonalPlatformHandler({repository,config,storageVerified:true,
+  sessions:{read:async()=>owner},assertWritable:async()=>{}});
+ const requests:{method:string;path:string;key:string|null;body:string|undefined}[]=[];
+ let loseResponse=true;
+ const fetcher:PersonalFetch=async(input,init)=>{
+  const url=new URL(String(input),baseURL),headers=new Headers(init?.headers);
+  headers.set('host',url.host);headers.set('origin',baseURL);
+  const method=init?.method??'GET';
+  requests.push({method,path:url.pathname,key:headers.get('idempotency-key'),body:init?.body?.toString()});
+  const response=await handler(new Request(url,{...init,headers}));
+  if(method==='POST'&&loseResponse){loseResponse=false;throw Error('Synthetic lost create response');}
+  return response;
+ };
+ const command=makePersonalCommand(binding,'todo',null,{title:'Synthetic lost response',notes:'Original body',dueOn:null,status:'open'},'synthetic-lost-todo-response',true);
+ const resume=()=>new PersonalMutationSession({binding,storage:storage.port,fetcher,verifyReadback:true});
+
+ const first=resume();await first.submit(command);
+ assert.equal(first.getSnapshot().phase,'uncertain');
+ const [id]=repository.rows.keys();
+ assert.ok(id);
+ assert.deepEqual(requests,[{method:'POST',path:'/api/platform/personal/todo',key:command.key,body:JSON.stringify(command.body)}]);
+ assert.deepEqual(JSON.parse(storage.values.get(storageKey)!),command);
+
+ const retry=resume();await retry.retry();
+ assert.deepEqual(requests.slice(1),[
+  requests[0],
+  {method:'GET',path:'/api/platform/personal/todo/'+id,key:null,body:undefined},
+  {method:'GET',path:'/api/platform/personal/status',key:null,body:undefined},
+ ]);
+ assert.equal(retry.getSnapshot().phase,'saved');
+ assert.equal(retry.getSnapshot().observed?.id,id);
+ assert.equal(repository.rows.size,1);
+ assert.equal(repository.events.length,1);
+ assert.equal(storage.values.size,0);
+});
