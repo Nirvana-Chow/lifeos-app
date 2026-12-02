@@ -1072,6 +1072,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
           {page === "overview" && <DailyOverview
             key={verifiedPrivateScope??retainedPrivateScope??'overview-unverified'} scope={verifiedPrivateScope??null}
             state={state} showTasks={showPrivateRequirements}
+            checking={ownerModules.checking} readRevision={ownerModules.readRevision} canAddThought={ownerModules.canAddThought}
             scheduleHref={ownerModules.scope===verifiedPrivateScope ? ownerModules.links.find(link=>link.id==='calendar')?.href : undefined}
             journalHref={ownerModules.scope===verifiedPrivateScope ? ownerModules.links.find(link=>link.id==='journal')?.href : undefined}
             onTasks={()=>navigate('tasks')}

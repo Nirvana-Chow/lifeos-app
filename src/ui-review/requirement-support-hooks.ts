@@ -5,7 +5,7 @@ import type {RequirementBinding} from '../requirements-candidate/client';
 export type SupportOwner=RequirementBinding&{writable:boolean;requirementsEnabled:boolean;requirementSupportEnabled:boolean};
 const idle:SupportMutationState={phase:'idle',pending:null,observed:null,error:''};
 const noSubscribe=()=>()=>{};
-export async function supportJSON(path:string){const response=await fetch('/api/platform/personal/'+path,{credentials:'same-origin',cache:'no-store'}),value=await response.json();if(!response.ok)throw Error(response.status===401||response.status===403?'请恢复本人登录后重试。':typeof value?.error?.message==='string'?value.error.message:'读取暂不可用，请稍后刷新。');return value;}
+export async function supportJSON(path:string,signal?:AbortSignal){const response=await fetch('/api/platform/personal/'+path,{credentials:'same-origin',cache:'no-store',...(signal?{signal}:{})}),value=await response.json();if(!response.ok)throw Error(response.status===401||response.status===403?'请恢复本人登录后重试。':typeof value?.error?.message==='string'?value.error.message:'读取暂不可用，请稍后刷新。');return value;}
 export function useSupportOwner(){
  const [owner,setOwner]=useState<SupportOwner|null>(null),[error,setError]=useState(''),[session,setSession]=useState<SupportMutationSession|null>(null);
  const binding=useRef<string|null>(null),writer=useRef<SupportMutationSession|null>(null),writerKey=useRef<string|null>(null),epoch=useRef(0);
