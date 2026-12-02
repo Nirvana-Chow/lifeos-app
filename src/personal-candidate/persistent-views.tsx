@@ -1,10 +1,10 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { PublicEntry } from '../platform/contracts';
 import { projectRows, taskStats } from './projection';
-import { resources } from '../component-review/resources';
+import { RecordStatusChart } from './record-status-chart';
 import { RecordGrid } from '../ui-review/record-grid';
 import s from '../component-review/workspace.module.css';
 
@@ -17,48 +17,11 @@ export function PersistentViews({ entries, spaceId, layoutOnly = false, navigati
 }) {
   const [domain, setDomain] = useState('全部');
   const [kind, setKind] = useState('全部');
-  const [error, setError] = useState('');
-  const [themeRevision, setThemeRevision] = useState(0);
-  const chart = useRef<HTMLDivElement>(null);
   const rows = useMemo(() => projectRows(entries, spaceId, new Date().toLocaleDateString('sv-SE')), [entries, spaceId]);
   const filtered = useMemo(() => rows.filter(row =>
     (domain === '全部' || (row.domainId ?? '__unclassified__') === domain) && (kind === '全部' || row.kind === kind)), [rows, domain, kind]);
   const stats = taskStats(filtered);
   const RecordLink = documentNavigation ? 'a' : Link;
-
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision(value => value + 1));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-lifeos-theme'] });
-    return () => observer.disconnect();
-  }, []);
-  useEffect(() => {
-    let cancelled = false;
-    const scope = resources();
-    setError('');
-    void Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers')])
-      .then(([e, c, components, renderers]) => {
-        if (cancelled || !chart.current) return;
-        e.use([c.PieChart, components.TooltipComponent, components.LegendComponent, components.AriaComponent, renderers.SVGRenderer]);
-        const color = getComputedStyle(chart.current).color;
-        const channels = (color.match(/\d+(?:\.\d+)?/g) ?? []).slice(0, 3).map(Number);
-        const dark = channels.length === 3 ? (channels[0] + channels[1] + channels[2]) / 3 > 128 : document.documentElement.dataset.lifeosTheme === 'dark';
-        const graph = e.init(chart.current, dark ? 'dark' : undefined, { renderer: 'svg' });
-        scope.add(() => graph.dispose());
-        graph.setOption({
-          aria: { enabled: true }, tooltip: { trigger: 'item' }, legend: { bottom: 0 },
-          series: [{ type: 'pie', radius: ['35%', '60%'], data: stats.total ? [
-            { name: '已完成', value: stats.done }, { name: '未完成', value: stats.open }, { name: '已取消', value: stats.cancelled },
-          ] : [] }],
-        });
-        const observer = new ResizeObserver(() => graph.resize());
-        scope.add(() => observer.disconnect());
-        observer.observe(chart.current);
-      }).catch(() => {
-        scope.release();
-        if (!cancelled) setError('图表组件加载失败，仍可查看同源卡片。');
-      });
-    return () => { cancelled = true; scope.release(); };
-  }, [stats.open, stats.done, stats.cancelled, stats.total, themeRevision]);
 
   return (
     <section className={s.panel}>
@@ -76,8 +39,7 @@ export function PersistentViews({ entries, spaceId, layoutOnly = false, navigati
       </div>
       <p aria-live="polite">{stats.done} 已完成 · {stats.open} 未完成 · {stats.cancelled} 已取消 · {stats.overdue} 逾期 · {stats.total} 项任务</p>
       <p>逾期是未完成的子集；项目状态独立维护。表格、图表和卡片共用相同记录 ID 和修订。</p>
-      <div className={s.chart} ref={chart} aria-label="ECharts 持久化记录统计" />
-      {error && <p role="alert">{error}</p>}
+      <RecordStatusChart stats={stats} className={s.chart} />
       <div className={s.desktop}><h3>ReUI 同源表格</h3><RecordGrid rows={filtered} projection="persistent" /></div>
       <div className={s.cards}>{filtered.map(row => (
         <article key={row.id}>

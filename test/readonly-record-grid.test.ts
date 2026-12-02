@@ -76,7 +76,9 @@ test('persisted projection renders real readonly grid with original ids, fixed c
   assert.equal(table.getRowModel().rows.find((row: any) => row.id === 'todo-a').getValue('project'), 'B project');
   assert.match(html, /href="\/personal\/edit\?type=project&amp;id=project-b"/);
   assert.match(html, /下一步：Walk/);
-  assert.match(html, /ECharts 持久化记录统计/);
+  assert.match(html, /data-slot="chart"/);
+  assert.match(html, /aria-label="待办状态统计"/);
+  assert.match(html, /--color-open:var\(--primary\)/);
   assert.equal(table.options.onCellsChange, undefined);
 });
 
