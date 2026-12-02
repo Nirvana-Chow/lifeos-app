@@ -914,8 +914,16 @@ test('OPT-IN feedback dirty and uncertain state guards settings links and docume
  await page.goBack({waitUntil:'domcontentloaded'});await expect(original).toBeEnabled();
  // Exercise the privacy recheck required when a document returns from bfcache.
  const privacyRead=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/platform/status');
- await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+ await page.evaluate(()=>{
+  window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+  window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+ });
  assert.equal((await privacyRead).status(),200,'restored synthetic owner passes the fresh platform privacy check');
+ // The feedback controller independently clears its owner binding on pagehide
+ // and rechecks the current owner when the restored document regains focus.
+ const feedbackOwnerRead=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/platform/personal/status');
+ await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+ assert.equal((await feedbackOwnerRead).status(),200);
  await expect(page).toHaveURL(origin+'/personal/requirements/feedback');await expect(original).toBeEnabled();await original.fill('Synthetic unsaved feedback');
  // Exercise delegated same-origin navigation without restoring a hidden navigation link.
  await categories.evaluate(nav=>{

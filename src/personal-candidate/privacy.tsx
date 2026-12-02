@@ -25,12 +25,16 @@ export function PrivacyBoundary({children}:{children:ReactNode}){
    setPhase('checking');
    document.documentElement.style.visibility='hidden';
   };
-  const check=async(explicit=false)=>{
+  const check=async(trigger:'resume'|'requested'|'manual')=>{
    // Browsers can report both visibilitychange and pageshow for one return.
-   if(document.visibilityState==='hidden'||ownerRead||(!explicit&&checkedThisResume))return;
+   if(document.visibilityState==='hidden'||(trigger==='resume'&&checkedThisResume))return;
+   if(ownerRead){
+    if(trigger!=='requested')return;
+    abortOwnerRead();
+   }
    checkedThisResume=true;
-   const taskPage=explicit&&window.location.pathname==='/personal'?window.location.href:null;
-   const token=generation,read=new AbortController();
+   const taskPage=trigger==='manual'&&window.location.pathname==='/personal'?window.location.href:null;
+   const token=++generation,read=new AbortController();
    ownerRead=read;
    setPhase('checking');
    const result=await checkOwnerPageAccess((input,init)=>fetch(input,{
@@ -44,9 +48,11 @@ export function PrivacyBoundary({children}:{children:ReactNode}){
    document.documentElement.style.visibility='';
    setPhase('active');
   };
-  const pageShow=()=>void check();
-  const visibility=()=>{if(document.visibilityState==='hidden')hide();else pageShow();};
-  retry.current=()=>void check(true);
+  // The record editor dispatches a plain Event to request a new check after
+  // authorization failures. Native PageTransitionEvents mark a resume.
+  const pageShow=(event?:Event)=>void check(event&& !('persisted' in event)?'requested':'resume');
+  const visibility=()=>{if(document.visibilityState==='hidden')hide();else void check('resume');};
+  retry.current=()=>void check('manual');
   window.addEventListener('pagehide',hide);
   window.addEventListener('pageshow',pageShow);
   document.addEventListener('visibilitychange',visibility);

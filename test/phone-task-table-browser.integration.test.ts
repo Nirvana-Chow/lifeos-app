@@ -244,7 +244,10 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
      assert.equal(response.status(),status);
      statuses.push(response.status());
     };
-    const pageshow=()=>page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow')));
+    const pageshow=()=>page.evaluate(()=>{
+     window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+     window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+    });
     await recheck(200,pageshow);
     await expect(grid).toBeVisible();
     await expect(grid.getByText(task.draft.title,{exact:true})).toBeVisible();

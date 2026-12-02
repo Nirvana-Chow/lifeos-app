@@ -25,12 +25,12 @@ test('background and BFCache conceal without unmounting the editor; only fresh o
 
 test('one owner check per foreground return, with a fresh explicit retry and cancellation on hide or unmount',async()=>{
  let phase='active',setup:()=>()=>void,redirect='',todoRefreshes=0;
- const listeners:Record<string,()=>void>={};
+ const listeners:Record<string,(event?:Event)=>void>={};
  const calls:Array<{signal:AbortSignal;resolve:(response:Response)=>void}>=[];
  const document={visibilityState:'visible',documentElement:{style:{visibility:''}},
-  addEventListener:(name:string,listener:()=>void)=>{listeners[name]=listener;},removeEventListener:()=>{}};
+  addEventListener:(name:string,listener:(event?:Event)=>void)=>{listeners[name]=listener;},removeEventListener:()=>{}};
  const window={location:{href:'https://fixture.invalid/personal?page=tasks',pathname:'/personal',replace:(path:string)=>{redirect=path;}},
-  addEventListener:(name:string,listener:()=>void)=>{listeners[name]=listener;},removeEventListener:()=>{},
+  addEventListener:(name:string,listener:(event?:Event)=>void)=>{listeners[name]=listener;},removeEventListener:()=>{},
   dispatchEvent:(event:Event)=>{assert.equal(event.type,'lifeos:task-workspace-owner-rechecked');todoRefreshes++;}};
  const retry={current:null as (()=>void)|null};
  const react={useState:()=>[phase,(value:string)=>{phase=value;}],useEffect:(effect:()=>()=>void)=>{setup=effect;},
@@ -46,27 +46,35 @@ test('one owner check per foreground return, with a fresh explicit retry and can
  module.exports.PrivacyBoundary({children:'synthetic editor'});
  const cleanup=setup!();
  const background=()=>{document.visibilityState='hidden';listeners.visibilitychange();};
- const resume=()=>{document.visibilityState='visible';listeners.visibilitychange();listeners.pageshow();};
+ const genuinePageShow=()=>listeners.pageshow(Object.assign(new Event('pageshow'),{persisted:true}));
+ const requestedPageShow=()=>listeners.pageshow(new Event('pageshow'));
+ const resume=()=>{document.visibilityState='visible';listeners.visibilitychange();genuinePageShow();};
  const settle=()=>new Promise(resolve=>setImmediate(resolve));
  background();resume();
  assert.equal(calls.length,1,'a paired visibilitychange and pageshow must share one current check');
  calls[0].resolve(Response.json({ok:true}));await settle();
  assert.equal(phase,'active');assert.equal(todoRefreshes,0);
- listeners.pageshow();assert.equal(calls.length,1,'a late duplicate does not start a second check');
+ genuinePageShow();assert.equal(calls.length,1,'a late duplicate does not start a second check');
+ requestedPageShow();assert.equal(calls.length,2,'an explicit record recheck still runs after the foreground check');
+ calls[1].resolve(Response.json({ok:true}));await settle();
+ assert.equal(phase,'active');assert.equal(todoRefreshes,0,'a record-triggered recheck does not refresh Todo');
 
- background();resume();assert.equal(calls.length,2);
- background();assert.equal(calls[1].signal.aborted,true);
- resume();assert.equal(calls.length,3);
- calls[1].resolve(Response.json({ok:true}));await settle();assert.equal(phase,'checking','old success cannot reveal current records');
- calls[2].resolve(new Response(null,{status:429}));await settle();assert.equal(phase,'unavailable');assert.equal(todoRefreshes,0);
+ background();resume();assert.equal(calls.length,3);
+ requestedPageShow();assert.equal(calls[2].signal.aborted,true,'record recheck must supersede the in-flight check');
+ assert.equal(calls.length,4);
+ background();assert.equal(calls[3].signal.aborted,true);
+ resume();assert.equal(calls.length,5);
+ calls[2].resolve(Response.json({ok:true}));calls[3].resolve(Response.json({ok:true}));await settle();
+ assert.equal(phase,'checking','old success cannot reveal current records');
+ calls[4].resolve(new Response(null,{status:429}));await settle();assert.equal(phase,'unavailable');assert.equal(todoRefreshes,0);
  assert.equal(document.documentElement.style.visibility,'hidden');
- retry.current!();assert.equal(calls.length,4);
- calls[3].resolve(Response.json({ok:true}));await settle();assert.equal(phase,'active');assert.equal(todoRefreshes,1);
+ retry.current!();assert.equal(calls.length,6);
+ calls[5].resolve(Response.json({ok:true}));await settle();assert.equal(phase,'active');assert.equal(todoRefreshes,1);
 
- background();resume();assert.equal(calls.length,5);
- calls[4].resolve(new Response(null,{status:403}));await settle();assert.equal(redirect,'/login');assert.equal(phase,'checking');
+ background();resume();assert.equal(calls.length,7);
+ calls[6].resolve(new Response(null,{status:403}));await settle();assert.equal(redirect,'/login');assert.equal(phase,'checking');
  assert.equal(document.documentElement.style.visibility,'hidden');
- background();resume();assert.equal(calls.length,6);
- cleanup();assert.equal(calls[5].signal.aborted,true);assert.equal(retry.current,null);
- calls[5].resolve(Response.json({ok:true}));await settle();assert.equal(phase,'checking','unmounted reads cannot reveal records');
+ background();resume();assert.equal(calls.length,8);
+ cleanup();assert.equal(calls[7].signal.aborted,true);assert.equal(retry.current,null);
+ calls[7].resolve(Response.json({ok:true}));await settle();assert.equal(phase,'checking','unmounted reads cannot reveal records');
 });
