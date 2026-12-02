@@ -31,29 +31,28 @@
     {
       "derivedFrom": "web/src/pages/Calendar.tsx",
       "localPath": "src/personal-health/xunji-log/calendar.tsx",
-      "sha256": "97843407e8fc79122ec1d7ef12dcd3b1772ac4617f37f97af69a5c2ad45aa737",
+      "sha256": "e0ce3061223bead21e0c28a154884912152cfb077ad7bc317f850d715b816546",
       "changes": [
-        "Copied the original Calendar implementation and adapted its daily cells, trainedDates, openDay, heatmap click handler, metric controls, native calendar/visualMap/heatmap options and recent table.",
-        "Replace upstream Analysis/DrillPanel with validated owner health records and a single existing onOpenRecord(id) callback; multi-record days preserve original titles for selection.",
+        "Adapt the upstream Calendar date ranges, metric controls, day selection and recent table.",
+        "Replace upstream Analysis/DrillPanel with validated owner health records and the existing onOpenRecord callback, passing the heatmap or day-list button so the detail dialog can restore focus. Multi-record days preserve original titles for selection.",
         "Keep plans separate, omit unsupported volume/calories/heart-rate fields, preserve source units/nulls and avoid absent-day zeros.",
         "Use native ReUI Button, existing semantic tokens and responsive calendar orientation; no second page h1 or source sync claims.",
-        "In the LifeOS exercise section, show recent completed records and the separate plan list before the heatmap and optional training-file analysis. The heatmap description names the recent-record list as another way to open details."
+        "Show the recent completed records and separate plan list before the heatmap and optional training-file analysis. Focus the multi-record day panel and restore focus to the date button when dismissed."
       ]
     },
     {
-      "derivedFrom": "web/src/components/Chart.tsx",
+      "derivedFrom": null,
       "localPath": "src/personal-health/xunji-log/chart.tsx",
-      "sha256": "261d9aae9aa3c0fd8910831d567a6bf188006434a3506645468248a151316c79",
+      "sha256": "3bf42577f1fb43bde4adffd768784e09f26eb29171802ecd6af80d3ee5d69354",
       "changes": [
-        "Retain upstream option/height/className/onEvents wrapper seam.",
-        "Replace echarts-for-react/Canvas with existing ECharts6.1.0 dynamic core/calendar/heatmap/visualMap/tooltip/ARIA/SVG modules.",
-        "Add native resize/theme/event lifecycle cleanup and accessible chart failure fallback that points to the named recent-record list; do not add upstream router or server."
+        "Render the heatmap on a native date grid with the LifeOS theme tokens, responsive week placement, an explicit intensity legend and native buttons for recorded dates.",
+        "The former ECharts runtime wrapper is retired. The original upstream wrapper is still retained as a source snapshot."
       ]
     },
     {
       "derivedFrom": null,
       "localPath": "src/personal-health/xunji-log/adapter.ts",
-      "sha256": "87b2dcff0b208271b4dce995a6c1a74bece80eb56736be83dfc52050672ed9a3",
+      "sha256": "a05f4d927fcc74b55e15ee4d5ce2df7879011c622d6eddc1252c40bb9266ada2",
       "changes": [
         "New narrow typed owner-record adapter; explicit calendar dates, completed versus planned, per-unit distance, unknown totals, range and exact id mapping."
       ]
@@ -61,14 +60,13 @@
     {
       "derivedFrom": null,
       "localPath": "src/personal-health/xunji-log/calendar.module.css",
-      "sha256": "47722bd90a50d63ce7480038b844629c9b957d5bf4eeaf115224b6d67d9004c4",
+      "sha256": "e3b8f3f32ebdfabf6e9587e2f29d6227c4f533d146b7352cdb87603b862b94b4",
       "changes": [
         "LifeOS token, native-control and responsive styling for the derivative only."
       ]
     }
   ],
   "existingRuntime": {
-    "echarts": "6.1.0",
     "react": "19.3.0"
   },
   "notImported": [

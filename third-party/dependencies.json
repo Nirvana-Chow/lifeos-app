@@ -2705,34 +2705,6 @@
       "licensePathsInPackage": []
     },
     {
-      "path": "node_modules/echarts",
-      "name": "echarts",
-      "version": "6.1.0",
-      "license": "Apache-2.0",
-      "source": "https://registry.npmjs.org/echarts/-/echarts-6.1.0.tgz",
-      "integrity": "sha512-q0yaFPggC9FUdsWH4blavRWFmxdrIodbkoKNAjJudAI6CA9gNPxHtV2RcZNEepZVlk4yvBYkOkbk6HIVpIyHZA==",
-      "development": false,
-      "optional": false,
-      "licensePathsInPackage": [
-        "LICENSE",
-        "NOTICE",
-        "licenses/LICENSE-d3"
-      ]
-    },
-    {
-      "path": "node_modules/echarts/node_modules/tslib",
-      "name": "tslib",
-      "version": "2.3.0",
-      "license": "0BSD",
-      "source": "https://registry.npmjs.org/tslib/-/tslib-2.3.0.tgz",
-      "integrity": "sha512-N82ooyxVNm6h1riLCoyS9e3fuJ3AMG2zIZs2Gd1ATcSFjSA23Q0fzjjZeh0jbJvWVDZ0cJT8yaNNaaXHzueNjg==",
-      "development": false,
-      "optional": false,
-      "licensePathsInPackage": [
-        "LICENSE.txt"
-      ]
-    },
-    {
       "path": "node_modules/emoji-regex",
       "name": "emoji-regex",
       "version": "8.0.0",
@@ -4357,32 +4329,6 @@
       "optional": false,
       "licensePathsInPackage": [
         "LICENSE"
-      ]
-    },
-    {
-      "path": "node_modules/zrender",
-      "name": "zrender",
-      "version": "6.1.0",
-      "license": "BSD-3-Clause",
-      "source": "https://registry.npmjs.org/zrender/-/zrender-6.1.0.tgz",
-      "integrity": "sha512-oEGMDB6pOP2S6OwRR4PdVv610zrjnA3Bh+JnSG12fYJlBKjtNAoEb5fSUoCOOINlH96I2fU38/A2UpRKs67xYQ==",
-      "development": false,
-      "optional": false,
-      "licensePathsInPackage": [
-        "LICENSE"
-      ]
-    },
-    {
-      "path": "node_modules/zrender/node_modules/tslib",
-      "name": "tslib",
-      "version": "2.3.0",
-      "license": "0BSD",
-      "source": "https://registry.npmjs.org/tslib/-/tslib-2.3.0.tgz",
-      "integrity": "sha512-N82ooyxVNm6h1riLCoyS9e3fuJ3AMG2zIZs2Gd1ATcSFjSA23Q0fzjjZeh0jbJvWVDZ0cJT8yaNNaaXHzueNjg==",
-      "development": false,
-      "optional": false,
-      "licensePathsInPackage": [
-        "LICENSE.txt"
       ]
     }
   ]

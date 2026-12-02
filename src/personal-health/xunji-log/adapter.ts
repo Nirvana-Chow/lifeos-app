@@ -33,9 +33,13 @@ export function trainingMetricValue(day:TrainingDay,metric:TrainingMetric):numbe
   return metric === 'sessions' ? day.sessions : metric === 'duration_min' ? day.duration_min : day.distances[metric === 'distance_km' ? 'km' : 'mi'] ?? null;
 }
 
-/** Retains the original Calendar's cell shape, but absent days are never manufactured. */
+/** Only recorded days carry a metric and can open details. */
 export function trainingCalendarCells(days:readonly TrainingDay[],metric:TrainingMetric) {
-  return days.map(day => ({date:day.date,value:trainingMetricValue(day,metric),label:day.date.slice(5),sessions:day.sessions}));
+  return days.map(day => ({
+    date:day.date,
+    value:trainingMetricValue(day,metric),
+    titles:day.records.map(row => row.title),
+  }));
 }
 
 export function trainingCalendarRange(data:TrainingCalendarData,range:string):{start:string;end:string}|null {
@@ -47,12 +51,4 @@ export function trainingCalendarRange(data:TrainingCalendarData,range:string):{s
 
 export function trainingDayRecordIds(data:TrainingCalendarData,date:string):string[] {
   return data.daily.find(day => day.date === date)?.records.map(row => row.id) ?? [];
-}
-
-export function trainingCalendarClickDate(params:unknown):string|null {
-  if (!params || typeof params !== 'object' || !('data' in params)) return null;
-  const raw = params.data;
-  const value = Array.isArray(raw) ? raw : raw && typeof raw === 'object' && 'value' in raw ? raw.value : null;
-  if (!Array.isArray(value)) return null;
-  try {return validateCalendarDate(value[0]);} catch {return null;}
 }

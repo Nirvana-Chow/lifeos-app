@@ -305,7 +305,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   if(type==='health')editorRef.current=null;
   setEditor(null);
  }
- async function open(entry:PublicEntry,exerciseMode?:'push'|'restore'){
+ async function open(entry:PublicEntry,exerciseMode?:'push'|'restore',healthTrigger?:HTMLButtonElement){
   if(!leave()||!current.current)return;
   const binding=keyOf(current.current),token=generation.current,url=window.location.href;
   if(exerciseMode)busyRef.current=true;
@@ -328,6 +328,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     exerciseTrigger.current=entry.id;
     exerciseDetail.current={id:entry.id,scope:binding,url};
    }
+   if(type==='health')editorTrigger.current=healthTrigger??null;
    const fields=recordFields(row,type);
    if(type==='journal'&&session.current?.getSnapshot().phase==='rejected')session.current.cancel();
    setEditor({entry:row,fields,initial:JSON.stringify(fields)});
@@ -519,7 +520,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   const entry=entries.find(entry=>entry.id===id);
   if(!entry)return;
   if(type==='media')editorTrigger.current=trigger??null;
-  void open(entry);
+  void open(entry,undefined,type==='health'?trigger:undefined);
  };
  const recordSummary=(value:RecordFields)=>type==='person'?personSummary(value.personal as PersonPersonal).join(' · ')||'—':type==='health'?healthSummary(value as HealthPersonalFields):type==='media'?mediaSummary(value.personal as MediaPersonal).join(' · '):type==='career'?careerSummary(value.personal as CareerPersonal).join(' · '):type==='portfolio'?portfolioSummary(value.personal as PersonalPortfolio).join(' · '):value.text.replace(/\s+/g,' ').slice(0,110);
  const columns:ColumnDef<typeof dataGridFeatures,PublicEntry>[]=[{id:'title',header:type==='person'?'姓名':compactHealth?'记录':'标题',size:280,minSize:180,meta:{fillWidth:true},cell:({row})=>{
@@ -610,13 +611,18 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     return;
    }
    if(type!=='health')return;
-   const id=exerciseTrigger.current;
-   if(!id)return;
+   const id=exerciseTrigger.current,trigger=editorTrigger.current;
+   if(!id&&!trigger)return;
    event.preventDefault();
    exerciseTrigger.current=null;
+   editorTrigger.current=null;
    requestAnimationFrame(()=>{
     if(editorRef.current)return;
-    root.current?.querySelector<HTMLElement>('[data-exercise-record="'+CSS.escape(id)+'"]')?.focus({preventScroll:true});
+    if(trigger?.isConnected&&!trigger.disabled){
+     trigger.focus({preventScroll:true});
+     return;
+    }
+    if(id)root.current?.querySelector<HTMLElement>('[data-exercise-record="'+CSS.escape(id)+'"]')?.focus({preventScroll:true});
    });
   }}><DialogTitle>{readOnlyMediaEditor?'查看':editor?.entry?'编辑':'新增'}{editor?.thought?'思考':title}</DialogTitle><DialogDescription className={s.description}>{readOnlyMediaEditor?'这条记录当前只读。':editor?.thought?'保存后可在最近思考和记录中查看。':careerSection==='resume'?'引用已保存的职业经历与项目成果，整理和预览简历版本。':recordModuleDescriptions[type]}</DialogDescription>{fields&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!status?.writable||readOnlyMediaEditor} className={s.form}><label>{type==='person'?'姓名':'标题'}<Input required maxLength={240} value={fields.title} onChange={event=>setFields({...fields,title:event.target.value})}/></label>{writeJournal&&type==='journal'&&!editor?.thought&&<Button type="button" variant="outline" size="sm" disabled={fields.text.length>0}
    onClick={()=>{
