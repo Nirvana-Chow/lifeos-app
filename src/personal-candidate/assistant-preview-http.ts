@@ -9,9 +9,9 @@ import { allowedAssistantProposalKinds, validateAssistantProposalRequest, valida
 
 const assistantPath = /^\/api\/platform\/personal\/assistant\/(status|preview)\/?$/;
 const revisionPattern = /^[A-Za-z0-9_-]{1,96}$/;
-// This digest contains public source constants only. Bump the contract when the
-// fixed extraction semantics change independently of the model or private generation.
-const openAIDefinition = createHash('sha256').update(JSON.stringify(['assistant-preview-v1', openAIModel])).digest('base64url');
+// Bump the public contract version when fixed extraction semantics change
+// independently of the model or private generation.
+const openAIDefinition = JSON.stringify(['assistant-preview-v1', openAIModel]);
 const privateHeaders = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', Vary: 'Cookie' };
 
 export async function handleAssistantPreview(
@@ -74,15 +74,18 @@ export async function handleAssistantPreview(
     const fence = await waitForCaptureSignal(extractor.selectConfigurationFence(signal), signal);
     if (!fence || !Number.isSafeInteger(fence.generation) || fence.generation < 1 || typeof fence.isCurrent !== 'function') return;
     const provenance = extractor.provenance;
-    let revision: string | undefined;
+    let providerRevision: string | undefined;
     if (extractor.aiProvider === 'openai') {
-      revision = `openai-${openAIDefinition}-${fence.generation}`;
+      providerRevision = `openai-${openAIDefinition}-${fence.generation}`;
     } else if (extractor.supportsDispatchFence === true && provenance?.provider === 'volcengine-ark' && provenance.mode === mode &&
         fence.generation === provenance.configurationRevision &&
         Number.isSafeInteger(provenance.materialRevision) && provenance.materialRevision > 0) {
-      revision = `ark-v1-${provenance.configurationRevision}-${provenance.materialRevision}`;
+      providerRevision = `ark-v1-${provenance.configurationRevision}-${provenance.materialRevision}`;
     }
-    if (revision) {
+    if (providerRevision) {
+      const revision = createHash('sha256')
+        .update(JSON.stringify(['assistant-revision-v2', binding.ownerId, binding.spaceId, providerRevision]))
+        .digest('base64url');
       await waitForCaptureSignal(extractor.assertCurrent({ signal }), signal);
       await recheckOwner();
       assertFence(fence);
@@ -92,9 +95,10 @@ export async function handleAssistantPreview(
   if (status) {
     const selection = await selectConfigurationRevision();
     assertFence(selection?.fence);
+    const readyMode = mode === 'approved-live' && !selection ? null : mode;
     return Response.json({
-      binding, model: { configured: mode === 'approved-live', mode, configurationRevision: selection?.revision }, allowedKinds,
-      ...(supportsProposals ? { proposalKinds } : {}),
+      binding, model: { configured: readyMode === 'approved-live', mode: readyMode, configurationRevision: selection?.revision }, allowedKinds,
+      ...(readyMode && supportsProposals ? { proposalKinds } : {}),
     }, { headers: privateHeaders });
   }
 
@@ -109,6 +113,9 @@ export async function handleAssistantPreview(
     if (expected !== undefined && selection?.revision !== expected) {
       throw new PlatformError(409, 'CAPTURE_CONFIGURATION_CHANGED', '模型配置已变化，请重新读取配置后再预填。');
     }
+    // Only an authoritative witness can prove the live runtime is still approved
+    // after checking the request owner. Synthetic previews retain their old mode.
+    if (mode === 'approved-live' && !selection) return aiUnavailable();
     return selection;
   }
   const requireConsent = () => {

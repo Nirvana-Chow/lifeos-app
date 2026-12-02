@@ -50,16 +50,18 @@ function setup(options: {
   const repository = new MemoryPort();
   let principal: { userId: string; email: string } | null = { userId: config.ownerId, email: config.ownerEmail };
   let writeChecks = 0;
+  let beforeOwnerRead: (() => void) | undefined;
   const handle = () => createPersonalPlatformHandler({
     repository,
     config: { ...config, allowedTypes: options.allowedTypes ?? config.allowedTypes },
     storageVerified: options.storageVerified ?? true,
     assistantCapture: typeof options.assistantCapture === 'function' ? options.assistantCapture() : options.assistantCapture,
-    sessions: { read: async () => principal },
+    sessions: { read: async () => { beforeOwnerRead?.(); return principal; } },
     assertWritable: async () => { writeChecks++; throw new Error('preview must not access the writer'); },
   });
   return {
     setPrincipal(value: typeof principal) { principal = value; },
+    beforeOwnerRead(action: () => void) { beforeOwnerRead = action; },
     async send(path: string, body?: unknown, init: { headers?: HeadersInit; signal?: AbortSignal } = {}) {
       const headers = new Headers({
         host: new URL(config.baseURL).host,
@@ -235,6 +237,34 @@ test('real Ark dispatch with a verified generation rejects a lost owner or rotat
   assert.equal((await compatible.send('preview', input)).status, 200);
   assert.equal(calls, 2);
   compatible.assertNoWrites();
+});
+
+test('a live Ark runtime without an authoritative witness stays closed if model approval can change during the owner wait', async () => {
+  let approved = true;
+  let credentialReads = 0;
+  let calls = 0;
+  const extractor = createArkCaptureExtractor(modelConfig, {
+    mode: 'approved-live',
+    externalCallsApproved: true,
+    dataTransmissionApproved: true,
+    callBudgetApproved: true,
+    async assertCurrent() {
+      if (!approved) throw new PlatformError(409, 'CAPTURE_CONFIGURATION_CHANGED', 'fixture approval revoked');
+    },
+    async getSecret() { credentialReads++; return fixtureSecret; },
+    fetch: async () => { calls++; return completion(draft); },
+  });
+  const f = setup({ assistantCapture: extractor });
+  f.beforeOwnerRead(() => { if (credentialReads > 0) approved = false; });
+  const status = await f.send('status');
+  const preview = await f.send('preview', input);
+  assert.equal(calls, 0);
+  assert.deepEqual(status.body.model, { configured: false, mode: null });
+  assert.equal(credentialReads, 0);
+  assert.equal(preview.status, 503);
+  assert.equal(preview.body.error.code, 'AI_NOT_CONFIGURED');
+  assert.equal(preview.body.preview, undefined);
+  f.assertNoWrites();
 });
 
 test('authentication, origin, consent, input and module gates prevent any model use', async () => {

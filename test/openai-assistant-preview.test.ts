@@ -96,6 +96,7 @@ test('the pinned SDK emits one bounded OpenAI request containing the current ent
 test('production requires complete private enablement and refuses changed owner before reading the credential', async () => {
   let secretReads = 0;
   let gates = 0;
+  let revokeDuringLookup = false;
   const approvals = {
     dataScope: 'current-message-only',
     externalCallsApproved: true,
@@ -104,21 +105,32 @@ test('production requires complete private enablement and refuses changed owner 
     assertCurrent: async (binding: { ownerId: string; spaceId: string }) => {
       gates++;
       assert.deepEqual(binding, { ownerId: config.ownerId, spaceId: config.spaceId });
-      active.revoke();
+      if (revokeDuringLookup) active.revoke();
     },
     getSecret: async () => { secretReads++; throw new Error('no fixture for enabled live requests'); },
   } as const;
-  const active = harness({ openAIAssistant: approvals });
+  const withoutWitness = harness({ openAIAssistant: approvals });
+  assert.deepEqual((await withoutWitness.request('status')).body.model, { configured: false, mode: null });
+  assert.equal((await withoutWitness.request('preview', input)).body.error.code, 'AI_NOT_CONFIGURED');
+  assert.equal(gates, 0);
+  withoutWitness.assertNoWrites();
+
+  const active = harness({ openAIAssistant: {
+    ...approvals, readConfigurationFence: async () => ({ generation: 1, isCurrent: () => true }),
+  } });
   assert.equal((await active.request('status')).body.model.configured, true);
+  const verifiedGates = gates;
+  assert.ok(verifiedGates > 0);
+  revokeDuringLookup = true;
   assert.equal((await active.request('preview', input)).status, 401);
-  assert.equal(gates, 1);
+  assert.equal(gates, verifiedGates + 1);
   assert.equal(secretReads, 0);
   active.assertNoWrites();
 
   const closed = harness({ openAIAssistant: { ...approvals, dataTransmissionApproved: false } as never });
   assert.deepEqual((await closed.request('status')).body.model, { configured: false, mode: null });
   assert.equal((await closed.request('preview', input)).body.error.code, 'AI_NOT_CONFIGURED');
-  assert.equal(gates, 1);
+  assert.equal(gates, verifiedGates + 1);
   assert.equal(secretReads, 0);
   closed.assertNoWrites();
 });
@@ -226,10 +238,10 @@ test('the approved private OpenAI generation guards both preview paths and fails
   assert.equal(unverified.status, 409);
   assert.equal(calls, 3);
   rotateAt = undefined;
-  const compatible = await f.request('preview', input);
-  assert.equal(compatible.status, 200);
-  assert.equal(compatible.body.configurationRevision, undefined);
-  assert.equal(calls, 4);
+  const noLiveWitness = await f.request('preview', input);
+  assert.equal(noLiveWitness.status, 503);
+  assert.equal(noLiveWitness.body.error.code, 'AI_NOT_CONFIGURED');
+  assert.equal(calls, 3);
   f.assertNoWrites();
 });
 
@@ -317,6 +329,43 @@ test('the actual OpenAI transport and all successful HTTP outputs apply the sync
   }
   assert.equal(calls, 2);
   f.assertNoWrites();
+});
+
+test('equal approved generations on different verified spaces cannot authorize the other space to dispatch', async t => {
+  let calls = 0;
+  const credentialSpaces: string[] = [];
+  t.mock.method(globalThis, 'fetch', async () => { calls++; return completion(draft); });
+  const approvals = {
+    dataScope: 'current-message-only',
+    externalCallsApproved: true,
+    dataTransmissionApproved: true,
+    callBudgetApproved: true,
+    assertCurrent: async () => {},
+    async readConfigurationFence() { return { generation: 7, isCurrent: () => true }; },
+    async getSecret(binding: { spaceId: string }) { credentialSpaces.push(binding.spaceId); return fixtureSecret; },
+  } as const;
+  const otherSpace = { ...config, spaceId: 'fixture-other-space' };
+  const a = harness({ openAIAssistant: approvals });
+  const b = harness({ openAIAssistant: approvals }, otherSpace);
+  const first = await a.request('status');
+  const second = await b.request('status');
+  const stale = await b.request('preview', { ...input, expectedConfigurationRevision: first.body.model.configurationRevision });
+  assert.equal(calls, 0);
+  assert.deepEqual(credentialSpaces, []);
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error.code, 'CAPTURE_CONFIGURATION_CHANGED');
+  assert.equal(stale.body.preview, undefined);
+  assert.notEqual(first.body.model.configurationRevision, second.body.model.configurationRevision);
+  for (const body of [input, { ...input, expectedConfigurationRevision: second.body.model.configurationRevision }]) {
+    const accepted = await b.request('preview', body);
+    assert.equal(accepted.status, 200);
+    assert.equal(accepted.body.binding.spaceId, otherSpace.spaceId);
+    assert.equal(accepted.body.configurationRevision, second.body.model.configurationRevision);
+  }
+  assert.deepEqual(credentialSpaces, [otherSpace.spaceId, otherSpace.spaceId]);
+  assert.equal(calls, 2);
+  a.assertNoWrites();
+  b.assertNoWrites();
 });
 
 test('one synthetic request returns an ordered, typed, review-only set without querying or writing records', async () => {
