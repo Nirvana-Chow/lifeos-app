@@ -10,7 +10,6 @@ export type PolicyOperation = Readonly<{id:string;requiredScopes:readonly string
 const protectedDomains = new Set(['account','security','key','keys','apikey','auth','settings','system','payment','payments','order','orders']);
 /** The registry is server-owned reviewed code, never request JSON or business records. */
 export function policyOperationScopes(operation:PolicyOperation):readonly string[]|null {
- if(requiresExplicitRecipeSelectionPermission(operation.id,operation.requiredScopes))return null;
  if(operation.policyClass!=='personal-business-data'||!operation.requiredScopes.length||new Set(operation.requiredScopes).size!==operation.requiredScopes.length)return null;
  // Preserve the pre-policy v2 contract for these exact stable operations only.
  const legacyTodoWrite=['createTodo','updateTodo'].includes(operation.id)&&operation.requiredScopes.length===1&&operation.requiredScopes[0]==='todo:write';
@@ -22,7 +21,7 @@ export function policyOperationScopes(operation:PolicyOperation):readonly string
 }
 /** Grant authorization closes legacy todo writes to read+write without changing advertisements or SQL operation claims. */
 export function policyAuthorizationScopes(operation:PolicyOperation):readonly string[]|null {
- if(requiresExplicitArticlePermission(operation.id,operation.requiredScopes)||requiresExplicitLearningPermission(operation.id,operation.requiredScopes))return null;
+ if(requiresExplicitArticlePermission(operation.id,operation.requiredScopes)||requiresExplicitLearningPermission(operation.id,operation.requiredScopes)||requiresExplicitRecipeSelectionPermission(operation.id,operation.requiredScopes))return null;
  const scopes=policyOperationScopes(operation);
  return scopes?.length===1&&scopes[0]==='todo:write'?['todo:read','todo:write']:scopes;
 }

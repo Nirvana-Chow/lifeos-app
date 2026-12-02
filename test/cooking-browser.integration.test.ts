@@ -29,7 +29,9 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
   symlink(join(source,'node_modules'),join(root,'node_modules')),
   symlink(join(source,'components'),join(root,'components')),
  ]);
- await writeFile(join(root,'src/platform/runtime.ts'),"export const readPlatformPagePrincipal=async(h:Headers)=>h.get('x-synthetic-fixture')==='cooking'?{ownerId:'synthetic-cooking'}:null;");
+ await writeFile(join(root,'src/platform/runtime.ts'),"export const readPlatformPagePrincipal=async(h:Headers)=>h.get('x-synthetic-fixture')==='cooking'?{ownerId:'synthetic-cooking'}:null; export const readPlatformRecipeSelectionCapability=async()=>((await import('next/headers')).headers()).then(h=>h.get('x-synthetic-recipe-selection')==='enabled');");
+ await writeFile(join(root,'app/personal/layout.tsx'),"import {headers} from 'next/headers';import {DeviceSessionGuard} from '../../src/session-duration/guard';export default async function Layout({children}:{children:React.ReactNode}){return (await headers()).get('x-synthetic-device-guard')==='enabled'?<DeviceSessionGuard>{children}</DeviceSessionGuard>:children;}");
+
  await writeFile(join(root,'app/login/page.tsx'),"export default function Login(){return <h1>Fixture login</h1>;}");
  const child=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],{
   cwd:root,detached:true,env:{PATH:process.env.PATH,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe'],
@@ -75,6 +77,7 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
  await expect(menu.getByRole('link',{name:'做饭',exact:true})).toHaveAttribute('href','/personal/cooking');
  await expect(menu.getByRole('link',{name:'做饭',exact:true})).toHaveAttribute('aria-current','page');
  await page.getByRole('button',{name:'关闭导航'}).click();
+ await expect(page.getByRole('link',{name:'我的收藏',exact:true})).toHaveCount(0);
  const picks=page.getByRole('region',{name:'今天做什么'});
  await expect(picks.getByRole('link')).toHaveCount(3);
  const first=await picks.getByRole('link').allTextContents();
@@ -155,7 +158,7 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
   };
   const createHandler=(enabled:boolean)=>createPersonalPlatformHandler({
    config:{ownerId,ownerEmail,spaceId,databaseName:'synthetic',allowedTypes:['todo','journal'],approval:'personal-manual-v1',baseURL:origin,
-    ...(enabled ? {cookingEnabled:true} : {})},
+    ...(enabled ? {cookingEnabled:true,recipeSelectionEnabled:true} : {})},
    repository,storageVerified:true,assertWritable:async()=>{},
    sessions:{read:async headers=>sessionValid&&headers.get('x-synthetic-fixture')==='cooking'
     ? (otherAccount ? {userId:'synthetic-other',email:'other@example.invalid'} : {userId:ownerId,email:ownerEmail}) : null},
@@ -163,13 +166,16 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
   const handle=createHandler(true),closedHandle=createHandler(false);
   await page.unroute(origin+'/api/platform/personal/status');
   const posts:{key:string;body:string}[]=[];
-  let loseNextResponse=true,loseSelectionRead=false;
+  let loseNextResponse=true,loseSelectionRead=false,denySelectionRetry=false;
   const selectionKeys:string[]=[];
   const nativeRequest=async (route:Route)=>{
    const req=route.request(),headers=await req.allHeaders(),body=req.postData();
-   const response=await (cookingEnabled ? handle : closedHandle)(new Request(req.url(),{method:req.method(),headers:{...headers,host:new URL(origin).host},...(body?{body}:{})}));
    const requestPath=new URL(req.url()).pathname;
-   if(req.method()==='PUT'&&requestPath.includes('/cooking/recipes/'))selectionKeys.push(headers['idempotency-key']??'');
+   if(req.method()==='PUT'&&requestPath.includes('/cooking/recipes/')){
+    selectionKeys.push(headers['idempotency-key']??'');
+    if(denySelectionRetry){denySelectionRetry=false;await route.fulfill({status:404,json:{error:'synthetic-unavailable-during-replay'}});return;}
+   }
+   const response=await (cookingEnabled ? handle : closedHandle)(new Request(req.url(),{method:req.method(),headers:{...headers,host:new URL(origin).host},...(body?{body}:{})}));
    if(loseSelectionRead&&selectionKeys.length===1&&req.method()==='GET'&&requestPath.includes('/cooking/recipes/')&&response.status===200){
     loseSelectionRead=false;await route.fulfill({status:404,json:{error:'synthetic-lost-readback'}});return;
    }
@@ -352,7 +358,7 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
   }finally{await logoutPage.close();}
 
   sessionValid=true;
-  const worldPage=await browser!.newPage({viewport:{width:390,height:844},extraHTTPHeaders:{'x-synthetic-fixture':'cooking'}});
+  const worldPage=await browser!.newPage({viewport:{width:390,height:844},extraHTTPHeaders:{'x-synthetic-fixture':'cooking','x-synthetic-recipe-selection':'enabled'}});
   try{
    worldPage.on('pageerror',error=>collectError(error.message));
    worldPage.on('request',request=>collectRemote(request.url()));
@@ -361,16 +367,29 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
    const recipe=getRecipe(worldId)!;
    await worldPage.goto(origin+worldPath);
    const collection=worldPage.getByRole('region',{name:'个人菜谱'});
+   // Real browser storage silently discards this origin's first staged command.
+   await worldPage.evaluate(()=>{
+    const set=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(key,value){if(key.startsWith('lifeos.recipe-selection.'))return;set.call(this,key,value);};
+   });
+   await collection.getByRole('button',{name:'收藏菜谱',exact:true}).click();
+   await expect(collection.getByText('本次收藏请求未发出。请恢复浏览器会话存储后重试。')).toBeVisible();
+   assert.equal(selectionKeys.length,0);
+   await worldPage.reload();
    const beforeCollectionLogs=posts.length;
    loseSelectionRead=true;
    await collection.getByRole('button',{name:'收藏菜谱',exact:true}).click();
    await expect(collection.getByRole('button',{name:'重试原收藏请求'})).toBeVisible();
    await expect(collection.getByText('保存结果未确认，请重试原请求。')).toBeVisible();
    await worldPage.reload();
+   denySelectionRetry=true;
+   await collection.getByRole('button',{name:'重试原收藏请求'}).click();
+   await expect(collection.getByText('保存结果未确认，请重试原请求。')).toBeVisible();
+   await worldPage.reload();
    await collection.getByRole('button',{name:'重试原收藏请求'}).click();
    await expect(collection.getByText('已收藏菜谱。')).toBeVisible();
-   assert.equal(selectionKeys.length,2);
-   assert.equal(selectionKeys[0],selectionKeys[1]);
+   assert.equal(selectionKeys.length,3);
+   assert.equal(new Set(selectionKeys).size,1);
    await collection.getByRole('link',{name:'我的收藏'}).click();
    await expect(worldPage).toHaveURL(origin+'/personal/cooking/recipes');
    await worldPage.reload();
@@ -406,6 +425,47 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
    assert.deepEqual(errors,[]);
    assert.deepEqual(remote,[]);
   }finally{await worldPage.close();}
+
+  // Lock the outer device while a successful old inner status response is held.
+  const gatedPage=await browser!.newPage({extraHTTPHeaders:{'x-synthetic-fixture':'cooking','x-synthetic-recipe-selection':'enabled','x-synthetic-device-guard':'enabled'}});
+  try{
+   let expired=false,hold=false,holdRecovery=false;
+   const held=Promise.withResolvers<void>(),unblock=Promise.withResolvers<void>(),resumed=Promise.withResolvers<void>(),unblockResume=Promise.withResolvers<void>();
+   const positiveSession=()=>({session:{mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+300000).toISOString()}});
+   await gatedPage.route(origin+'/api/platform/auth/get-session',route=>route.fulfill({json:expired?null:positiveSession()}));
+   await gatedPage.route(origin+'/api/platform/status',route=>route.fulfill({json:{}}));
+   await gatedPage.route(origin+'/api/platform/personal/**',nativeRequest);
+   await gatedPage.route(origin+'/api/platform/personal/status',async route=>{
+    const wasHeld=hold;
+    if(wasHeld){hold=false;held.resolve();await unblock.promise;}
+    if(holdRecovery){resumed.resolve();await unblockResume.promise;}
+    await nativeRequest(route).catch(error=>{if(!wasHeld)throw error;});
+   });
+   try{
+    await gatedPage.goto(origin+'/personal/cooking/recipes');
+    const controls=gatedPage.getByRole('region',{name:'个人菜谱'});
+    const remove=controls.getByRole('button',{name:'移出收藏'});
+    await expect(remove).toBeVisible();
+    const prior=selectionKeys.length;
+    hold=true;
+    await remove.click();
+    await held.promise;
+    expired=true;
+    await gatedPage.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await expect(gatedPage.getByRole('heading',{name:'登录已到期或需要重新验证'})).toBeVisible();
+    unblock.resolve();
+    await expect(remove).toHaveCount(0);
+    assert.equal(selectionKeys.length,prior);
+    expired=false;holdRecovery=true;
+    await gatedPage.getByRole('button',{name:'已完成登录，继续编辑'}).click();
+    await resumed.promise;
+    await expect(remove).toHaveCount(0);
+    unblockResume.resolve();
+    await expect(remove).toBeVisible();
+    assert.equal(selectionKeys.length,prior);
+   }finally{unblock.resolve();unblockResume.resolve();}
+  }finally{await gatedPage.close();}
+
 
  });
 });

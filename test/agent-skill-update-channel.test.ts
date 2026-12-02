@@ -108,6 +108,6 @@ test('recipe selection advances the package while retaining the exact media pred
   const release=buildSkillRelease();
   const current=readSkillManifest(release.manifestBytes,2);
   assert.equal(current.releaseSequence,previous.releaseSequence+1);
-  assert.equal(current.releaseId,'sha256:63178bb0a3e58e319e470a79ab0ce3a65ef7f2694a6baf0a965d9b6a77a5318a');
-  assert.equal(release.manifestSha256,'4947e7cb5a8d6e24842dcd5a6eaf1debd80ef8d52e63d830d53e92089b58df69');
+  assert.equal(current.releaseId,'sha256:30c0a9f21704c78c22903f3c6c0da84b48f18c8c828d2c8f0f64b1eca7680864');
+  assert.equal(release.manifestSha256,'5b609756947d30d55eb768957450b1dea44476d37fe0fca2113880a5bb3069f8');
 });

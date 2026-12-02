@@ -13,9 +13,9 @@ import {MemoryPort} from './helpers/platform.ts';
 
 const recipeId='535b8bd183a1277c';
 const route='cooking/recipes';
-const config={ownerId:'synthetic-cooking-owner',ownerEmail:'cook@example.invalid',spaceId:'synthetic-cooking-space',databaseName:'fixture',baseURL:'https://cook.example.invalid',approval:'personal-manual-v1',allowedTypes:['todo','journal'],cookingEnabled:true} as const;
+const config={ownerId:'synthetic-cooking-owner',ownerEmail:'cook@example.invalid',spaceId:'synthetic-cooking-space',databaseName:'fixture',baseURL:'https://cook.example.invalid',approval:'personal-manual-v1',allowedTypes:['todo','journal'],cookingEnabled:true,recipeSelectionEnabled:true} as const;
 
-function fixture(options:{enabled?:boolean;storage?:boolean;lock?:boolean}={}){
+function fixture(options:{enabled?:boolean;storage?:boolean;lock?:boolean;recipeEnabled?:boolean;spaceId?:string}={}){
   const repository=new MemoryPort();
   const transaction=repository.transaction.bind(repository);
   repository.readCurrentSnapshot=async owner=>structuredClone([...repository.rows.values()].filter(row=>row.ownerId===owner));
@@ -23,12 +23,12 @@ function fixture(options:{enabled?:boolean;storage?:boolean;lock?:boolean}={}){
   repository.transaction=(owner,key,run)=>transaction(owner,key,tx=>run({...tx,...(options.lock===false?{}:{lockRecordIdentity:async()=>{}})}));
   let principal:{userId:string;email:string}|null={userId:config.ownerId,email:config.ownerEmail};
   let writable=true;
-  const handler=()=>createPersonalPlatformHandler({repository,config:{...config,cookingEnabled:options.enabled===false?undefined:true},
+  const handler=()=>createPersonalPlatformHandler({repository,config:{...config,spaceId:options.spaceId??config.spaceId,cookingEnabled:options.enabled===false?undefined:true,recipeSelectionEnabled:options.recipeEnabled===false?undefined:true},
     storageVerified:options.storage!==false,sessions:{read:async()=>principal},assertWritable:async()=>{if(!writable)throw Error('closed');}});
   function open(){const handle=handler();return async(path:string,method='GET',body?:unknown,key='synthetic-recipe-command',origin=config.baseURL)=>{
     const response=await handle(new Request(config.baseURL+'/api/platform/personal/'+path,{method,headers:{
       host:'cook.example.invalid',origin,'content-type':'application/json','idempotency-key':key,
-    },...(body===undefined?{}:{body:JSON.stringify(body)})}));
+    },...(body===undefined?{}:{body:JSON.stringify(method==='PUT'?{expectedOwnerId:config.ownerId,expectedSpaceId:config.spaceId,...body as object}:body)})}));
     return {status:response.status,body:await response.json(),cache:response.headers.get('cache-control')};
   };}
   return {repository,open,setOwner(value:typeof principal){principal=value;},closeWrites(){writable=false;}};
@@ -89,6 +89,31 @@ test('selection endpoint denies invalid authority and cannot attach caller-suppl
   assert.equal(f.repository.rows.size,0);
 });
 
+test('a same-owner space change after preflight rejects the frozen command before any write',async()=>{
+  const before=fixture(),after=fixture({spaceId:'synthetic-other-space'});
+  const baseline=await before.open()('status');
+  assert.equal(baseline.body.spaceId,config.spaceId);
+  assert.equal(baseline.body.recipeSelectionEnabled,true);
+  const item=route+'/'+recipeId,send=after.open();
+  const denied=await send(item,'PUT',save);
+  assert.equal(denied.status,403);
+  assert.equal(denied.body.error.code,'RECIPE_SELECTION_SCOPE_CHANGED');
+  assert.equal((await send(item,'PUT',{...save,expectedSpaceId:'synthetic-other-space',expectedOwnerId:'synthetic-other-owner'})).status,403);
+  assert.equal((await send(item,'PUT',{...save,expectedSpaceId:null})).status,400);
+  assert.equal(after.repository.rows.size,0);
+  assert.equal(after.repository.receipts.size,0);
+  assert.equal((await send(item,'PUT',{...save,expectedSpaceId:'synthetic-other-space'})).status,201);
+});
+
+test('native collection defaults closed while ordinary Cooking stays available',async()=>{
+  const send=fixture({recipeEnabled:false}).open();
+  assert.equal((await send('status')).body.cookingEnabled,true);
+  assert.equal((await send('status')).body.recipeSelectionEnabled,false);
+  assert.equal((await send(route)).status,404);
+  assert.equal((await send(route+'/'+recipeId,'PUT',save)).status,404);
+  assert.equal((await send('cooking/snapshot')).status,200);
+});
+
 test('competing first saves serialize against one owner/catalog identity',async()=>{
   const {repository,open}=fixture(),send=open(),item=route+'/'+recipeId;
   const results=await Promise.all([send(item,'PUT',save,'synthetic-race-selection-a'),send(item,'PUT',save,'synthetic-race-selection-b')]);
@@ -127,6 +152,9 @@ test('dedicated Agent recipe grants discover and verify only their current exact
   const all=['snapshotRecipeSelections','getRecipeSelection','getRecipeSelectionHistory','saveRecipeSelection','removeRecipeSelection'];
   const route='/v1/recipe-selections',item=route+'/'+recipeId,discover='/v2/capabilities';
   const send=http(),off=http(createAgentHandler({...opts,recipeSelectionReady:undefined}));
+  const notActivated=http(createAgentHandler({...opts,config:{...config,recipeSelectionEnabled:undefined}}));
+  assert.equal((await notActivated(item)).status,404);
+  assert.deepEqual((await notActivated(discover)).body.operations.map(({id}:{id:string})=>id),['discoverV2']);
   assert.equal((await off(item)).status,404);
   assert.deepEqual((await off(discover)).body.operations.map(({id}:{id:string})=>id),['discoverV2']);
   ready=false;

@@ -11,9 +11,10 @@ import styles from './workspace.module.css';
 
 const pageSize = 9;
 
-export function CookingWorkspace({ recipes, categories }: {
+export function CookingWorkspace({ recipes, categories, recipeSelectionEnabled }: {
   recipes: RecipeSummary[];
   categories: {id: string; label: string}[];
+  recipeSelectionEnabled?:boolean;
 }) {
   const [ingredientInput, setIngredientInput] = useState('');
   const [category, setCategory] = useState('');
@@ -130,7 +131,7 @@ export function CookingWorkspace({ recipes, categories }: {
         <div className={styles.sectionHead}>
           <div className={styles.sectionIntro}>
             <h2 id="cooking-catalog-heading" ref={catalogHeading} tabIndex={-1}>菜谱库</h2>
-            <Link href="/personal/cooking/recipes" className={styles.recipeLink}>我的收藏</Link>
+            {recipeSelectionEnabled&&<Link href="/personal/cooking/recipes" className={styles.recipeLink}>我的收藏</Link>}
             <p role="status">{catalog.length} 道{ingredients.length || category || keyword.trim() ? '匹配菜谱' : '中外菜谱'}</p>
           </div>
           <label className={styles.search}>

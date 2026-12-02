@@ -8,7 +8,7 @@ const recipe={id:'0123456789abcdef',name:'合成菜谱',category:'vegetable_dish
 const scope=JSON.stringify(['fixture-owner','fixture-space']);
 const status={scope:'personal-manual-candidate',storageVerified:true,ownerId:'fixture-owner',spaceId:'fixture-space'};
 const routes=['app/personal/cooking/page.tsx','app/personal/cooking/[id]/page.tsx'];
-function loadRoute(path:string,identity:unknown) {
+function loadRoute(path:string,identity:unknown,recipeSelectionEnabled=false) {
  const mod={exports:{} as {default:(input:{params:Promise<{id:string}>})=>Promise<any>}};
  const catalogReads:string[]=[];
  const jsx=(type:unknown,props:unknown)=>({type,props});
@@ -16,10 +16,10 @@ function loadRoute(path:string,identity:unknown) {
   'react/jsx-runtime':{jsx,jsxs:jsx},
   'next/headers':{headers:async()=>new Headers()},
   'next/navigation':{redirect:(url:string)=>{throw Error('redirect:'+url);},notFound:()=>{throw Error('not found');}},
-  runtime:{readPlatformPagePrincipal:async()=>{if(identity instanceof Error)throw identity;return identity;}},
+  runtime:{readPlatformPagePrincipal:async()=>{if(identity instanceof Error)throw identity;return identity;},readPlatformRecipeSelectionCapability:async()=>recipeSelectionEnabled},
   frame:{CookingFrame:'frame'},
   catalog:{categories:[{id:recipe.category,label:'素菜'}],listRecipes:()=>{catalogReads.push('all');return [recipe];},getRecipe:(id:string)=>{catalogReads.push(id);return id===recipe.id?recipe:undefined;}},
-  workspace:{CookingWorkspace:'workspace'},detail:{CookingRecipe:'recipe'},
+  workspace:{CookingWorkspace:'workspace'},detail:{CookingRecipe:'recipe'},'recipe-selection-workbench':{RecipeSelections:'selection'},
  };
  const output=ts.transpileModule(readFileSync(path,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
  new Function('require','module','exports',output)((name:string)=>{
@@ -52,6 +52,19 @@ test('owner can open catalog and direct details; unknown IDs fail closed',async(
  const detail=loadRoute(routes[1]!,{ownerId:'fixture-owner'});
  const selected=await detail.page();
  assert.equal(selected.type,'frame');
- assert.deepEqual(selected.props.children.props,{recipe,categoryLabel:'素菜'});
+ assert.deepEqual(selected.props.children.props,{recipe,categoryLabel:'素菜',recipeSelectionEnabled:false});
  await assert.rejects(detail.page('0000000000000000'),/not found/);
+});
+
+
+test('collection entry and controls stay closed unless separately enabled on the verified owner route',async()=>{
+ const collection='app/personal/cooking/recipes/page.tsx';
+ const identity={ownerId:'fixture-owner'};
+ await assert.rejects(loadRoute(collection,null,true).page(),/redirect:\/login/);
+ await assert.rejects(loadRoute(collection,identity).page(),/not found/);
+ assert.equal((await loadRoute(collection,identity,true).page()).props.children.type,'selection');
+ for(const path of routes){
+  assert.equal((await loadRoute(path,identity).page()).props.children.props.recipeSelectionEnabled,false);
+  assert.equal((await loadRoute(path,identity,true).page()).props.children.props.recipeSelectionEnabled,true);
+ }
 });

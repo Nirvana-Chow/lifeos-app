@@ -43,7 +43,7 @@ export const recipeSelectionOperations=[
  {id:'getRecipeSelectionHistory',method:'GET',path:'/v1/recipe-selections/{recipeId}/history',description:'Read recent revisions of a personal recipe selection by exact catalog recipe ID; inspect the truncation marker.'},
  {id:'saveRecipeSelection',method:'PATCH',path:'/v1/recipe-selections/{recipeId}',description:'Save or reselect one confirmed catalog recipe with expectedRevision and an idempotency key. This does not log cooking.'},
  {id:'removeRecipeSelection',method:'POST',path:'/v1/recipe-selections/{recipeId}/remove',description:'Reversibly remove one confirmed recipe from the current collection using expectedRevision and an idempotency key.'},
-].map(op=>({...op,module:'recipeSelection' as const,policyClass:'personal-business-data',mcpExposure:'native' as const,
+].map(op=>({...op,module:'recipeSelection' as const,policyClass:'explicit-recipe-selection',mcpExposure:'native' as const,
  requiredScopes:(op.method==='GET'?['recipe-selection:read']:['recipe-selection:read','recipe-selection:write']) as readonly OperationScope[]}));
 
 export function requiresExplicitRecipeSelectionPermission(id:string|undefined,scopes:readonly string[]):boolean{

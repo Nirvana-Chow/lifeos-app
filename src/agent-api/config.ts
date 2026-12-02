@@ -85,7 +85,7 @@ export function readAgentBusinessModules(env: Record<string,string|undefined>, p
   const article=env.LIFEOS_AGENT_ARTICLE;
   if(article!==undefined&&(article!==articleGrantVersion||personal?.articleEnabled!==true))throw Error('Agent article configuration unavailable');
   const recipeSelection=env.LIFEOS_AGENT_RECIPE_SELECTION;
-  if(recipeSelection!==undefined&&(recipeSelection!==recipeSelectionGrantVersion||personal?.cookingEnabled!==true))throw Error('Agent recipe selection configuration unavailable');
+  if(recipeSelection!==undefined&&(recipeSelection!==recipeSelectionGrantVersion||personal?.cookingEnabled!==true||personal.recipeSelectionEnabled!==true))throw Error('Agent recipe selection configuration unavailable');
   const learning=env.LIFEOS_AGENT_LEARNING;
   if(learning!==undefined&&(learning!==learningGrantVersion||personal?.learningEnabled!==true))throw Error('Agent learning configuration unavailable');
   const records=env.LIFEOS_AGENT_PERSONAL_RECORDS;

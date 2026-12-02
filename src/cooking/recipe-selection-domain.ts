@@ -25,6 +25,11 @@ export const recipeSelectionDetail=z.strictObject({
   revision:z.number().int().min(1).max(2147483647),updatedAt:z.iso.datetime(),
 });
 export const recipeSelectionCommand=z.strictObject({selected:z.boolean(),expectedRevision:z.number().int().min(1).max(2147483647).nullable()});
+export const recipeSelectionOwnerCommand=recipeSelectionCommand.extend({
+  expectedOwnerId:z.string().regex(/^[A-Za-z0-9_-]{6,80}$/),
+  expectedSpaceId:z.string().regex(/^[A-Za-z0-9_-]{8,80}$/),
+});
+export type RecipeSelectionOwnerCommand=Readonly<z.infer<typeof recipeSelectionOwnerCommand>>;
 export type RecipeSelection=z.infer<typeof recipeSelectionDetail>;
 export type RecipeSelectionSource=z.infer<typeof recipeSelectionSource>;
 export type RecipeSelectionCommand=z.infer<typeof recipeSelectionCommand>;

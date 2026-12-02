@@ -1,18 +1,21 @@
 'use client';
 
 import Link from 'next/link';
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useLayoutEffect,useRef,useState} from 'react';
+import {useDeviceSessionActive} from '../session-duration/guard';
 import {useOwnerPageVerification} from '../personal-candidate/privacy';
 import {Button} from '../ui-review/ui/button';
 import {sameCookingBinding,type CookingAccess} from './log-access';
-import {keepRecipeSelection,pendingRecipeSelection,readRecipeSelectionHistory,readRecipeSelections,RecipeSelectionError,writeRecipeSelection,type PendingRecipeSelection} from './recipe-selection-client';
+import {clearRecipeSelection,freezeRecipeSelection,pendingRecipeSelection,readRecipeSelectionHistory,readRecipeSelections,RecipeSelectionError,RecipeSelectionRecoveryUnavailable,writeRecipeSelection,type PendingRecipeSelection} from './recipe-selection-client';
 import type {RecipeSelection} from './recipe-selection-domain';
 import styles from './workspace.module.css';
 
 type View={recipeId:string|undefined;binding:CookingAccess;items:RecipeSelection[]};
 
 export function RecipeSelections({recipeId}:{recipeId?:string}){
-  const verified=useOwnerPageVerification();
+  const ownerVerified=useOwnerPageVerification();
+  const deviceVerified=useDeviceSessionActive();
+  const verified=ownerVerified===true&&deviceVerified;
   const scope=useRef<CookingAccess|null>(null);
   const operation=useRef<AbortController|null>(null);
   const [loaded,setView]=useState<View|null>(null);
@@ -23,8 +26,15 @@ export function RecipeSelections({recipeId}:{recipeId?:string}){
   const [busy,setBusy]=useState(false);
   const [refresh,setRefresh]=useState(0);
 
+  useLayoutEffect(()=>{
+    if(!verified){
+      operation.current?.abort();operation.current=null;
+      setView(null);setHistory(null);setPending(null);setBusy(false);setMessage('');
+    }
+  },[verified]);
+
   useEffect(()=>{
-    if(verified===false)return;
+    if(!verified)return;
     const read=new AbortController();operation.current=read;
     setBusy(true);setMessage('');
     void readRecipeSelections(recipeId,read.signal).then(value=>{
@@ -43,21 +53,22 @@ export function RecipeSelections({recipeId}:{recipeId?:string}){
   },[recipeId,refresh,verified]);
 
   async function select(id:string,item:RecipeSelection|undefined){
-    if(!view||!view.binding.writable||operation.current||verified===false||pending&&pending.id!==id)return;
-    const value=pending?.value??{command:{selected:!item?.selected,expectedRevision:item?.revision??null},key:crypto.randomUUID()};
+    if(!view||!view.binding.writable||operation.current||!verified||pending&&pending.id!==id)return;
+    const value=pending?.value??freezeRecipeSelection(view.binding,!item?.selected,item?.revision??null);
     const binding=view.binding,request=new AbortController();operation.current=request;
     setPending({id,value});setBusy(true);setMessage('');
-    keepRecipeSelection(binding,id,value);
     try{
       const saved=await writeRecipeSelection(binding,id,value,request.signal);
       if(request.signal.aborted)return;
-      keepRecipeSelection(binding,id,null);setPending(null);setHistory(null);
+      clearRecipeSelection(binding,id,value);setPending(null);setHistory(null);
       setView(previous=>previous?{...previous,items:[saved.entry,...previous.items.filter(entry=>entry.recipe.id!==id)]}:null);
       setMessage(saved.changedSinceReceipt?'记录已变化，已显示当前状态。':saved.entry.selected?'已收藏菜谱。':'已移出收藏，可重新收藏。');
     }catch(error){
       if(request.signal.aborted)return;
-      if(error instanceof RecipeSelectionError&&[400,404,409].includes(error.status)){
-        keepRecipeSelection(binding,id,null);setPending(null);
+      if(error instanceof RecipeSelectionRecoveryUnavailable){
+        setMessage('本次收藏请求未发出。请恢复浏览器会话存储后重试。');
+      }else if(error instanceof RecipeSelectionError&&[400,404,409].includes(error.status)){
+        clearRecipeSelection(binding,id,value);setPending(null);
         setMessage('操作未确认，请重新读取当前状态。');
       }else{
         if(error instanceof RecipeSelectionError&&[401,403].includes(error.status)){setView(null);setHistory(null);}
@@ -67,7 +78,7 @@ export function RecipeSelections({recipeId}:{recipeId?:string}){
   }
 
   async function showHistory(id:string){
-    if(!view||operation.current||verified===false)return;
+    if(!view||operation.current||!verified)return;
     const request=new AbortController();operation.current=request;setBusy(true);setMessage('');
     try{
       const result=await readRecipeSelectionHistory(view.binding,id,request.signal);
@@ -78,7 +89,7 @@ export function RecipeSelections({recipeId}:{recipeId?:string}){
     }}finally{if(!request.signal.aborted){operation.current=null;setBusy(false);}}
   }
 
-  if(verified===false)return null;
+  if(!verified)return null;
   const controls=(id:string,item?:RecipeSelection)=><>
     {view?.binding.writable&&<Button type="button" variant="outline" disabled={busy||!!pending&&pending.id!==id} onClick={()=>void select(id,item)}>{pending?.id===id?'重试原收藏请求':item?.selected?'移出收藏':'收藏菜谱'}</Button>}
     {item&&<Button type="button" variant="ghost" disabled={busy} onClick={()=>history?.id===id?setHistory(null):void showHistory(id)}>{history?.id===id?'收起收藏历史':'查看收藏历史'}</Button>}

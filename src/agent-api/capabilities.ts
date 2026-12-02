@@ -10,7 +10,7 @@ export const agentApiVersion = '1';
 
 export const agentOperationRegistry = [
   ...fileHandoffOperations.map(operation=>({...operation,mcpExposure:operation.id==='stageFileHandoff'||operation.id==='getFileHandoff'?'explicit-file' as const:'native' as const})),
-  ...personalRecordOperations,...feedbackOperations,...learningOperations,...recipeSelectionOperations,...storageReviewOperations.map(operation=>({...operation,mcpExposure:'business-json' as const})),...requirementEventOperations.map(operation=>({...operation,mcpExposure:'engineering' as const})),
+  ...personalRecordOperations,...feedbackOperations,...learningOperations,...storageReviewOperations.map(operation=>({...operation,mcpExposure:'business-json' as const})),...requirementEventOperations.map(operation=>({...operation,mcpExposure:'engineering' as const})),
   {id:'snapshotRequirements',method:'GET',path:'/v1/requirements/snapshot',module:'requirements',policyClass:'personal-business-data',mcpExposure:'business-json',requiredScopes:['requirements:read'] as readonly AgentScope[],description:'Read the complete server-composed public and own private requirement pool, optional owner workflow (state/purpose/nextStep), exact baseline bindings and revisions, or fail without a partial inventory.'},
   {id:'getRequirement',method:'GET',path:'/v1/requirements/{id}',module:'requirements',policyClass:'personal-business-data',mcpExposure:'business-json',requiredScopes:['requirements:read'] as readonly AgentScope[],description:'Read one stable public LO-ID or private UUID, full editable fields including optional workflow (state/purpose/nextStep) and its baseline binding.'},
   {id:'createRequirement',method:'POST',path:'/v1/requirements',module:'requirements',policyClass:'personal-business-data',mcpExposure:'business-json',requiredScopes:['requirements:read','requirements:write'] as readonly AgentScope[],description:'Create one private requirement with six required fields, optional workflow (state/purpose/nextStep) and an idempotency key; engineering evidence and owner acceptance remain authoritative.'},
@@ -31,9 +31,11 @@ export const agentOperationRegistry = [
 ] as const;
 
 export const agentOperations=agentOperationRegistry.map(operationWireContract);
+/** Dedicated native operations never enter the ordinary Agent/SDK catalog. */
+export const agentRecipeSelectionOperations=recipeSelectionOperations.map(operationWireContract);
 export const businessMcpOperations=projectMcpBusinessOperations(agentOperationRegistry);
 export const oauthBusinessMcpOperations=projectMcpBusinessOperations(agentOperationRegistry,true);
 export const policyOAuthBusinessMcpOperations=projectMcpBusinessOperations(agentOperationRegistry,true,true);
 export const agentEventTransports=requirementEventTransports;
 /** Full server-owned authorization registry; streaming transports never enter the JSON operation list. */
-export const agentCapabilityOperations=[...agentOperations,...agentEventTransports] as const;
+export const agentCapabilityOperations=[...agentOperations,...agentRecipeSelectionOperations,...agentEventTransports] as const;
