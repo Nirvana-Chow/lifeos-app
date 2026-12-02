@@ -7,11 +7,36 @@ import {policyOperationScopes} from '../agent-api/business-policy.ts';
 import {PlatformError} from '../platform/domain.ts';
 import {parseMcpRuntimeConfig,type McpRuntimeConfig,type McpRuntimeOptions} from './config.ts';
 import {parseArguments,type Operation} from './schemas.ts';
-export type ReadbackResult={ok:boolean;status:number;data?:Record<string,unknown>;error?:string};
+export type ReadbackResult={ok:boolean;status:number;data?:Record<string,unknown>;error?:string;retryAfterSeconds?:number};
 export type VerificationResult={verified:boolean;state:string;receiptRevision?:number;currentRevision?:number;entries?:readonly VerificationResult[]};
 export type OperationResult=ReadbackResult&{verification?:VerificationResult;outcome?:'unknown';recovery?:{requestId:string;exactRetryRequired:true};readback?:ReadbackResult};
 export type CapabilityCatalog={apiVersion:'2';operations:readonly Operation[];eventTransports?:readonly typeof agentEventTransports[number][]};
-class ApiError extends Error{readonly status:number;constructor(status:number,code:string){super(code);this.status=status;}}
+type ApiFailure={ok:false;status:number;error:string;retryAfterSeconds?:number};
+class ApiError extends Error{
+ readonly status:number;
+ readonly retryAfterSeconds?:number;
+ constructor(status:number,code:string,retryAfterSeconds?:number){super(code);this.status=status;this.retryAfterSeconds=retryAfterSeconds;}
+ result():ApiFailure{
+  return{ok:false,status:this.status,error:this.message,...(this.retryAfterSeconds===undefined?{}:{retryAfterSeconds:this.retryAfterSeconds})};
+ }
+}
+
+export function readApiRateLimit(response:Response):ApiFailure|undefined{
+ if(response.status!==429||response.redirected)return;
+ // The Agent API emits bounded delta-seconds. Never forward an arbitrary header value.
+ const hint=response.headers.get('Retry-After');
+ const seconds=hint!==null&&/^[0-9]{1,4}$/.test(hint)?Number(hint):undefined;
+ return{ok:false,status:429,error:'RATE_LIMITED',...(seconds!==undefined&&seconds<=3600?{retryAfterSeconds:seconds}:{})};
+}
+
+export function apiDiscoveryFailure(error:unknown,unavailable='API_DISCOVERY_UNAVAILABLE'):ApiFailure{
+ if(error instanceof ApiError){
+  if(error.status===401)return{ok:false,status:401,error:'AUTH_REQUIRED'};
+  if(error.status===403)return{ok:false,status:403,error:'ACCESS_DENIED'};
+  if(error.status===429)return error.result();
+ }
+ return{ok:false,status:503,error:unavailable};
+}
 const isObject=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const mount='/api/platform/agent';
 const responseLimit=8*1024*1024,requestLimit=131072;
@@ -54,6 +79,8 @@ export class LifeOSApiClient{
   if(response.redirected||response.status>=300&&response.status<400){await response.body?.cancel();throw new ApiError(502,'API_REDIRECT_REJECTED');}
   if(response.url&&response.url!==target.href){await response.body?.cancel();throw new ApiError(502,'API_ORIGIN_REJECTED');}
   if(response.status===401||response.status===403){await response.body?.cancel().catch(()=>{});throw new ApiError(response.status,response.status===401?'AUTH_REQUIRED':'ACCESS_DENIED');}
+  const rateLimit=readApiRateLimit(response);
+  if(rateLimit){await response.body?.cancel().catch(()=>{});throw new ApiError(rateLimit.status,rateLimit.error,rateLimit.retryAfterSeconds);}
   const reader=response.body?.getReader();const chunks:Uint8Array[]=[];let size=0;
   try{if(reader)for(;;){const{done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>responseLimit)throw Error();chunks.push(value);}}
   catch{await reader?.cancel().catch(()=>{});throw new ApiError(response.status,'API_RESPONSE_INVALID');}
@@ -80,8 +107,8 @@ export class LifeOSApiClient{
  }
  async discover():Promise<CapabilityCatalog>{await this.#before();return this.#catalog();}
  #error(error:unknown):ReadbackResult{
-  const status=error instanceof ApiError||error instanceof PlatformError?error.status:0;
-  return{ok:false,status,error:error instanceof ApiError?error.message:error instanceof PlatformError?error.code:'API_TRANSPORT_ERROR'};
+  if(error instanceof ApiError)return error.result();
+  return{ok:false,status:error instanceof PlatformError?error.status:0,error:error instanceof PlatformError?error.code:'API_TRANSPORT_ERROR'};
  }
  async #readback(operation:Operation,args:Record<string,unknown>,data?:Record<string,unknown>):Promise<ReadbackResult>{
   try{
