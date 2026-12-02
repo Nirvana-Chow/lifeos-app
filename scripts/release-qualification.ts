@@ -119,14 +119,21 @@ function jobResults(full:boolean): Record<JobId,'success'|'skipped'> {
   'recovery-pg':full?'success':'skipped',rendered:full?'success':'skipped'};
 }
 const stillPending=(row:Row)=>row.conclusion===null&&['queued','in_progress','pending'].includes(row.status);
-function checkSteps(job:Row,names:string[],conclusion='success',pending=false) {
- confirmed(Array.isArray(job.steps),'NAMED_STEP_EVIDENCE_UNCONFIRMED');
+function checkSteps(job:Row,names:string[],conclusion='success',allowIncomplete=false) {
+ confirmed(Array.isArray(job.steps)&&job.steps.every(step=>step&&typeof step.name==='string'&&typeof step.status==='string'&&
+  (step.conclusion===null||typeof step.conclusion==='string')),'NAMED_STEP_EVIDENCE_UNCONFIRMED');
+ let complete=true;
  for(const name of names) {
   const rows=job.steps.filter((step:Row)=>step.name===name);
-  if(pending&&(rows.length===0||(rows.length===1&&stillPending(rows[0]))))continue;
+  if(allowIncomplete&&(rows.length===0||(rows.length===1&&stillPending(rows[0])))){
+   complete=false;
+   continue;
+  }
   confirmed(rows.length===1&&rows[0].status==='completed'&&rows[0].conclusion===conclusion,'NAMED_STEP_EVIDENCE_UNCONFIRMED');
  }
+ return complete;
 }
+
 function attemptJobs(id:Identity,jobs:Row) {
  confirmed(Array.isArray(jobs.jobs)&&jobs.total_count===jobs.jobs.length&&jobs.jobs.length<=Object.keys(evidence).length+1,'ATTEMPT_JOBS_UNCONFIRMED');
  const map=new Map<string,Row>(), ids=new Set<number>();
@@ -139,25 +146,26 @@ function attemptJobs(id:Identity,jobs:Row) {
  }
  return map;
 }
+type IncompleteEvidence='REQUIRED_JOB_UNCONFIRMED'|'NAMED_STEP_EVIDENCE_UNCONFIRMED';
 function checkProducers(jobs:Map<string,Row>,full:boolean,observation?:{audit:boolean}) {
  const expected=jobResults(full);
- let ready=true;
+ let incomplete:IncompleteEvidence|null=null;
  for(const [jobId,descriptor] of Object.entries(evidence)) {
   const result=expected[jobId as JobId];
   const job=jobs.get(descriptor.name);
   if(!job&&result==='skipped')continue;
   const pending=!!observation&&result==='success'&&(!job||stillPending(job));
-  if(pending)ready=false;
+  if(pending)incomplete='REQUIRED_JOB_UNCONFIRMED';
   else confirmed(job?.status==='completed'&&job.conclusion===result,'REQUIRED_JOB_UNCONFIRMED');
   if(!job||result!=='success')continue;
-  checkSteps(job,descriptor.steps,'success',pending);
-  if(jobId==='rendered') {
-   checkSteps(job,fullFixtureSteps,'success',pending);
-   checkSteps(job,skippedBrowserSteps,'skipped',pending);
+  const required:[string[],string][]=[[descriptor.steps,'success']];
+  if(jobId==='rendered')required.push([fullFixtureSteps,'success'],[skippedBrowserSteps,'skipped']);
+  if(jobId==='policy'&&observation)required.push([['Locked dependency security audit'],observation.audit?'success':'skipped']);
+  for(const [names,conclusion] of required){
+   if(!checkSteps(job,names,conclusion,!!observation))incomplete??='NAMED_STEP_EVIDENCE_UNCONFIRMED';
   }
-  if(jobId==='policy'&&observation)checkSteps(job,['Locked dependency security audit'],observation.audit?'success':'skipped',pending);
  }
- return ready;
+ return incomplete;
 }
 
 async function verifiedArtifact(apiRead:typeof api,artifactId:unknown,name:string,id:Identity) {
@@ -199,16 +207,16 @@ export async function verifyAttempt(id:Identity,needs:Row,apiRead:typeof api,wai
   }
   return checkProducers(jobs,full,{audit:outputs.audit==='true'});
  };
- let ready=await observe();
+ let incomplete=await observe();
  if(full)await verifiedArtifact(apiRead,rendered['compiled-id'],'lifeos-compiled-'+identityString(id).replaceAll(':','-'),id);
- // GitHub's exact-attempt jobs view can lag behind the completed workflow DAG.
- // Observe only missing or pending producers again. All contradictory evidence is terminal.
+ // GitHub can report a completed job before all of its named steps are available.
+ // Re-observe incomplete evidence only. A contradictory result is terminal.
  for(const milliseconds of [1000,2000,4000,8000]) {
-  if(ready)break;
+  if(incomplete===null)break;
   await wait(milliseconds);
-  ready=await observe();
+  incomplete=await observe();
  }
- confirmed(ready,'REQUIRED_JOB_UNCONFIRMED');
+ if(incomplete!==null)throw Error(incomplete);
  return {sourceSha:id.sha,runId:id.runId,runAttempt:id.attempt,profile:outputs.profile,visual:'not-scheduled'};
 }
 
