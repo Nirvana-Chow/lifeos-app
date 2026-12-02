@@ -48,13 +48,15 @@ function errorText(error:unknown){
 function ArticleReader({reading,canEdit,onEdit}:{reading:Reading;canEdit:boolean;onEdit:()=>void}){
   const [selected,setSelected]=useState<number|null>(null);
   const item=reading.history.find(version=>version.revision===selected)??reading.entry;
+  const current=item.revision===reading.entry.revision;
   const article=present(item);
   return <article className={s.reader} aria-label={article.title}>
     <header className={s.heading}>
       <h2>{article.title}</h2>
-      {canEdit&&<Button type="button" variant="outline" onClick={onEdit}>编辑文章</Button>}
+      {current&&canEdit&&<Button type="button" variant="outline" onClick={onEdit}>编辑文章</Button>}
     </header>
     <div className={s.meta}>
+      {!current&&<span>历史版本 {item.revision}（只读）</span>}
       {article.personal.author&&<span>{article.personal.author}</span>}
       <span>{articleAttributionLabels[article.personal.attribution]}</span>
       {article.occurredOn&&<time dateTime={article.occurredOn}>{article.occurredOn}</time>}
@@ -64,7 +66,9 @@ function ArticleReader({reading,canEdit,onEdit}:{reading:Reading;canEdit:boolean
     {reading.history.length>0&&<details className={s.history}>
       <summary>版本历史</summary>
       <ul>{reading.history.map(row=><li key={row.revision}>
-        <Button type="button" variant="ghost" aria-pressed={item.revision===row.revision} onClick={()=>setSelected(row.revision)}>版本 {row.revision}</Button>
+        <Button type="button" variant="ghost" aria-pressed={item.revision===row.revision} onClick={()=>setSelected(row.revision)}>
+          {row.revision===reading.entry.revision?'当前版本':'版本'} {row.revision}
+        </Button>
       </li>)}</ul>
       {reading.truncated&&<p>这里只显示最近的版本。</p>}
     </details>}
