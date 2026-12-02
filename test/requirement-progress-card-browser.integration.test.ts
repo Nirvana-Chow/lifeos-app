@@ -14,12 +14,16 @@ import {cleanupAuthThemeFixture,trackAuthThemeProcess,type FixtureProcess} from 
 
 test('owner overview shows daily snippets without loading requirements, and Settings opens the authorized requirements pool',{
  skip:process.env.RUN_REQUIREMENT_PROGRESS_CARD_BROWSER_TESTS!=='1'&&'Requires isolated Next and Chromium',timeout:180000,
-},t=>verifyOverview(t,false));
+},t=>verifyOverview(t,'daily'));
 test('overview calendar titles open exact authorized originals and return focus',{
  skip:process.env.RUN_REQUIREMENT_PROGRESS_CARD_BROWSER_TESTS!=='1'&&'Requires isolated Next and Chromium',timeout:180000,
-},t=>verifyOverview(t,true));
+},t=>verifyOverview(t,'calendar'));
 
-async function verifyOverview(t:TestContext,calendarOnly:boolean){
+test('overview coalesces in-flight foreground reads and recovers a real source limit',{
+ skip:process.env.RUN_REQUIREMENT_PROGRESS_CARD_BROWSER_TESTS!=='1'&&'Requires isolated Next and Chromium',timeout:180000,
+},t=>verifyOverview(t,'resume'));
+
+async function verifyOverview(t:TestContext,scenario:'daily'|'calendar'|'resume'){
  const source=resolve(import.meta.dirname,'..'),root=await mkdtemp(join(tmpdir(),'lifeos-auth-theme-overview-schedule-'));
  let server:FixtureProcess|undefined,browserProcess:FixtureProcess|undefined,browser:Browser|undefined,browserServer:BrowserServer|undefined;
  t.diagnostic('Synthetic fixture '+root);
@@ -139,6 +143,9 @@ async function verifyOverview(t:TestContext,calendarOnly:boolean){
  let recentMemosGate:Promise<void>|undefined;
  const thoughtCommands:{key:string;body:string|null}[]=[];
  const journalReads:string[]=[];
+ let memoReadGate:{started:()=>void;release:Promise<void>;requests:number}|undefined;
+ let memoFailure:401|429|undefined;
+ let moduleStatusGate:Promise<void>|undefined;
  const calendarDetails:string[]=[];
  let detailDenial:401|403|404|undefined, swappedCalendarDetail=false;
  let detailGate:Promise<void>|undefined,readOnlyAfterDetail=false,forceReadOnly=false;
@@ -146,6 +153,25 @@ async function verifyOverview(t:TestContext,calendarOnly:boolean){
  await page.route('**/api/platform/**',async route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
   if(path.includes('/journal/')||path.endsWith('/topic/snapshot'))journalReads.push(path);
+  if(moduleStatusGate&&path.endsWith('/personal/status')){
+   const gate=moduleStatusGate;
+   moduleStatusGate=undefined;
+   await gate;
+   return route.abort().catch(()=>{});
+  }
+  if(path.endsWith('/journal/recent-memos')){
+   if(memoFailure!==undefined){
+    const status=memoFailure;
+    memoFailure=undefined;
+    return route.fulfill({status,json:{}});
+   }
+   const hold=memoReadGate;
+   if(hold){
+    if(++hold.requests>1)return route.fulfill({status:429,json:{}});
+    hold.started();
+    await hold.release;
+   }
+  }
   const isThoughtWrite=exerciseThought&&request.method()==='POST'&&path.endsWith('/personal/journal');
   assert.ok(request.method()==='GET'||isThoughtWrite||(exerciseCreate&&request.method()==='POST'&&path.endsWith('/personal/requirements')));
   if(isThoughtWrite){
@@ -284,7 +310,108 @@ async function verifyOverview(t:TestContext,calendarOnly:boolean){
  assert.equal(reads,0,'the overview and foreground refresh never read requirements');
 
 
- if(calendarOnly){
+ if(scenario==='resume'){
+  const requests=()=>journalReads.filter(path=>path.endsWith('/journal/recent-memos')).length;
+  const openTasks=()=>tasks.getByRole('button',{name:'查看全部未完待办',exact:true}).click();
+  const returnOverview=async()=>{
+   await expect(page.getByRole('heading',{name:'待办',exact:true,level:1})).toBeVisible();
+   await page.getByRole('button',{name:'返回总览',exact:true}).click();
+   await expect(excerpt).toBeVisible();
+  };
+  const foreground=()=>page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  for(const width of [1365,390]){
+   await page.setViewportSize({width,height:900});
+   await openTasks();
+   await returnOverview();
+   const first=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+   const hold={started:first.resolve,release:release.promise,requests:0};
+   memoReadGate=hold;
+   try{
+    await foreground();
+    await first.promise;
+    await page.evaluate(()=>{
+     document.dispatchEvent(new Event('visibilitychange'));
+     window.dispatchEvent(new Event('focus'));
+     document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect(thoughts.getByText('正在读取随手记…',{exact:true})).toBeVisible();
+   }finally{release.resolve();}
+   await expect(excerpt).toBeVisible();
+   assert.equal(hold.requests,1);
+   memoReadGate=undefined;
+   const before=requests();
+   await foreground();
+   await expect.poll(requests).toBe(before+1);
+   await expect(excerpt).toBeVisible();
+  }
+
+  const first=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+  const hold={started:first.resolve,release:release.promise,requests:0};
+  memoReadGate=hold;
+  try{
+   await foreground();
+   await first.promise;
+   const aborted=page.waitForEvent('requestfailed',request=>request.url().endsWith('/journal/recent-memos'));
+   await openTasks();
+   await aborted;
+   await expect(thoughts).toHaveCount(0);
+  }finally{memoReadGate=undefined;release.resolve();}
+  await returnOverview();
+  assert.equal(hold.requests,1);
+
+  const denied=Promise.withResolvers<void>(),deniedRelease=Promise.withResolvers<void>();
+  memoReadGate={started:denied.resolve,release:deniedRelease.promise,requests:0};
+  try{
+   await foreground();
+   await denied.promise;
+   const aborted=page.waitForEvent('requestfailed',request=>request.url().endsWith('/journal/recent-memos'));
+   mode='wrong-space';
+   await foreground();
+   await expect(thoughts.getByText('随手记暂不可用',{exact:true})).toBeVisible();
+   await aborted;
+   await expect(excerpt).toHaveCount(0);
+  }finally{
+   memoReadGate=undefined;deniedRelease.resolve();mode='ok';
+  }
+  await foreground();
+  await expect(excerpt).toBeVisible();
+
+  memoFailure=401;
+  await foreground();
+  await expect(thoughts.getByText('随手记暂不可用',{exact:true})).toBeVisible();
+  await expect(excerpt).toHaveCount(0);
+  await foreground();
+  await expect(excerpt).toBeVisible();
+
+  memoFailure=429;
+  await foreground();
+  await expect(thoughts.getByText('访问过频，请稍后重试。',{exact:true})).toBeVisible();
+  await expect(excerpt).toHaveCount(0);
+  await thoughts.getByRole('button',{name:'重试读取最近思考',exact:true}).click();
+  await expect(excerpt).toBeVisible();
+
+  for(const target of ['/personal/status','/journal/recent-memos'] as const){
+   const stuck=Promise.withResolvers<void>();
+   if(target==='/personal/status')moduleStatusGate=stuck.promise;
+   else memoReadGate={started:()=>{},release:stuck.promise,requests:0};
+   const aborted=page.waitForEvent('requestfailed',request=>request.url().endsWith(target));
+   try{
+    await foreground();
+    await expect(thoughts.getByText('随手记暂不可用',{exact:true})).toBeVisible({timeout:12000});
+    await aborted;
+    await expect(excerpt).toHaveCount(0);
+   }finally{
+    moduleStatusGate=undefined;memoReadGate=undefined;stuck.resolve();
+   }
+   await foreground();
+   await expect(excerpt).toBeVisible();
+  }
+  assert.deepEqual(repo.rows,beforeRows);
+  assert.equal(reads,0);
+  return;
+ }
+
+ if(scenario==='calendar'){
   const rowsBeforeOrigination=structuredClone(repo.rows);
   const calendarSurface=page.getByRole('region',{name:'个人日程',exact:true});
   const scheduleEditor=page.getByRole('dialog',{name:'编辑日程',exact:true});

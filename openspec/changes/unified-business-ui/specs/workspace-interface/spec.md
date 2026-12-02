@@ -76,6 +76,14 @@ The system SHALL keep the primary Todo views focused on tasks, provide separate 
 - **THEN** declining to discard keeps the editor and draft open
 - **AND** explicitly discarding removes only that local draft revision for the same owner and space, while newer drafts and unresolved save commands remain recoverable
 
+#### Scenario: Restore Overview after overlapping foreground events
+
+- **WHEN** the owner returns to Overview and foreground events overlap
+- **THEN** one in-flight module verification serves those events and each enabled source read is coalesced for the same verified owner and space
+- **AND** private content is concealed during verification, and leaving or losing authorization aborts old reads without removing the original saved-request recovery
+- **AND** a timed-out read settles as unavailable so a subsequent valid check can recover, and an actual rate-limit response offers an in-place retry
+- **AND** a confirmed thought save still triggers a separate source read
+
 ### Requirement: Header appearance control
 The system SHALL expose one keyboard-operable and touch-accessible icon button in the shared Header that switches between light and dark. It SHALL reflect the effective appearance and identify its next action. The initial preference SHALL follow the operating system.
 
