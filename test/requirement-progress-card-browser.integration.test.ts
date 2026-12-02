@@ -549,6 +549,10 @@ async function verifyOverview(t:TestContext,calendarOnly:boolean){
  const bodyInput=thoughtEditor.getByLabel('正文',{exact:true});
  const tagInput=thoughtEditor.getByRole('combobox',{name:'思考标签',exact:true});
  const saveThought=thoughtEditor.getByRole('button',{name:'保存',exact:true});
+ const composerKey='lifeos.personal.composer-drafts.v1:'+JSON.stringify([config.ownerId,config.spaceId]);
+ const browserDrafts=()=>page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)??'[]') as {
+  id:string;revision:number;fields:{title:string;text:string};
+ }[],composerKey);
  for(const width of [1365,390]){
   await page.setViewportSize({width,height:900});
   await page.goto(origin+'/personal',{waitUntil:'domcontentloaded'});
@@ -573,10 +577,19 @@ async function verifyOverview(t:TestContext,calendarOnly:boolean){
   await expect(tagLink).toHaveAttribute('href','/personal/edit?type=topic');
   await expect(tagLink).toHaveAttribute('target','_blank');
   assert.equal(thoughtWrites,0);
+  const deniedDiscard:{kind:string;text:string}[]=[];
+  page.once('dialog',dialog=>{
+   deniedDiscard.push({kind:dialog.type(),text:dialog.message()});
+   return dialog.dismiss();
+  });
+  await bodyInput.press('Escape');
+  assert.deepEqual(deniedDiscard,[{kind:'confirm',text:'放弃尚未保存的修改？'}]);
+  await expect(thoughtEditor).toBeVisible();
+  await expect(titleInput).toHaveValue('Synthetic thought '+width);
+  await expect(bodyInput).toHaveValue('Synthetic draft from the overview');
+  assert.ok((await browserDrafts()).some(draft=>draft.fields.title==='Synthetic thought '+width&&draft.fields.text==='Synthetic draft from the overview'));
+  assert.equal(thoughtWrites,0);
   if(width===1365){
-   page.once('dialog', dialog=>dialog.dismiss());
-   await page.keyboard.press('Escape');
-   await expect(bodyInput).toHaveValue('Synthetic draft from the overview');
    mode='wrong-space';
    const beforeTopic=topicReads;
    await thoughtEditor.getByRole('button',{name:'重新核对标签'}).click();
@@ -633,6 +646,40 @@ async function verifyOverview(t:TestContext,calendarOnly:boolean){
 
  await addThought.click();
  await expect(thoughtEditor).toBeVisible();
+ await bodyInput.fill('只在明确确认后才丢弃的合成草稿');
+ const beforeDiscard=await browserDrafts();
+ const discarded=beforeDiscard.find(draft=>draft.fields.text==='只在明确确认后才丢弃的合成草稿');
+ assert.ok(discarded);
+ const acceptedDiscard:{kind:string;text:string}[]=[];
+ page.once('dialog',dialog=>{
+  acceptedDiscard.push({kind:dialog.type(),text:dialog.message()});
+  return dialog.accept();
+ });
+ await bodyInput.press('Escape');
+ assert.deepEqual(acceptedDiscard,[{kind:'confirm',text:'放弃尚未保存的修改？'}]);
+ await expect(thoughtEditor).toHaveCount(0);
+ await expect(addThought).toBeFocused();
+ assert.deepEqual(await browserDrafts(),beforeDiscard.filter(draft=>draft.id!==discarded.id));
+ assert.equal(thoughtWrites,3);
+ await addThought.click();
+ await expect(bodyInput).toHaveValue('');
+
+ await bodyInput.fill('将被较新版本取代的草稿');
+ const updated=await page.evaluate(key=>{
+  const drafts=JSON.parse(sessionStorage.getItem(key)!) as {id:string;revision:number;fields:{text:string}}[];
+  const original=drafts.find(draft=>draft.fields.text==='将被较新版本取代的草稿')!;
+  original.revision++;
+  original.fields.text='另一方保留的较新草稿';
+  sessionStorage.setItem(key,JSON.stringify(drafts));
+  return original;
+ },composerKey);
+ page.once('dialog',dialog=>dialog.accept());
+ await bodyInput.press('Escape');
+ await expect(thoughtEditor).toHaveCount(0);
+ assert.deepEqual((await browserDrafts()).find(draft=>draft.id===updated.id),updated);
+ assert.equal(thoughtWrites,3);
+ await addThought.click();
+ await expect(bodyInput).toHaveValue('');
  const recentMemosRecheck=Promise.withResolvers<void>();
  recentMemosGate=recentMemosRecheck.promise;
  try{
