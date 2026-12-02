@@ -52,6 +52,7 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
   await page.context().addCookies([{name:'synthetic-owner',value:'1',url:origin}]);
   const documents:string[]=[],errors:string[]=[],writes:string[]=[];
   let ownerId='synthetic-owner',spaceId=journalStatus.spaceId,mfaVerified=true,thoughtOverview=false;
+  let resumeReads:number|null=null;
   page.on('request',request=>{if(request.resourceType()==='document')documents.push(new URL(request.url()).pathname);});
   page.on('pageerror',error=>errors.push(error.message));
   const fixture=journalFixture(25,'2030-11-26','Synthetic journal body');
@@ -69,6 +70,10 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
    if(path.endsWith('/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
    if(path.endsWith('/auth/get-session'))return route.fulfill({json:{user:{id:ownerId},session:{mfaVerified,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+600000).toISOString()}}});
    const access={...journalStatus,ownerId,spaceId,scope:'personal-manual-candidate',writable:true,allowedTypes:thoughtOverview?['todo','journal','topic']:['todo','journal']};
+   if(path==='/api/platform/status'&&resumeReads!==null){
+    resumeReads++;
+    if(resumeReads>1)return route.fulfill({status:429,body:'Synthetic duplicate status request'});
+   }
    if(path.endsWith('/status'))return route.fulfill({json:access});
    if(path.endsWith('/overview')||path.endsWith('/workspace-snapshot')){
     const tasks=tasksForSpace();
@@ -229,6 +234,23 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
    await page.goto(origin+'/personal?page=tasks',{waitUntil:'domcontentloaded'});
    await expect(page.locator('[data-workspace-state="ready"]')).toHaveCount(1);
    await capture();
+   resumeReads=0;
+   await page.evaluate(()=>{
+    let visibility='hidden';
+    Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>visibility});
+    try{
+     window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+     document.dispatchEvent(new Event('visibilitychange'));
+     visibility='visible';
+     document.dispatchEvent(new Event('visibilitychange'));
+     window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+    }finally{Reflect.deleteProperty(document,'visibilityState');}
+   });
+   await expect.poll(()=>resumeReads).toBe(1);
+   await expect(page.getByRole('heading',{name:'待办',exact:true,level:1})).toBeVisible();
+   assert.equal(resumeReads,1);
+   assert.deepEqual(await compare(),{sameDocument:true,sameNodes:[true,true,true,true,true]});
+   resumeReads=null;
    const filter=page.getByRole('textbox',{name:'搜索待办',exact:true});
    const openJournal=async()=>{
     const journalLink=(await openNav()).getByRole('link',{name:/^(日记|记录)$/});

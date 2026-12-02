@@ -12,19 +12,32 @@ export function PrivacyBoundary({children}:{children:ReactNode}){
  const[phase,setPhase]=useState<'active'|'checking'|'unavailable'>('active');
  const retry=useRef<(()=>void)|null>(null);
  useEffect(()=>{
-  let alive=true,generation=0;
+  let alive=true,generation=0,checkedThisResume=false;
+  let ownerRead:AbortController|null=null;
+  const abortOwnerRead=()=>{
+   ownerRead?.abort();
+   ownerRead=null;
+  };
   const hide=()=>{
    generation++;
+   checkedThisResume=false;
+   abortOwnerRead();
    setPhase('checking');
    document.documentElement.style.visibility='hidden';
   };
   const check=async(explicit=false)=>{
-   if(document.visibilityState==='hidden')return;
+   // Browsers can report both visibilitychange and pageshow for one return.
+   if(document.visibilityState==='hidden'||ownerRead||(!explicit&&checkedThisResume))return;
+   checkedThisResume=true;
    const taskPage=explicit&&window.location.pathname==='/personal'?window.location.href:null;
-   const token=++generation;
+   const token=generation,read=new AbortController();
+   ownerRead=read;
    setPhase('checking');
-   const result=await checkOwnerPageAccess(fetch);
+   const result=await checkOwnerPageAccess((input,init)=>fetch(input,{
+    ...init,signal:init?.signal?AbortSignal.any([init.signal,read.signal]):read.signal,
+   }));
    if(!alive||token!==generation)return;
+   ownerRead=null;
    if(result==='locked'){window.location.replace('/login');return;}
    if(result==='unavailable'){setPhase('unavailable');return;}
    if(taskPage===window.location.href)window.dispatchEvent(new Event(taskWorkspaceOwnerRechecked));
@@ -39,6 +52,7 @@ export function PrivacyBoundary({children}:{children:ReactNode}){
   document.addEventListener('visibilitychange',visibility);
   return()=>{
    alive=false;
+   abortOwnerRead();
    retry.current=null;
    window.removeEventListener('pagehide',hide);
    window.removeEventListener('pageshow',pageShow);
