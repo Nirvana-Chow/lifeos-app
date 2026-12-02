@@ -1,3 +1,5 @@
+import {OwnerPageReadUnavailable} from '../../../src/session-duration/guard';
+import {personalLoginHref} from '../../../src/session-duration/client';
 import {PersonalSearchPage} from '../../../src/personal-search/page';
 import {personRecordId} from '../../../src/personal-people/journal-links';
 import {PersonalRecordPage} from '../../../src/personal-candidate/record-page';
@@ -16,10 +18,12 @@ import {PrivacyBoundary} from '../../../src/personal-candidate/privacy';
 export const dynamic='force-dynamic';
 export const metadata={title:'LifeOS · 私人工作台',robots:{index:false,follow:false}};
 export default async function Page({params,searchParams}:{params:Promise<{section:string[]}>;searchParams:Promise<{q?:string;type?:string;id?:string;record?:string;from?:string|string[];to?:string|string[];monthDay?:string|string[];searchPage?:string|string[]}>}){
- let principal=null;
- try{principal=await readPlatformPagePrincipal(await headers());}catch{}
- if(!principal)redirect('/login');
  const module=resolvePrivateModule((await params).section);
+ const finance=module?.id==='finance';
+ let principal=null;
+ try{principal=await readPlatformPagePrincipal(await headers(),{distinguishUnavailable:finance});}
+ catch{if(finance)return <OwnerPageReadUnavailable/>;}
+ if(!principal)redirect(finance?personalLoginHref(module.href,await searchParams):'/login');
  if(!module)notFound();
  if(module.id==='records')redirect('/personal/journal');
  if(module.id==='search'){const q=await searchParams;return <PrivacyBoundary><PersonalSearchPage query={q.q} type={q.type} id={q.id} from={q.from} to={q.to} monthDay={q.monthDay} searchPage={q.searchPage}/></PrivacyBoundary>;}
