@@ -221,10 +221,10 @@ test('OPT-IN authoritative storage route in the personal workspace preserves she
    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
    await expect(page.getByRole('heading',{name:'登录已到期或需要重新验证'})).toBeVisible(gate);
    await expect(note).toBeHidden();
-   const reauth=page.getByRole('link',{name:'重新登录',exact:true});
-   assert.equal(new URL((await reauth.getAttribute('href'))!,origin).searchParams.get('return_to'),canonical);
+   await expect(page.getByRole('button',{name:'重新登录',exact:true})).toBeVisible(gate);
    mfaVerified=true;
    await page.getByRole('button',{name:'已完成登录，继续编辑'}).click();
+   await expect(page).toHaveURL(origin+canonical,gate);
    await expect(note).toHaveValue(raw,gate);
    await note.fill('合成旧空间草稿');
    unavailable=true;
@@ -238,7 +238,7 @@ test('OPT-IN authoritative storage route in the personal workspace preserves she
    assert.equal((await page.locator('[data-storage-review-body]').textContent())?.includes('合成旧空间草稿'),false);
    denied=true;
    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
-   await expect(page.getByRole('button',{name:'重新核对'})).toBeVisible(gate);
+   await expect(page.getByRole('button',{name:'重新登录',exact:true})).toBeVisible(gate);
    await expect(childRow).toHaveCount(0);
   }
   denied=false;unavailable=false;alternate=false;currentSpace=spaceId;

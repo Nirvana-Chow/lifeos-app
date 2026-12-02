@@ -25,7 +25,7 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
  await writeFile(join(root,'app/login/page.tsx'),'export default function Page(){return <h1>Synthetic login</h1>}');
  await writeFile(join(root,'next.config.mjs'),'export default {devIndicators:false};\n');
  await writeFile(join(root,'src/platform/runtime.ts'),`
- export const readPlatformLoginCapability=async()=>({sessionDuration:true});
+ export const readPlatformLoginCapability=async()=>({mode:'personal',enabled:true,sessionDuration:true,ownerAlias:'owner'});
  export const readPlatformPasswordCapability=async()=>false;
  export const readPlatformPagePrincipal=async(headers)=>headers.get('cookie')?.includes('synthetic-owner=1')&&!headers.get('cookie')?.includes('synthetic-deny=1')?{id:'synthetic-owner'}:null;
  `);
@@ -50,7 +50,7 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
  for(const width of [1365,390,430]){
   const page:Page=await browser.newPage({viewport:{width,height:900}});
   await page.context().addCookies([{name:'synthetic-owner',value:'1',url:origin}]);
-  const documents:string[]=[],errors:string[]=[],writes:string[]=[];
+  const documents:string[]=[],errors:string[]=[],writes:string[]=[],authPosts:string[]=[];
   let ownerId='synthetic-owner',spaceId=journalStatus.spaceId,mfaVerified=true;
   page.on('request',request=>{if(request.resourceType()==='document')documents.push(new URL(request.url()).pathname);});
   page.on('pageerror',error=>errors.push(error.message));
@@ -64,6 +64,16 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
   await page.route('**/api/platform/**',async route=>{
    const request=route.request(),url=new URL(request.url());
    if(url.origin!==origin)return route.abort();
+   if(request.method()==='POST'&&url.pathname==='/api/platform/auth/sign-in/email'){
+    authPosts.push(url.pathname);
+    return route.fulfill({json:{twoFactorRedirect:true}});
+   }
+   if(request.method()==='POST'&&url.pathname==='/api/platform/auth/two-factor/verify-totp'){
+    authPosts.push(url.pathname);
+    assert.equal(request.postDataJSON().code,'123456');
+    mfaVerified=true;
+    return route.fulfill({json:{user:{id:ownerId}}});
+   }
    if(request.method()!=='GET'){writes.push(request.method());return route.fulfill({status:405,json:{}});}
    const path=url.pathname;
    if(path.endsWith('/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
@@ -240,16 +250,15 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
    mfaVerified=false;
    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
    await expect(page.getByRole('heading',{name:'登录已到期或需要重新验证'})).toBeVisible();
-   const relogin=page.getByRole('link',{name:'重新登录',exact:true});
-   const href=new URL((await relogin.getAttribute('href'))!,origin);
-   await expect(relogin).toHaveAttribute('target','_blank');
-   mfaVerified=true;
-   await page.getByRole('button',{name:'已完成登录，继续编辑'}).click();
+   await page.getByRole('button',{name:'重新登录',exact:true}).click();
+   await page.getByLabel('密码',{exact:true}).fill('Synthetic-browser-password');
+   await page.getByLabel('验证器动态码',{exact:true}).fill('123456');
+   await page.getByRole('button',{name:'登录',exact:true}).click();
    await expect(page.getByRole('heading',{name:'记录',exact:true,level:1})).toBeVisible();
+   await expect(page).toHaveURL(origin+journalQuery+'#synthetic-fragment');
    assert.deepEqual(await compare(),{sameDocument:true,sameNodes:[true,true,true,true,true]});
-   assert.deepEqual({receivedFilters,returnTo:href.searchParams.get('return_to')},{
-    receivedFilters:['合成筛选词 保留日记导航与滚动','',''],returnTo:journalQuery,
-   });
+   assert.deepEqual(receivedFilters,['合成筛选词 保留日记导航与滚动','','']);
+   assert.deepEqual(authPosts,['/api/platform/auth/sign-in/email','/api/platform/auth/two-factor/verify-totp']);
    console.log('WORKSPACE_SCOPE_AND_SESSION '+JSON.stringify({sameScopePreserved:true,ownerCleared:true,spaceCleared:true,returnTo:journalQuery}));
   }
   assert.deepEqual(errors,[]);
@@ -259,7 +268,7 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
  if(!before){
   const signedOut=await browser.newPage();
   await signedOut.goto(origin+'/personal/journal?record=bad');
-  await expect(signedOut).toHaveURL(origin+'/login');
+  await expect(signedOut).toHaveURL(origin+'/login?return_to='+encodeURIComponent('/personal/journal?record=bad'));
   await expect(signedOut.getByRole('heading',{name:'Synthetic login'})).toBeVisible();
   await expect(signedOut.locator('.lo-shell')).toHaveCount(0);
   await signedOut.close();
