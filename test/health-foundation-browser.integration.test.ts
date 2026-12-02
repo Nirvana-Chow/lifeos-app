@@ -5,7 +5,7 @@ import {cp,mkdir,mkdtemp,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import test from 'node:test';
-import {chromium,expect,type Browser,type BrowserServer} from '@playwright/test';
+import {chromium,expect,type Browser,type BrowserServer,type Route} from '@playwright/test';
 import {emptyHealthFields} from '../src/personal-health/presentation.ts';
 import {cleanupAuthThemeFixture,trackAuthThemeProcess,type FixtureProcess} from './helpers/auth-theme-fixture-lifecycle.ts';
 
@@ -120,7 +120,7 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
     requests:{key:string|null;body:unknown}[];
     statusReads?:number; waitForRefresh?:Promise<void>;
   }|undefined;
-  await page.route('**/api/platform/**',async route => {
+  const fixtureRoute=async (route:Route) => {
     const request = route.request(), url = new URL(request.url());
     if(request.method()!=='GET'){
       writes.push(request.method());
@@ -183,7 +183,9 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
       return route.fulfill({json:{items:[]}});
     }
     return route.fulfill({status:404,json:{}});
-  });
+  };
+  await page.route('**/api/platform/**',fixtureRoute);
+
   await t.test('direct detail and history denials conceal health data until rechecked',async()=>{
     const list=origin+'/personal/health#body-weight';
     const id=items[5].id;
@@ -1146,5 +1148,81 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
       }finally{allowRefresh();}
     }
     savingCase=undefined;
+  });
+
+  for(const width of [1365,390]) await t.test(`training date totals use the selected date at ${width}px`,async()=>{
+    const analyticsContext=await context.browser()!.newContext({viewport:{width,height:900},hasTouch:width===390});
+    const analysisPage=await analyticsContext.newPage();
+    analysisPage.setDefaultTimeout(10000);
+    await analyticsContext.addCookies([{name:'health-fixture',value:'owner',url:origin}]);
+    await analysisPage.route('**/api/platform/**',fixtureRoute);
+    const initialWrites=writes.length;
+    const priorHealthEnabled=healthEnabled;
+    healthEnabled=true;
+    try{
+      await analysisPage.goto(origin+'/personal/health#exercise');
+      const analytics=analysisPage.getByRole('region',{name:'训练日记分析',exact:true});
+      await expect(analytics).toBeVisible();
+      const day=(date:string,status:string,sets:unknown[]=[])=>({date:'2026-11-'+date,status,sets});
+      const set=(exercise:string,muscle:string,reps:number,amount:number,unit:string)=>({exercise,muscle,reps,load:{amount,unit}});
+      await analytics.getByLabel('选择训记分析文件').setInputFiles({
+        name:'synthetic-training-days.json',mimeType:'application/json',
+        buffer:Buffer.from(JSON.stringify({schemaVersion:1,source:'xunji',days:[
+          day('02','complete',[set('合成卧推','chest',10,20,'kg'),set('合成划船','back',5,10,'kg')]),
+          day('04','complete'),
+          day('06','unavailable'),
+          day('07','partial',[set('合成划船','back',5,40,'lb'),{exercise:'合成未归类',muscle:null,reps:8,load:null}]),
+        ]})),
+      });
+      const period=analytics.getByRole('region',{name:'所选周期概览',exact:true});
+      const detail=analytics.getByRole('region',{name:'日期明细',exact:true});
+      const date=detail.getByRole('combobox',{name:/^查看日期/});
+      const figures=detail.locator('dl');
+      const values=figures.locator('dd');
+      await expect(period.getByText('250 kg',{exact:true})).toBeVisible();
+      await expect(period.getByText('200 lb',{exact:true})).toBeVisible();
+      await date.selectOption('2026-11-02');
+      await expect(values).toHaveText(['2 组','2 / 10','250 kg','未知'],{timeout:3000});
+      await expect(detail.getByText('2026-11-02 · 来源完整。',{exact:true})).toBeVisible();
+      await analytics.getByRole('combobox',{name:/^统计范围/}).selectOption('chest');
+      await expect(values).toHaveText(['1 组','2 / 10','200 kg','未知']);
+      await expect(detail.getByText('合成划船',{exact:true})).toHaveCount(0);
+      await analytics.getByRole('combobox',{name:/^统计范围/}).selectOption('all');
+      await date.selectOption('2026-11-07');
+      await expect(values).toHaveText(['2 组','至少 1 / 10','未知','200 lb']);
+      await expect(detail.getByText('2026-11-07 · 来源部分可读。',{exact:true})).toBeVisible();
+      await expect(detail.getByText(/1 组未纳入外负荷容量/)).toBeVisible();
+      await date.selectOption('2026-11-04');
+      await expect(values).toHaveText(['0 组','0 / 10','未知','未知']);
+      await expect(detail.getByText(/当日没有符合当前范围的已读完成组/)).toBeVisible();
+      await date.selectOption('2026-11-06');
+      await expect(values).toHaveText(['未知','未知 / 10','未知','未知']);
+      await expect(detail.getByText('2026-11-06 · 来源未知。',{exact:true})).toBeVisible();
+      await expect(period.getByText('250 kg',{exact:true})).toBeVisible();
+      await expect(period.getByText('200 lb',{exact:true})).toBeVisible();
+      await analytics.getByRole('button',{name:'月',exact:true}).click();
+      await expect(period.getByText('250 kg',{exact:true})).toBeVisible();
+      await expect(period.getByText('200 lb',{exact:true})).toBeVisible();
+      await date.selectOption('2026-11-07');
+      await expect(values).toHaveText(['2 组','至少 1 / 10','未知','200 lb']);
+      await analytics.getByRole('button',{name:'日',exact:true}).click();
+      await analytics.getByRole('combobox',{name:/^所选周期/}).selectOption('2026-11-05');
+      await expect(values).toHaveText(['未知','未知 / 10','未知','未知']);
+      await expect(detail.getByText('2026-11-05 · 来源未知。',{exact:true})).toBeVisible();
+      assert.equal(await figures.evaluate(element=>element.scrollWidth<=element.clientWidth+1),true);
+      assert.equal(writes.length,initialWrites);
+
+      healthEnabled=false;
+      await analysisPage.getByRole('button',{name:'刷新',exact:true}).click();
+      await expect(analytics).toHaveCount(0);
+      healthEnabled=true;
+      await analysisPage.reload();
+      await expect(analytics).toBeVisible();
+      await expect(analytics.getByRole('region',{name:'日期明细',exact:true})).toHaveCount(0);
+      assert.equal(writes.length,initialWrites);
+    }finally{
+      healthEnabled=priorHealthEnabled;
+      await analyticsContext.close();
+    }
   });
 });

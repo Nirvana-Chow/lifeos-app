@@ -6,6 +6,7 @@ import {ExerciseLibrary} from '../exercise-library/library';
 import {
   aggregateTrainingAnalytics,
   parseTrainingAnalyticsSnapshot,
+  summarizeTrainingAnalyticsDay,
   trainingMuscles,
   type TrainingAnalyticsSnapshot,
   type TrainingGrain,
@@ -98,6 +99,11 @@ export function TrainingAnalyticsPanel() {
   const day = selectedDays.find(item => item.date === dayKey)
     ?? selectedDays.findLast(item => item.sets.length > 0)
     ?? selectedDays.at(-1);
+  const dayPoint = useMemo(
+    () => grain === 'day' ? point : day && summarizeTrainingAnalyticsDay(day),
+    [grain,point,day],
+  );
+  const dayValue = dayPoint && quantities(dayPoint,scope);
 
   function clearFile() {
     pendingRead.current += 1;
@@ -250,14 +256,21 @@ export function TrainingAnalyticsPanel() {
             </select>
           </label>}
         </header>
-        {day && exercises?.size ? <>
-          <p className={styles.hint}>{day.date} · 来源{dayStatus[day.status]}。按日查看当日训练量和肌群覆盖。</p>
-          <ul className={styles.exercises}>
-            {Array.from(exercises,([key,row]) => <li key={key}>
-              <strong>{row.exercise}</strong><span>{row.muscle ? muscleLabels[row.muscle] : '肌群待归类'} · {row.sets} 组</span>
-            </li>)}
-          </ul>
-        </> : <p className={styles.hint}>{day?.status === 'complete' ? '当日没有符合当前范围的已读完成组。' : '当前范围缺少可展示的当日完成组，实际训练仍未知。'}</p>}
+        {dayPoint && dayValue && <>
+          <p className={styles.hint}>{dayPoint.start} · 来源{dayStatus[day?.status ?? 'unavailable']}。</p>
+          <dl className={styles.stats}>
+            <div><dt>当日完成组数</dt><dd>{quantity(dayValue.sets,'组')}</dd></div>
+            <div><dt>当日已读肌群覆盖</dt><dd>{trendLabel(dayPoint,metricValue(dayPoint,'all','coverage'),'coverage')}</dd></div>
+            <div><dt>当日已知公斤容量</dt><dd>{quantity(dayValue.kilograms,'kg')}</dd></div>
+            <div><dt>当日已知磅容量</dt><dd>{quantity(dayValue.pounds,'lb')}</dd></div>
+          </dl>
+          {dayPoint.unweightedSets > 0 && <p className={styles.hint}>当日 {dayPoint.unweightedSets} 组未纳入外负荷容量。</p>}
+        </>}
+        {exercises?.size ? <ul className={styles.exercises}>
+          {Array.from(exercises,([key,row]) => <li key={key}>
+            <strong>{row.exercise}</strong><span>{row.muscle ? muscleLabels[row.muscle] : '肌群待归类'} · {row.sets} 组</span>
+          </li>)}
+        </ul> : <p className={styles.hint}>{day?.status === 'complete' ? '当日没有符合当前范围的已读完成组。' : '当前范围缺少可展示的当日完成组，实际训练仍未知。'}</p>}
       </section>
     </>}
     <ExerciseLibrary source={source}/>
