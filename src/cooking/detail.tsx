@@ -1,6 +1,7 @@
 import { ArrowLeft, ExternalLink } from 'lucide-react';
 import Link from 'next/link';
 import { getRecordableRecipe, type Recipe } from './catalog';
+import { RecipeSelections } from './recipe-selection-workbench';
 import { CookingRecordAction } from './log-action';
 import styles from './workspace.module.css';
 
@@ -63,6 +64,7 @@ export function CookingRecipe({ recipe, categoryLabel }: {recipe: Recipe; catego
             <a href={recipe.attribution.licenseUrl} target="_blank" rel="noreferrer">{recipe.attribution.license}</a>
           </>}
         </div>
+        {recordable && <RecipeSelections recipeId={recipe.id} />}
         {recipe.attribution && <p className={styles.meta}>{recipe.attribution.changes}</p>}
         {!recordable && <p className={styles.meta}>参考菜谱，暂不支持关联做饭记录。</p>}
       </header>

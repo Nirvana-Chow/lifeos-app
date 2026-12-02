@@ -1,3 +1,4 @@
+import {recipeSelectionMarker} from '../cooking/recipe-selection-domain.ts';
 import {queryRecentMemos} from '../personal-journal/recent-memos-postgres.ts';
 import {assertPostgresExecutionLease} from '../requirement-events/transaction.ts';
 import {projectPostgresExecution,admitPostgresExecution} from '../requirement-events/admission-postgres.ts';
@@ -5,7 +6,7 @@ import {readExecutionCommand} from '../requirement-events/command-postgres.ts';
 import type {TaskWorkspaceType} from '../personal-candidate/task-workspace-read.ts';
 import {classificationQueries,classificationCommandKey,classificationUnavailable,verifyClassificationClient} from '../personal-candidate/classification-postgres.ts';
 import type {AgentModules} from '../agent-api/config.ts';
-import {requiresExplicitArticlePermission,type OperationScope} from '../agent-api/personal-operation-registry.ts';
+import {requiresExplicitArticlePermission,requiresExplicitRecipeSelectionPermission,type OperationScope} from '../agent-api/personal-operation-registry.ts';
 import type {AgentGrantBinding} from '../agent-api/grant-fence.ts';
 import type {WindowMode,WindowPosition,WindowRow} from './window-contracts.ts';
 import {windowKey} from './window-domain.ts';
@@ -91,6 +92,12 @@ export class PostgresPlatformRepository implements ClassificationRepository{
   },true);
  }
  async readCurrentSnapshot(owner:string):Promise<StoredEntry[]>{return this.scoped(owner,async c=>(await c.query(select+' WHERE r.owner_id=$1 ORDER BY r.id LIMIT 10001',[owner])).rows.map(decode),true);}
+ async readRecipeSelectionSnapshot(owner:string,spaceId:string):Promise<StoredEntry[]>{
+  return this.scoped(owner,async client=>(await client.query(select+`
+   WHERE r.owner_id=$1 AND r.kind='inbox' AND s.original->>'spaceId'=$2
+   AND (s.original->>'marker'=$3 OR r.draft ? 'recipeSelection')
+   ORDER BY r.id LIMIT 10001`,[owner,spaceId,recipeSelectionMarker])).rows.map(decode),true);
+ }
  async readRecentMemos(owner:string,space:string,canReadTopics:boolean){return this.scoped(owner,client=>queryRecentMemos(client,owner,space,canReadTopics),true);}
  async readTaskWorkspaceSnapshot(owner:string,spaceId:string,types:readonly TaskWorkspaceType[]):Promise<StoredEntry[]>{
   return this.scoped(owner,async client=>(await client.query(select+`
@@ -125,6 +132,11 @@ export class PostgresPlatformRepository implements ClassificationRepository{
    lockRecordIdentity:async(kind,id)=>{await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[JSON.stringify(['record-identity-v1',owner,kind,id])]);},
    lockOAuthAgentGrant:(grant,scopes)=>grant.oauthFence?lockGrant(grant,scopes):Promise.resolve(false),
    ...(ordinaryGrants?{lockAgentGrant:lockGrant}:{}),
+   ...(this.businessFeatures?.recipeSelection?{lockRecipeSelectionAgentGrant:async(grant:AgentGrantBinding,scopes:readonly OperationScope[])=>{
+    if(grant.ownerId!==owner||grant.businessDataPolicy||grant.oauthFence||grant.fileHandoff||!requiresExplicitRecipeSelectionPermission(grant.operationId,scopes))return false;
+    const checked=await client.query('SELECT lifeos_agent.assert_recipe_selection_grant($1,$2,$3,$4::text[],$5::text) AS allowed',[grant.grantId,owner,grant.spaceId,scopes,grant.operationId??null]);
+    return checked.rows[0]?.allowed===true;
+   }}:{}),
    ...(this.businessFeatures?.article?{lockArticleAgentGrant:(grant:AgentGrantBinding,scopes:readonly OperationScope[])=>requiresExplicitArticlePermission(grant.operationId,scopes)?lockGrant(grant,scopes):Promise.resolve(false)}:{}),
    ...(this.agentWriteFenceEnabled?{lockAgentTodoWriteGrant:async(grant:Readonly<{grantId:string;ownerId:string;spaceId:string}>)=>{
     if(grant.ownerId!==owner)return false;

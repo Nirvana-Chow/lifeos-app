@@ -130,6 +130,7 @@ export function CookingWorkspace({ recipes, categories }: {
         <div className={styles.sectionHead}>
           <div className={styles.sectionIntro}>
             <h2 id="cooking-catalog-heading" ref={catalogHeading} tabIndex={-1}>菜谱库</h2>
+            <Link href="/personal/cooking/recipes" className={styles.recipeLink}>我的收藏</Link>
             <p role="status">{catalog.length} 道{ingredients.length || category || keyword.trim() ? '匹配菜谱' : '中外菜谱'}</p>
           </div>
           <label className={styles.search}>

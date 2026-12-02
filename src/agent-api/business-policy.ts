@@ -1,6 +1,6 @@
 import {agentCapabilityOperations as agentOperations} from './capabilities.ts';
 import {normalizeAgentScopes,agentScopes} from './scopes.ts';
-import {requiresExplicitArticlePermission,requiresExplicitLearningPermission,type OperationScope} from './personal-operation-registry.ts';
+import {requiresExplicitArticlePermission,requiresExplicitLearningPermission,requiresExplicitRecipeSelectionPermission,type OperationScope} from './personal-operation-registry.ts';
 import {decodeAgentPermissions} from './scopes.ts';
 import {filePermissionSchema,type FilePermission} from '../file-handoff/permission-contracts.ts';
 
@@ -10,6 +10,7 @@ export type PolicyOperation = Readonly<{id:string;requiredScopes:readonly string
 const protectedDomains = new Set(['account','security','key','keys','apikey','auth','settings','system','payment','payments','order','orders']);
 /** The registry is server-owned reviewed code, never request JSON or business records. */
 export function policyOperationScopes(operation:PolicyOperation):readonly string[]|null {
+ if(requiresExplicitRecipeSelectionPermission(operation.id,operation.requiredScopes))return null;
  if(operation.policyClass!=='personal-business-data'||!operation.requiredScopes.length||new Set(operation.requiredScopes).size!==operation.requiredScopes.length)return null;
  // Preserve the pre-policy v2 contract for these exact stable operations only.
  const legacyTodoWrite=['createTodo','updateTodo'].includes(operation.id)&&operation.requiredScopes.length===1&&operation.requiredScopes[0]==='todo:write';
@@ -44,6 +45,11 @@ export function resolveBusinessPolicyGrant(row:PolicyGrantRow,options:PolicyReso
 
 /** New effective scopes can only originate from reviewed, explicitly allowed server operations. */
 export function normalizeOperationGrantScopes(grant:{scopes:readonly string[];businessDataPolicy?:string;allowedOperationIds?:readonly string[];oauthFence?:unknown;fileHandoff?:FilePermission}):readonly OperationScope[]{
+ if(grant.scopes.some(scope=>scope.startsWith('recipe-selection:'))){
+  if(grant.businessDataPolicy||grant.oauthFence||grant.fileHandoff||grant.allowedOperationIds||
+     grant.scopes[0]!=='recipe-selection:read'||(grant.scopes.length!==1&&(grant.scopes.length!==2||grant.scopes[1]!=='recipe-selection:write')))throw Error('Invalid recipe selection grant');
+  return Object.freeze([...grant.scopes]) as readonly OperationScope[];
+ }
  if(grant.scopes.some(scope=>scope.startsWith('learning:'))){
   if(grant.businessDataPolicy||grant.oauthFence||grant.fileHandoff||grant.allowedOperationIds||
      grant.scopes[0]!=='learning:read'||(grant.scopes.length!==1&&(grant.scopes.length!==2||grant.scopes[1]!=='learning:write')))throw Error('Invalid learning grant');

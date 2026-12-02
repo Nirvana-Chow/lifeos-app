@@ -13,6 +13,8 @@ import {applePreviewPath,handleAppleCalendarPreview,type AppleCalendarPreviewRea
 import {handleRequirementsRequest} from '../requirements-candidate/http.ts';
 import {handleRequirementSupportRequest} from '../requirement-support-candidate/http.ts';
 import {handleStorageReviewRequest} from '../storage-review/http.ts';
+import {handleRecipeSelections} from '../cooking/recipe-selection-http.ts';
+import {RecipeSelectionService} from '../cooking/recipe-selection-service.ts';
 import {StorageReviewService} from '../storage-review/service.ts';
 import {readReleaseArtifact,type ReleaseArtifact} from '../release-notes-candidate/runtime.ts';
 import type {AuthorityService} from '../agent-authority/service.ts';
@@ -49,6 +51,7 @@ export function createPersonalPlatformHandler(options:{repository:PlatformReposi
  const serviceConfig=options.storageVerified?options.config:{...options.config,mediaEnabled:undefined,articleEnabled:undefined,careerEnabled:undefined,portfolioEnabled:undefined,cookingEnabled:undefined};
  const service=new PersonalService(options.repository,serviceConfig,{currentSourceSha:()=>artifact()?.sourceSha??null});
  const storageReview=options.storageVerified?new StorageReviewService(options.repository,options.config):undefined;
+ const recipeSelections=options.storageVerified&&options.config.cookingEnabled?new RecipeSelectionService(options.repository,options.config):undefined;
  const readWorkspaceAccess=async()=>{
   let writable=false;try{await options.assertWritable();writable=true;}catch{/* Report the capability as closed. */}
   return {scope:'personal-manual-candidate',ownerId:options.config.ownerId,spaceId:options.config.spaceId,
@@ -86,6 +89,9 @@ export function createPersonalPlatformHandler(options:{repository:PlatformReposi
    }
    // Personal mode has a narrow independent API. Legacy fixture/AI/import/finance routes stay closed.
    if(!url.pathname.startsWith('/api/platform/personal/'))throw new PlatformError(404,'PERSONAL_ROUTE_ONLY','本人模式仅开放手工待办与日记入口。');
+   const savedRecipes=await handleRecipeSelections(request,url,{ownerId:options.config.ownerId,baseURL:options.config.baseURL,
+    service:recipeSelections,assertOwner,assertWritable:options.assertWritable});
+   if(savedRecipes)return savedRecipes;
    const assistantResponse=await handleAssistantPreview(request,url,{config:options.config,storageVerified:options.storageVerified,assertOwner,extractor:options.assistantCapture,openAI:options.openAIAssistant});
    if(assistantResponse)return assistantResponse;
    if(url.pathname===recentMemosPath){

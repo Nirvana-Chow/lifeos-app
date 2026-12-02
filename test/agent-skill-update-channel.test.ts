@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
 import {gunzipSync,gzipSync} from 'node:zlib';
 import {buildSkillArtifact} from '../src/agent-api/skill-artifact.ts';
-import {buildSkillRelease,verifySkillRelease} from '../src/agent-api/skill-update-channel.ts';
+import {buildSkillRelease,readSkillManifest,verifySkillRelease} from '../src/agent-api/skill-update-channel.ts';
 
 const sha=(bytes:Uint8Array)=>createHash('sha256').update(bytes).digest('hex');
 const options=(pin:string,apiVersion=2)=>({trustedManifestSha256:pin,apiVersion});
@@ -96,16 +97,17 @@ test('archive structure and per-file integrity are checked without extraction',(
   rejected(()=>Buffer.alloc(512*1024+1));
 });
 
-test('release advances beyond the previous published source sequence',()=>{
-  const release=buildSkillRelease();
-  const manifest=JSON.parse(release.manifestBytes.toString());
-  assert.ok(Number.isSafeInteger(manifest.releaseSequence)&&manifest.releaseSequence>2026111404);
-});
+test('recipe selection advances the package while retaining the exact media predecessor evidence',()=>{
+  // The predecessor fixture was produced from f64bc101's fixed release source.
+  const previousBytes=readFileSync(new URL('./fixtures/agent-skill-2026120201-manifest.json',import.meta.url));
+  const previous=readSkillManifest(previousBytes,2);
+  assert.equal(previous.releaseSequence,2026120201);
+  assert.equal(previous.releaseId,'sha256:fee05b2c081dbdbbfd6478b875adbd21e53491d55d1cb800a5415fbcdcba3bdc');
+  assert.equal(sha(previousBytes),'52a0beb0a6c86ce016893ac9b69c60bddec2d389d675af2975b57ae24d6e4cd0');
 
-test('the media compatibility and write releases share a fixed Skill package',()=>{
- const release=buildSkillRelease();
- const manifest=JSON.parse(release.manifestBytes.toString());
- assert.equal(manifest.releaseSequence,2026120201);
- assert.equal(manifest.releaseId,'sha256:fee05b2c081dbdbbfd6478b875adbd21e53491d55d1cb800a5415fbcdcba3bdc');
- assert.equal(release.manifestSha256,'52a0beb0a6c86ce016893ac9b69c60bddec2d389d675af2975b57ae24d6e4cd0');
+  const release=buildSkillRelease();
+  const current=readSkillManifest(release.manifestBytes,2);
+  assert.equal(current.releaseSequence,previous.releaseSequence+1);
+  assert.equal(current.releaseId,'sha256:63178bb0a3e58e319e470a79ab0ce3a65ef7f2694a6baf0a965d9b6a77a5318a');
+  assert.equal(release.manifestSha256,'4947e7cb5a8d6e24842dcd5a6eaf1debd80ef8d52e63d830d53e92089b58df69');
 });

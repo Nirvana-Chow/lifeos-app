@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {isRecipeSelectionEntry} from '../src/cooking/recipe-selection-domain.ts';
 import {spawn} from 'node:child_process';
 import {cp,mkdir,mkdtemp,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -45,6 +46,8 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
  browserProcess=trackAuthThemeProcess(browserServer.process());browser=await chromium.connect(browserServer.wsEndpoint());
  const anonymous=await browser.newPage();
  await anonymous.goto(origin+'/personal/cooking',{timeout:65_000});
+ await expect(anonymous).toHaveURL(origin+'/login');
+ await anonymous.goto(origin+'/personal/cooking/recipes');
  await expect(anonymous).toHaveURL(origin+'/login');
  await anonymous.close();
  const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,colorScheme:'light',extraHTTPHeaders:{'x-synthetic-fixture':'cooking'}});
@@ -132,7 +135,7 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
  assert.equal((await page.request.get(origin+'/personal/cooking/history?recipe='+worldId)).status(),200);
  await page.goto(origin+'/personal/cooking');
  await page.getByRole('searchbox',{name:'搜索菜名'}).fill('墨西哥');
- await expect(page.getByRole('region',{name:'菜谱库'}).getByRole('link')).toHaveCount(2);
+ await expect(page.getByRole('region',{name:'菜谱库'}).getByRole('list').getByRole('link')).toHaveCount(2);
  const invalid=await page.goto(origin+'/personal/cooking/0000000000000000');
  assert.equal(invalid?.status(),404);
  assert.deepEqual(errors,[]);
@@ -142,6 +145,9 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
  if(process.env.RUN_COOKING_LOG_BROWSER_TESTS==='1')await t.test('cooking record survives an unknown response and a browser refresh',async()=>{
   const ownerId='synthetic-cooking',ownerEmail='cooking-fixture@example.invalid',spaceId='synthetic-space';
   const repository=new MemoryPort();
+  repository.readRecipeSelectionSnapshot=async owner=>structuredClone([...repository.rows.values()].filter(row=>row.ownerId===owner&&isRecipeSelectionEntry(row)));
+  const transact=repository.transaction.bind(repository);
+  repository.transaction=(owner,key,run)=>transact(owner,key,tx=>run({...tx,lockRecordIdentity:async()=>{}}));
   let sessionValid=true,otherAccount=false,cookingEnabled=true;
   repository.readCurrentSnapshot=async owner=>{
    repository.reads++;
@@ -157,10 +163,16 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
   const handle=createHandler(true),closedHandle=createHandler(false);
   await page.unroute(origin+'/api/platform/personal/status');
   const posts:{key:string;body:string}[]=[];
-  let loseNextResponse=true;
+  let loseNextResponse=true,loseSelectionRead=false;
+  const selectionKeys:string[]=[];
   const nativeRequest=async (route:Route)=>{
    const req=route.request(),headers=await req.allHeaders(),body=req.postData();
    const response=await (cookingEnabled ? handle : closedHandle)(new Request(req.url(),{method:req.method(),headers:{...headers,host:new URL(origin).host},...(body?{body}:{})}));
+   const requestPath=new URL(req.url()).pathname;
+   if(req.method()==='PUT'&&requestPath.includes('/cooking/recipes/'))selectionKeys.push(headers['idempotency-key']??'');
+   if(loseSelectionRead&&selectionKeys.length===1&&req.method()==='GET'&&requestPath.includes('/cooking/recipes/')&&response.status===200){
+    loseSelectionRead=false;await route.fulfill({status:404,json:{error:'synthetic-lost-readback'}});return;
+   }
    if(req.method()==='POST'&&new URL(req.url()).pathname==='/api/platform/personal/cooking'){
     posts.push({key:headers['idempotency-key']??'',body:body??''});
     if(loseNextResponse&&response.status===201){loseNextResponse=false;await route.abort();return;}
@@ -347,6 +359,33 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
    await worldPage.route(origin+'/api/platform/status',route=>route.fulfill({json:{}}));
    await worldPage.route(origin+'/api/platform/personal/**',nativeRequest);
    const recipe=getRecipe(worldId)!;
+   await worldPage.goto(origin+worldPath);
+   const collection=worldPage.getByRole('region',{name:'个人菜谱'});
+   const beforeCollectionLogs=posts.length;
+   loseSelectionRead=true;
+   await collection.getByRole('button',{name:'收藏菜谱',exact:true}).click();
+   await expect(collection.getByRole('button',{name:'重试原收藏请求'})).toBeVisible();
+   await expect(collection.getByText('保存结果未确认，请重试原请求。')).toBeVisible();
+   await worldPage.reload();
+   await collection.getByRole('button',{name:'重试原收藏请求'}).click();
+   await expect(collection.getByText('已收藏菜谱。')).toBeVisible();
+   assert.equal(selectionKeys.length,2);
+   assert.equal(selectionKeys[0],selectionKeys[1]);
+   await collection.getByRole('link',{name:'我的收藏'}).click();
+   await expect(worldPage).toHaveURL(origin+'/personal/cooking/recipes');
+   await worldPage.reload();
+   await expect(collection.getByRole('link',{name:'收藏时的原菜谱'})).toHaveAttribute('href',recipe.sourceUrl);
+   await collection.getByRole('button',{name:'移出收藏'}).click();
+   await expect(collection.getByText('还没有收藏菜谱。')).toBeVisible();
+   await collection.getByText('已移出的菜谱').click();
+   await collection.getByRole('button',{name:'收藏菜谱',exact:true}).click();
+   await collection.getByRole('button',{name:'查看收藏历史'}).click();
+   await expect(collection.getByRole('list',{name:'收藏历史'}).getByRole('listitem')).toHaveText(['已收藏 · 版本 3','移出收藏 · 版本 2','已收藏 · 版本 1']);
+   assert.equal(posts.length,beforeCollectionLogs,'collection must not create a cooking log');
+   otherAccount=true;
+   await worldPage.reload();
+   await expect(collection.getByRole('link',{name:recipe.name,exact:true})).toHaveCount(0);
+   otherAccount=false;
    await worldPage.goto(origin+worldPath);
    await worldPage.getByRole('link',{name:'记录这次',exact:true}).click();
    await expect(worldPage.getByLabel('菜名',{exact:true})).toHaveValue(recipe.name);
