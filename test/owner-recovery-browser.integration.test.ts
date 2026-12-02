@@ -132,7 +132,14 @@ test('isolated browser owner recovery and password flow',{skip:!enabled?'isolate
   stage='mfa-password-only-private-denied';
   const passwordHeaders=new Headers({cookie:(await context.cookies(origin)).map(c=>c.name+'='+c.value).join('; ')}),readMfa=createPlatformAuth(config,pool,{requireMfa:true,forceSecureCookies:true,readOnlySessions:true,disableSessionRefresh:true});
   const passwordSession=await readMfa.api.getSession({headers:passwordHeaders});must(passwordSession?.user.id===config.ownerId&&passwordSession.user.email===config.ownerEmail,'mfa-password-owner-binding');const passwordState=await readOwnerMfaState(readMfa,config,passwordHeaders);must(passwordState.kind==='enroll'&&passwordState.step==='start','mfa-native-enroll-start');
-  for(const path of ['/personal','/personal/finance','/personal/outputs','/personal/settings/ai']){await page.goto(origin+path,{waitUntil:'domcontentloaded'});await page.waitForURL(origin+'/login');}await page.goto(origin+'/account/mfa',{waitUntil:'domcontentloaded'});
+  for(const [path,target] of [
+   ['/personal','/login'],['/personal/finance','/login?return_to=%2Fpersonal%2Ffinance'],
+   ['/personal/outputs','/login'],['/personal/settings/ai','/login'],
+  ]){
+   await page.goto(origin+path,{waitUntil:'domcontentloaded'});
+   await page.waitForURL(origin+target);
+  }
+  await page.goto(origin+'/account/mfa',{waitUntil:'domcontentloaded'});
   stage='mfa-enrollment';await page.getByLabel('账号密码',{exact:true}).fill('fixture-browser-recovery-password');await page.getByRole('button',{name:'生成绑定信息'}).click();await page.locator('#mfa-setup-key').waitFor();
   must((await page.locator('#mfa-setup-key').textContent()??'').length>=16,'manual-totp-key');
   await page.waitForFunction(()=>{const c=document.querySelector('canvas[aria-label="验证器绑定二维码"]') as HTMLCanvasElement|null;const data=c?.getContext('2d')?.getImageData(0,0,c.width,c.height).data;return !!data&&data.some((value,index)=>index%4!==3&&value!==data[0]);});

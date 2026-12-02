@@ -80,16 +80,21 @@ test('OPT-IN daily activity opens the exact source revision and returns to its f
   };
   const reference = '/personal/activity/source?record=' + original.id + '&source=' + original.source.id + '&revision=2&date=2026-11-24';
   const history = '/api/platform/personal/journal/' + original.id + '/history';
-  let updated = false, blocked = false, historyReads = 0;
+  let updated = false, historyStatus = 200, historyReads = 0, truncated = false;
+  let holdHistory: Promise<void> | undefined;
+  const documents: string[] = [];
   const methods: string[] = [];
+  const readPaths: string[] = [];
   const errors: string[] = [];
   const browserErrors: string[] = [];
+  page.on('request', request => { if (request.resourceType() === 'document') documents.push(request.url()); });
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') browserErrors.push(message.text()); });
   await page.route('**/api/platform/**', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     methods.push(request.method());
+    readPaths.push(path);
     if (path === '/api/platform/status') return route.fulfill({ json: {} });
     if (path === '/api/platform/personal/status') return route.fulfill({ json: journalStatus });
     if (path === '/api/platform/personal/journal/snapshot') {
@@ -100,9 +105,11 @@ test('OPT-IN daily activity opens the exact source revision and returns to its f
     }
     if (path === history) {
       historyReads++;
-      return blocked
-        ? route.fulfill({ status: 403, json: { text: 'Synthetic denied body' } })
-        : route.fulfill({ json: { scope: 'bounded-record-history', truncated: false, items: [current, selected, original] } });
+      const response = historyStatus !== 200
+        ? { status: historyStatus, json: { text: 'Synthetic denied body' } }
+        : { json: { scope: 'bounded-record-history', truncated, items: truncated ? [current, selected] : [current, selected, original] } };
+      if (holdHistory) await holdHistory;
+      return route.fulfill(response);
     }
     return route.fulfill({ status: 404, json: {} });
   });
@@ -124,10 +131,37 @@ test('OPT-IN daily activity opens the exact source revision and returns to its f
   assert.equal(historyReads, 0);
 
   updated = true;
+  historyStatus = 503;
   await sourceLink.focus();
   await page.keyboard.press('Enter');
+  await expect(page.getByText('暂时无法核对来源修订。', { exact: true })).toBeVisible();
+  await expect(bodies).toHaveCount(0);
+  const retry = page.getByRole('button', { name: '重新读取来源修订', exact: true });
+  const failedReads = historyReads;
+  const priorDocuments = documents.length;
+  const retryRequestOffset = readPaths.length;
+  const pendingHistory = Promise.withResolvers<void>();
+  try {
+    historyStatus = 200;
+    holdHistory = pendingHistory.promise;
+    await retry.focus({ timeout: 2500 });
+    await page.keyboard.press('Enter');
+    await expect.poll(() => historyReads).toBe(failedReads + 1);
+    await expect(retry).toBeDisabled();
+    await page.keyboard.press('Enter');
+    await expect(bodies).toHaveCount(0);
+  } finally {
+    holdHistory = undefined;
+    pendingHistory.resolve();
+  }
   const panel = page.getByRole('article', { name: '所选修订' });
   await expect(panel.getByText('Synthetic pinned body', { exact: true })).toBeVisible();
+  await expect(panel.getByRole('heading', { name: 'Synthetic diary 1', exact: true })).toBeFocused();
+  await expect(page).toHaveURL(origin + reference + '&period=week');
+  assert.equal(documents.length, priorDocuments);
+  assert.equal(historyReads, failedReads + 1);
+  const statusPath = '/api/platform/personal/status';
+  assert.deepEqual(readPaths.slice(retryRequestOffset).filter(path => path === statusPath || path === history), [statusPath, history, statusPath]);
   await expect(panel.getByText('当前已更新到修订 3。')).toBeVisible();
   assert.doesNotMatch(await page.content(), /Synthetic (earlier|current) body/);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
@@ -143,12 +177,22 @@ test('OPT-IN daily activity opens the exact source revision and returns to its f
   await expect(bodies).toHaveCount(0);
   assert.doesNotMatch(await page.content(), /Synthetic (earlier|pinned|current) body/);
 
-  blocked = true;
-  await returnedLink.click();
-  await expect(page.getByText('来源修订不可用。', { exact: true })).toBeVisible();
-  assert.doesNotMatch(await page.content(), /Synthetic (earlier|pinned|current|denied) body/);
-  await close.click();
-  await expect(returnedLink).toBeFocused();
+  for (const denied of [401, 403, 404]) {
+    historyStatus = denied;
+    await returnedLink.click();
+    await expect(page.getByText('来源修订不可用。', { exact: true })).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    await expect(bodies).toHaveCount(0);
+    assert.doesNotMatch(await page.content(), /Synthetic (earlier|pinned|current|denied) body/);
+    await close.click();
+    await expect(returnedLink).toBeFocused();
+  }
+  historyStatus = 200;
+  truncated = true;
+  await navigate(reference.replace('revision=2', 'revision=1'));
+  await expect(page.getByText('所选修订超出本次可读取的历史范围。', { exact: true })).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await expect(bodies).toHaveCount(0);
   assert.deepEqual(errors, []);
   assert.ok(methods.length > 0 && methods.every(method => method === 'GET'));
 });

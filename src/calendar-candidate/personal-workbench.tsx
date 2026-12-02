@@ -61,6 +61,7 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  const [loadedReferences,setLoadedReferences]=useState<{scope:string;value:CalendarReferenceOptions}|null>(null);
  const [editor,setEditor]=useState<Editor|null>(null),[pending,setPending]=useState<PersonalCalendarCommand|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState(''),[conflict,setConflict]=useState(false);
  const generation=useRef(0),saving=useRef(false),statusRef=useRef(status),editorRef=useRef(editor);statusRef.current=status;editorRef.current=editor;
+ const editorIntent=useRef(0);
  const activeRef=useRef(active);
  useLayoutEffect(()=>{
   activeRef.current=active;
@@ -150,10 +151,33 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  },[requestKey,active]);
  function close(){
   if(!activeRef.current||!canLeave())return;
+  editorIntent.current++;
   setEditor(null);
   compose?.onDismiss();
  }
- async function open(record:CalendarRecord|null){if(!owner||blocked||!canLeave())return;setError('');setMessage('');const referenceToken=generation.current;if(providedReferences===emptyOptions)void readPersonalCalendarReferences(fetch,owner).then(value=>{if(referenceToken===generation.current){setLoadedReferences({scope:scope!,value});setReferenceNotice(null);}}).catch(()=>{if(referenceToken===generation.current)setReferenceNotice({scope:scope!,text:'关联选项读取失败，已有引用仍保留。'});});if(!record){const fields=fresh('event',zone);setEditor({scope:scope!,record:null,fields,initial:JSON.stringify(fields)});return;}const token=generation.current;try{const current=await readPersonalCalendarRecord(fetch,owner,record.id);if(token!==generation.current)return;setEditor({scope:scope!,record:current,fields:structuredClone(current.fields),initial:JSON.stringify(current.fields)});}catch(cause){setError(errorText(cause));}}
+ async function open(record:CalendarRecord|null){
+  if(!activeRef.current||!owner||!scope||blocked||!canLeave())return;
+  const token=generation.current,intent=++editorIntent.current;
+  // Several details can be requested before any editor opens in the same snapshot.
+  const isCurrent=()=>activeRef.current&&token===generation.current&&intent===editorIntent.current;
+  setError('');setMessage('');
+  if(providedReferences===emptyOptions)void readPersonalCalendarReferences(fetch,owner).then(value=>{
+   if(isCurrent()){setLoadedReferences({scope,value});setReferenceNotice(null);}
+  }).catch(()=>{
+   if(isCurrent())setReferenceNotice({scope,text:'关联选项读取失败，已有引用仍保留。'});
+  });
+  if(!record){
+   const fields=fresh('event',zone);
+   setEditor({scope,record:null,fields,initial:JSON.stringify(fields)});
+   return;
+  }
+  try{
+   const current=await readPersonalCalendarRecord(fetch,owner,record.id);
+   if(isCurrent())setEditor({scope,record:current,fields:structuredClone(current.fields),initial:JSON.stringify(current.fields)});
+  }catch(cause){
+   if(isCurrent())setError(errorText(cause));
+  }
+ }
  async function send(command:PersonalCalendarCommand){
   if(saving.current||!activeRef.current||!writable||!owner||scopeOf(command.binding)!==scope)return;
   const token=generation.current;

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {request} from 'node:https';
 import {createHash} from 'node:crypto';
-import {fixtureLookup,fixtureErrorCode,fixtureRscPath,fixtureWireResponse} from './helpers/owner-recovery-https-config.ts';
+import {fixtureLookup,fixtureErrorCode,fixtureLoginRedirect,fixtureRscPath,fixtureWireResponse} from './helpers/owner-recovery-https-config.ts';
 import {hasOwnerShellHeading} from './helpers/owner-shell-heading.ts';
 import {readFileSync,writeFileSync,renameSync} from 'node:fs';
 import {Pool} from 'pg';
@@ -78,16 +78,16 @@ test('isolated real Next, Caddy TLS and PostgreSQL recovery',{skip:!enabled?'iso
   const created=await send('/api/platform/personal/todo',{spaceId:'personal-review-space',confirmed:true,fields:{title:'Synthetic recovery fixture',notes:'',dueOn:null,status:'open'}},{cookie:before.cookie,'idempotency-key':'synthetic-recovery-fixture-001'});assert.equal(created.status,201);
   const id=JSON.parse(created.body).entry.id;assert.match(id,/^[0-9a-f-]{36}$/);const todoPath='/api/platform/personal/todo/'+id;
   const originalTodo=await send(todoPath,undefined,{cookie:before.cookie});assert.equal(originalTodo.status,200);assert.equal(JSON.parse(originalTodo.body).entry.draft.title,'Synthetic recovery fixture');
-  // Next can emit either an HTTP redirect or a streamed HTML refresh marker.
-  const isLoginRedirect=(response:{status:number;location:string;body:string})=>
-   ([302,303,307,308].includes(response.status)&&response.location==='/login')||
-   (response.status===200&&/<meta\b(?=[^>]*\bid=["']__next-page-redirect["'])(?=[^>]*\bhttp-equiv=["']refresh["'])(?=[^>]*\bcontent=["'][01];url=\/login["'])[^>]*>/i.test(response.body));
-  for(const [page,heading] of [['/personal','总览'],['/personal/edit','待办'],['/account/password','修改密码']] as const){
+  for(const [page,heading,loginTarget] of [
+   ['/personal','总览','/login'],
+   ['/personal/edit','待办','/login?return_to=%2Fpersonal%2Fedit'],
+   ['/account/password','修改密码','/login'],
+  ] as const){
    for(const headers of [{},{cookie:foreignCookie}] as Record<string,string>[]){
-    const denied=await send(page,undefined,headers);assert.ok(isLoginRedirect(denied)||[401,403].includes(denied.status));
+    const denied=await send(page,undefined,headers);assert.ok(fixtureLoginRedirect(denied,loginTarget)||[401,403].includes(denied.status),'private route login boundary '+page);
     assert.ok(!denied.body.includes('Synthetic recovery fixture')&&!denied.body.includes('Synthetic foreign record'));
    }
-   const ownerPage=await send(page,undefined,{cookie:before.cookie});assert.equal(ownerPage.status,200);assert.ok(!isLoginRedirect(ownerPage));assert.ok(hasOwnerShellHeading(ownerPage.body,heading),'owner shell heading '+page);
+   const ownerPage=await send(page,undefined,{cookie:before.cookie});assert.equal(ownerPage.status,200);assert.ok(!fixtureLoginRedirect(ownerPage,loginTarget)&&!fixtureLoginRedirect(ownerPage));assert.ok(hasOwnerShellHeading(ownerPage.body,heading),'owner shell heading '+page);
   }
   let snapshot=JSON.parse(originalTodo.body).entry;const sourceId=snapshot.source.id;
   const update=async(cookie:string,stage:string)=>{const previous=snapshot.revision,title='Synthetic recovery '+stage;
