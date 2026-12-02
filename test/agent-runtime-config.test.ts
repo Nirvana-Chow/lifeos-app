@@ -4,7 +4,7 @@ import {readPersonalConfig} from '../src/personal-candidate/config.ts';
 import {readPlatformConfig} from '../src/platform/config.ts';
 import {readAgentBusinessModules} from '../src/agent-api/config.ts';
 import {personalPermitBinding} from '../src/personal-candidate/runtime-http.ts';
-import {handleAgentRequest} from '../src/agent-api/runtime.ts';
+import {agentOperationAvailable,handleAgentRequest} from '../src/agent-api/runtime.ts';
 import {applyReviewEnvironment,validateReviewConfig} from '../src/platform/private-config.ts';
 
 const origin='https://review.example.test';
@@ -66,6 +66,34 @@ test('protected startup admits exact optional business modules with a complete A
     assert.equal(approved.LIFEOS_AGENT_ORGANIZATION,'organization-v1');
     assert.equal(approved.LIFEOS_AGENT_CLASSIFICATION,modules.LIFEOS_AGENT_CLASSIFICATION);
   }
+});
+
+test('protected startup accepts only the exact Agent cooking logs opt-out, independently of web cooking',()=>{
+  const flag='LIFEOS_AGENT_COOKING_LOGS';
+  const binding={...platform,...personal,...agent,LIFEOS_AGENT_ALL_BUSINESS_DATA:'all-personal-business-v1',
+    LIFEOS_AGENT_PERSONAL_RECORDS:'personal-records-v1',LIFEOS_PERSONAL_COOKING:'personal-cooking-v1',
+    LIFEOS_PERSONAL_RECIPE_SELECTION:'personal-recipe-selection-v1'};
+  const approved=validateReviewConfig({...binding,[flag]:'disabled'});
+  const web=readPersonalConfig(approved,readPlatformConfig(approved)!)!;
+  assert.equal(web.cookingEnabled,true);
+  assert.equal(web.recipeSelectionEnabled,true);
+  const modules=readAgentBusinessModules(approved,web);
+  assert.equal(modules.personalRecords,true);
+  assert.equal(modules.businessDataPolicy,true);
+  assert.equal(modules.recipeSelection,undefined);
+  assert.equal(modules.cookingLogsDisabled,true);
+  const legacyModules=readAgentBusinessModules(binding,web);
+  assert.equal(legacyModules.cookingLogsDisabled,undefined);
+  for(const id of ['snapshotCooking','getCooking','createCooking','updateCooking']){
+    const writable={...web,businessWriteMode:'owner-managed'} as const;
+    assert.equal(agentOperationAvailable(id,writable,true,legacyModules),true);
+    assert.equal(agentOperationAvailable(id,writable,true,modules),false);
+  }
+  for(const value of ['','enabled','1','DISABLED',false])assert.throws(()=>validateReviewConfig({...binding,[flag]:value}));
+  assert.throws(()=>validateReviewConfig({...platform,...personal,[flag]:'disabled'}));
+  const sink:Record<string,string|undefined>={[flag]:'disabled'};
+  applyReviewEnvironment(binding,sink);
+  assert.equal(sink[flag],undefined);
 });
 
 test('protected startup rejects malformed, standalone and unknown business module configuration',()=>{

@@ -17,6 +17,7 @@ export const agentRuntimeKeys = [
   'LIFEOS_AGENT_CLASSIFICATION',
   'LIFEOS_AGENT_ALL_BUSINESS_DATA',
   'LIFEOS_AGENT_PERSONAL_RECORDS',
+  'LIFEOS_AGENT_COOKING_LOGS',
   'LIFEOS_AGENT_ARTICLE',
   'LIFEOS_AGENT_RECIPE_SELECTION',
   'LIFEOS_AGENT_LEARNING',
@@ -75,7 +76,7 @@ export function readAgentRuntimeConfig(
   return Object.freeze({databaseURL, secret});
 }
 
-export type AgentModules = Readonly<{organization:boolean;classification:boolean;requirements?:boolean;businessDataPolicy?:boolean;personalRecords?:boolean;article?:boolean;recipeSelection?:boolean;learning?:boolean;storageReview?:boolean;requirementEvents?:boolean;fileHandoff?:boolean}>;
+export type AgentModules = Readonly<{organization:boolean;classification:boolean;requirements?:boolean;businessDataPolicy?:boolean;personalRecords?:boolean;cookingLogsDisabled?:true;article?:boolean;recipeSelection?:boolean;learning?:boolean;storageReview?:boolean;requirementEvents?:boolean;fileHandoff?:boolean}>;
 export function readAgentBusinessModules(env: Record<string,string|undefined>, personal: PersonalConfig|null): AgentModules {
   const files=readFileHandoffConfig(env);if(files&&(!personal||personal.requirementsEnabled!==true||env.LIFEOS_AGENT_REQUIREMENTS!=='requirements-v1'))throw Error('Agent file configuration unavailable');
   const events=env.LIFEOS_AGENT_REQUIREMENT_EVENTS;
@@ -88,6 +89,8 @@ export function readAgentBusinessModules(env: Record<string,string|undefined>, p
   if(recipeSelection!==undefined&&(recipeSelection!==recipeSelectionGrantVersion||personal?.cookingEnabled!==true||personal.recipeSelectionEnabled!==true))throw Error('Agent recipe selection configuration unavailable');
   const learning=env.LIFEOS_AGENT_LEARNING;
   if(learning!==undefined&&(learning!==learningGrantVersion||personal?.learningEnabled!==true))throw Error('Agent learning configuration unavailable');
+  const cookingLogs=env.LIFEOS_AGENT_COOKING_LOGS;
+  if(cookingLogs!==undefined&&cookingLogs!=='disabled')throw Error('Agent cooking logs configuration unavailable');
   const records=env.LIFEOS_AGENT_PERSONAL_RECORDS;
   if(records!==undefined&&(records!=='personal-records-v1'||!personal||env.LIFEOS_AGENT_ALL_BUSINESS_DATA!=='all-personal-business-v1'))throw Error('Agent personal records configuration unavailable');
   const policy=env.LIFEOS_AGENT_ALL_BUSINESS_DATA;
@@ -95,5 +98,5 @@ export function readAgentBusinessModules(env: Record<string,string|undefined>, p
   const requirement=env.LIFEOS_AGENT_REQUIREMENTS;if(requirement!==undefined&&requirement!=='requirements-v1'||requirement&&personal?.requirementsEnabled!==true)throw Error('Agent requirements configuration unavailable');
   const org = env.LIFEOS_AGENT_ORGANIZATION; const classification = env.LIFEOS_AGENT_CLASSIFICATION;
   if (org !== undefined && org !== 'organization-v1' || classification !== undefined && classification !== 'todo-classification-v1' || classification && !org || org && !personal) throw Error('Agent business configuration unavailable');
-  return Object.freeze({...(files?{fileHandoff:true}:{}),...(events?{requirementEvents:true}:{}),...(review?{storageReview:true}:{}),...(records?{personalRecords:true}:{}),...(article?{article:true}:{}),...(recipeSelection?{recipeSelection:true}:{}),...(learning?{learning:true}:{}),...(policy?{businessDataPolicy:true}:{}),...(requirement?{requirements:true}:{}),organization:org === 'organization-v1',classification:classification === 'todo-classification-v1'});
+  return Object.freeze({...(files?{fileHandoff:true}:{}),...(events?{requirementEvents:true}:{}),...(review?{storageReview:true}:{}),...(records?{personalRecords:true}:{}),...(cookingLogs==='disabled'?{cookingLogsDisabled:true as const}:{}),...(article?{article:true}:{}),...(recipeSelection?{recipeSelection:true}:{}),...(learning?{learning:true}:{}),...(policy?{businessDataPolicy:true}:{}),...(requirement?{requirements:true}:{}),organization:org === 'organization-v1',classification:classification === 'todo-classification-v1'});
 }
