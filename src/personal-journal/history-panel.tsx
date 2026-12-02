@@ -1,9 +1,9 @@
 'use client';
 import Link from 'next/link';
-import {useCallback,useEffect,useRef,useState,type MouseEvent,type ReactNode} from 'react';
+import {useCallback,useEffect,useMemo,useRef,useState,type MouseEvent,type ReactNode} from 'react';
 import {Button} from '../ui-review/ui/button';
 import {JournalAccessError,readJournalHistory,readJournalOriginal,rereadJournalTags,verifyJournalTopics,
- type JournalOriginal,type JournalReference,type JournalTagGroup} from './history';
+ type JournalHistory,type JournalHistoryRow,type JournalOriginal,type JournalReference,type JournalTagGroup} from './history';
 import {JournalCoveragePanel} from './coverage-panel';
 import {useOwnerPageVerification} from '../personal-candidate/privacy';
 import {activityDate} from '../personal-daily/activity-review/activity.mjs';
@@ -12,12 +12,57 @@ import {readJournalRoutine} from './routine';
 import {personRecordHref,personRecordId,readLinkedPerson} from '../personal-people/journal-links';
 import s from './history.module.css';
 
+type TimelineRow={record:JournalHistoryRow;source:'diary'|'memos'};
+type OpenTimelineOriginal=(event:MouseEvent<HTMLAnchorElement>,id:string,requireTopicAccess:boolean)=>void;
+const timelinePageSize=20;
+
+function TimelineList({rows,label,moreLabel,onOpen}:{rows:TimelineRow[];label:string;moreLabel:string;onOpen:OpenTimelineOriginal}){
+ const [limit,setLimit]=useState(timelinePageSize);
+ return <>
+  <ul className={s.matches} role="list" aria-label={label}>{rows.slice(0,limit).map(({record,source})=><li key={record.id}>
+   <span className={s.date}>{record.occurredOn===null?'日期未知':<time dateTime={record.occurredOn}>{record.occurredOn}</time>}
+    {' · '}{source==='memos'?'随手记':'日记'}</span>
+   <a href={record.href} onClick={event=>onOpen(event,record.id,source==='memos')}>{record.title}</a>
+  </li>)}</ul>
+  {rows.length>limit&&<Button type="button" variant="outline" onClick={()=>setLimit(count=>count+timelinePageSize)}>{moreLabel}</Button>}
+ </>;
+}
+
+function JournalTimeline({history,memos,topicsVerified,classificationPending,onOpen}:{
+ history:JournalHistory;memos:JournalHistory;topicsVerified:boolean;classificationPending:boolean;onOpen:OpenTimelineOriginal;
+}){
+ const {dated,undated}=useMemo(()=>{
+  const records:TimelineRow[]=[
+   ...history.rows.map(record=>({record,source:'diary' as const})),
+   ...(topicsVerified?memos.rows.map(record=>({record,source:'memos' as const})):[]),
+  ];
+  const sorted=records.toSorted((a,b)=>(b.record.occurredOn??'').localeCompare(a.record.occurredOn??'')||
+   b.record.id.localeCompare(a.record.id));
+  return {
+   dated:sorted.filter(({record})=>record.occurredOn!==null&&record.occurredOn<=history.today),
+   undated:sorted.filter(({record})=>record.occurredOn===null),
+  };
+ },[history,memos,topicsVerified]);
+ return <section aria-labelledby="journal-timeline">
+  <h3 id="journal-timeline">记录时间线</h3>
+  <p className={s.meta}>按北京时间的记录日期倒序浏览，未到日期不列入。</p>
+  {classificationPending&&<p className={s.meta}>部分记录的分类待核对，未列入时间线。</p>}
+  {dated.length>0?<TimelineList rows={dated} label="按日期倒序的记录" moreLabel="显示更多记录" onOpen={onOpen}/>:
+   <p role="status">当前库内没有已核对且有记录日期的日记或随手记。</p>}
+  {undated.length>0&&<section aria-labelledby="journal-timeline-undated">
+   <h4 id="journal-timeline-undated">日期未知的记录</h4>
+   <TimelineList rows={undated} label="日期未知的记录" moreLabel="显示更多日期未知的记录" onOpen={onOpen}/>
+  </section>}
+ </section>;
+}
+
 export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,renderEditor,activityLink}:{
  recordLink:string|null;onRecordLinkClose:()=>void;onBeforeOpen?:()=>boolean;
  renderEditor?:(onSaved:()=>void,journalDay?:string)=>ReactNode;activityLink?:ReactNode;
 }){
  const verified=useOwnerPageVerification(),hasPrivacyBoundary=verified!==null;
  const [snapshot,setSnapshot]=useState<Awaited<ReturnType<typeof readJournalHistory>>|null>(null),[detail,setDetail]=useState<JournalOriginal|null>(null),[busy,setBusy]=useState(true),[error,setError]=useState('');
+ const [timelineOpen,setTimelineOpen]=useState(false);
  const [period,setPeriod]=useState<JournalPeriod|null>(null);
  const [periodDate,setPeriodDate]=useState<string|null>(null);
  const [moreToday,setMoreToday]=useState(false);
@@ -260,11 +305,21 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,r
    </section></details>
   </section>
   <section className={s.panel} aria-labelledby="records-periods">
-   <div className={s.heading}><h2 id="records-periods">周期回顾</h2><div className={s.actions} role="group" aria-label="时间维度">
-    {(['day','week','month','quarter','year'] as const).map((grain,index)=><Button key={grain} type="button" variant="outline"
-     aria-pressed={period===grain} disabled={!history} onClick={()=>setPeriod(period===grain?null:grain)}>{['日','周','月','季度','年'][index]}</Button>)}
+   <div className={s.heading}><h2 id="records-periods">周期回顾</h2><div className={s.headingActions}>
+    <div className={s.actions} role="group" aria-label="记录浏览方式">
+     <Button type="button" variant="outline" aria-pressed={!timelineOpen}
+      onClick={()=>{setTimelineOpen(false);setPeriod(previous=>previous??'month');}}>日历</Button>
+     <Button type="button" variant="outline" aria-pressed={timelineOpen} disabled={!snapshot||verified===false} onClick={()=>setTimelineOpen(true)}>时间线</Button>
+    </div>
+    {!timelineOpen&&<div className={s.actions} role="group" aria-label="时间维度">
+     {(['day','week','month','quarter','year'] as const).map((grain,index)=><Button key={grain} type="button" variant="outline"
+      aria-pressed={period===grain} disabled={!history} onClick={()=>setPeriod(period===grain?null:grain)}>{['日','周','月','季度','年'][index]}</Button>)}
+    </div>}
    </div></div>
-   {period&&history&&memos&&<JournalCoveragePanel period={period} onPeriodChange={setPeriod} date={periodDate??history.today} onDateChange={setPeriodDate} history={history} memos={memos} similarDays={snapshot?.similarDays??null} onVerifyTopics={verifySimilarDayTopics} onOpen={open}/>}
+   {timelineOpen?(verified!==false&&snapshot&&<JournalTimeline history={snapshot.sources.diary} memos={snapshot.sources.memos}
+    topicsVerified={snapshot.tagGroups!==null} classificationPending={snapshot.sources.unclassified.length>0||
+     snapshot.tagGroups===null&&snapshot.sources.memos.rows.length>0} onOpen={open}/>):
+    period&&history&&memos&&<JournalCoveragePanel period={period} onPeriodChange={setPeriod} date={periodDate??history.today} onDateChange={setPeriodDate} history={history} memos={memos} similarDays={snapshot?.similarDays??null} onVerifyTopics={verifySimilarDayTopics} onOpen={open}/>}
    {!!snapshot?.sources.unclassified.length&&<details className={s.disclosure}><summary>分类待核对（{snapshot.sources.unclassified.length}）</summary>{datedList(snapshot.sources.unclassified)}</details>}
   </section>
  </>;
