@@ -1,13 +1,13 @@
 import {circumferenceSites,sleepElapsedMinutes,type HealthPersonalFields,type HealthPersonal} from './domain.ts';
 
 export const healthKindLabels = {body:'身体测量',sleep:'睡眠',training:'训练 / 有氧'};
-export const healthMetricLabels = {weight:'体重',bodyFat:'体脂率',waist:'腰围',sleepMinutes:'实睡时长',trainingMinutes:'已完成训练时长',distance:'已完成训练距离'};
 export const circumferenceLabels = {waist:'腰围',chest:'胸围',hip:'臀围',upperArm:'上臂围',thigh:'大腿围',calf:'小腿围'};
+export const healthMetricLabels = {weight:'体重',bodyFat:'体脂率',...circumferenceLabels,sleepMinutes:'实睡时长',trainingMinutes:'已完成训练时长',distance:'已完成训练距离'};
 
 export const bodySections = {
-  weight:{label:'体重',trend:'weight'},
-  fat:{label:'体脂',trend:'bodyFat'},
-  circumference:{label:'围度',trend:'waist'},
+  weight:{label:'体重',metrics:['weight']},
+  fat:{label:'体脂',metrics:['bodyFat']},
+  circumference:{label:'围度',metrics:circumferenceSites},
 } as const;
 export type BodySection = keyof typeof bodySections;
 

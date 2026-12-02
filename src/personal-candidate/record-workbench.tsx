@@ -25,7 +25,7 @@ import {bodySectionSummary,emptyHealthFields,healthSummary,healthKindLabels,type
 import {ExerciseRecordFilters} from '../personal-health/record-filters';
 import {matchesExerciseRecord} from '../personal-health/record-filter';
 import {BodyOriginalsLink,BodySectionNav,bodySectionHref,closeHealthHistoryRecord,CompactHealthRow,compactHealthVirtualizerOptions,followHealthLink,healthHistoryRecord,pushHealthHistoryRecord,HealthMetricOptions,HealthSectionNav,HealthSourceNote,HealthViewControls,useHealthBrowse} from '../personal-health/sections';
-import {projectHealthTrend,type HealthMetric} from '../personal-health/projection';
+import {projectHealthTrend,selectCircumferenceTrend,type HealthMetric} from '../personal-health/projection';
 import {TrainingCalendar} from '../personal-health/xunji-log/calendar';
 import {HealthTrendView} from '../personal-health/trend';
 import {emptyMediaPersonal,isExtendedMediaPersonal,type MediaPersonalFields,type MediaPersonal} from '../personal-media/domain';
@@ -753,6 +753,9 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   {error&&!(type==='journal'&&editor)&&<p role="alert" className={s.error}>{error}</p>}{notice&&<p role="status" data-record-notice>{notice}</p>}
   {!(type==='journal'&&editor)&&<>{mutation?.error&&<p role="alert">{mutation.error}</p>}{recovery}</>}
  </>;
+ const trendSelection=health.bodySection==='circumference'&&health.view==='trend'
+  ? selectCircumferenceTrend(healthEntries,health.metric)
+  : {metrics:health.metrics,metric:health.metric??health.metrics[0]};
  const records=<>
   {status&&type==='media'&&mediaKind==='novel'&&<p className={s.description}>此处显示已关联「网文」或「小说」主题的书籍。</p>}
   {status&&type==='health'&&health.view!=='training'&&<HealthSourceNote showNutrition={health.section==='body'}/>}
@@ -761,8 +764,9 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    :status&&view==='board'&&type==='media'?<div className={s.contentView}><MediaBoard showSearch={false} filterKind={mediaBoardKind} records={mediaEntries} onOpenRecord={openById} onMoveRecord={(id,state)=>void move(id,state)} disabled={blocked||!!editor||!status.writable}/></div>
    :status&&view==='board'&&type==='career'?<div className={s.contentView}><CareerBoard records={careerEntries.filter(row=>rows.some(entry=>entry.id===row.id))} onOpenRecord={row=>openById(row.id)} onMoveRecord={(row,state)=>move(row.id,state)} disabled={blocked||!!editor||!status.writable}/></div>:status&&view==='resume'&&type==='career'?<div className={s.contentView}><label className={s.metric}>简历版本<select aria-label="简历版本" value={selectedResume?.id??''} disabled={!resumes.length} onChange={event=>setResumeId(event.target.value)}>{!selectedResume&&<option value="">暂无可预览版本</option>}{resumes.map(row=><option key={row.id} value={row.id}>{row.fields.title} · 版本 {row.revision}</option>)}</select></label><ResumePreview records={careerEntries} selected={selectedResume}/></div>:status&&view==='overview'&&type==='portfolio'?<div className={s.contentView}><PortfolioOverview records={portfolioEntries} onOpenRecord={row=>openById(row.id)} onCreateKind={status.writable&&!blocked?kind=>create(kind):undefined}/></div>:status&&type==='health'&&health.view==='training'?<TrainingCalendar records={healthEntries} onOpenRecord={openById}/>
    :status&&type==='health'&&health.view==='trend'?<>
-     <label className={s.metric}>查看指标<select value={health.metric} onChange={event=>health.setMetric(event.target.value as HealthMetric)}><HealthMetricOptions metrics={health.metrics}/></select></label>
-     <HealthTrendView trend={projectHealthTrend(healthEntries,health.metric)}/>
+     {trendSelection.metric&&<label className={s.metric}>查看指标<select value={trendSelection.metric} onChange={event=>health.setMetric(event.target.value as HealthMetric)}><HealthMetricOptions metrics={trendSelection.metrics}/></select></label>}
+     <HealthTrendView trend={projectHealthTrend(healthEntries,trendSelection.metric??'waist')}
+       emptyMessage={trendSelection.metric===null?'当前筛选没有围度记录。':undefined}/>
    </>:status&&<div className={s.grid} style={healthGridStyle} ref={bodySection?bodyGrid:undefined} onScrollCapture={bodySection?event=>{
       const viewport=event.target;
       if(restoringBodyScroll.current||!(viewport instanceof HTMLElement)||viewport.dataset.slot!=='data-grid-table-viewport')return;

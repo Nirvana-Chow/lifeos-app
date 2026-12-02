@@ -21,10 +21,11 @@ const sections = {
 }>;
 
 function initialBrowse(section:HealthSection,bodySection:BodySection|null=null,bodyOriginals=false) {
+  const metrics = bodySection?bodySections[bodySection].metrics:sections[section].metrics;
   return {
     section,bodySection,bodyOriginals,
     view:(section==='exercise'?'training':'table') as HealthView,
-    metric:(bodySection?bodySections[bodySection].trend:sections[section].metrics[0]) as HealthMetric,
+    metric:(bodySection==='circumference'?null:metrics[0]) as HealthMetric|null,
     category:'all' as ExerciseCategory,
     status:'all' as HealthRecordStatus,
   };
@@ -195,7 +196,7 @@ export function useHealthBrowse(enabled:boolean,root:RefObject<HTMLDivElement|nu
     ...browse,
     ...sections[browse.section],
     compact,
-    metrics:browse.bodySection?[bodySections[browse.bodySection].trend]:sections[browse.section].metrics,
+    metrics:browse.bodySection?bodySections[browse.bodySection].metrics:sections[browse.section].metrics,
     setSection:(section:HealthSection) => setLocation(section,'#'+section),
     setBodySection:(section:BodySection) => setLocation('body',bodySectionHref(section)),
     showBodyOriginals:() => setLocation('body','#body-originals'),

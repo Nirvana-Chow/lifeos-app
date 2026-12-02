@@ -340,7 +340,7 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   await page.goForward();
   await expect(circumference).toBeFocused();
   await row('趋势').click();
-  await expect(page.getByLabel('查看指标').locator('option')).toHaveText(['腰围']);
+  await expect(page.getByLabel('查看指标').locator('option')).toHaveText(['腰围','胸围','臀围','上臂围','大腿围','小腿围']);
   await expect(page.getByRole('img',{name:/^腰围，cm，1 条有日期的记录/})).toBeVisible();
   await expect(page.getByRole('img',{name:/^腰围，in，1 条有日期的记录/})).toBeVisible();
   await expect(page.getByText(/1 条日期未知，1 条指标未知/)).toBeVisible();
@@ -395,6 +395,105 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
       }
     }finally{
       await page.emulateMedia({colorScheme:'light'});
+      await page.setViewportSize({width:1365,height:900});
+    }
+  });
+  await t.test('circumference trends select only recorded sites and open the same original',async()=>{
+    const originalItems=items;
+    const measurement=(n:number,title:string,date:string|null,site:'upperArm'|'thigh',value:number,unit:'cm'|'in')=>{
+      const record=healthRecord(n,title,'body','completed',date);
+      const fields=record.source.original.input.fields;
+      if(fields.personal.healthKind!=='body')throw Error('body expected');
+      fields.personal.circumference[site]={value,unit};
+      return record;
+    };
+    const arm=measurement(11,'合成上臂原件','2030-11-01','upperArm',28.123456789,'cm');
+    const thigh=measurement(12,'合成大腿原件','2030-11-03','thigh',50,'cm');
+    const metric=page.getByRole('combobox',{name:'查看指标',exact:true});
+    const trend=page.getByRole('region',{name:'健康趋势',exact:true});
+    const search=page.getByRole('textbox',{name:/^搜索/});
+    items=[arm,thigh,
+      measurement(13,'合成英制上臂','2030-11-04','upperArm',12,'in'),
+      measurement(14,'合成未标日期上臂',null,'upperArm',29,'cm'),
+      healthRecord(15,'合成只有标题','body'),
+    ];
+    try{
+      await page.setViewportSize({width:390,height:900});
+      await row('刷新').click();
+      await expect(metric.locator('option')).toHaveText(['上臂围','大腿围']);
+      await expect(metric).toHaveValue('upperArm');
+      const metricChart=(name:string)=>trend.getByRole('img',{name,exact:true});
+      const armCm=metricChart('上臂围，cm，1 条有日期的记录');
+      const armIn=metricChart('上臂围，in，1 条有日期的记录');
+      for(const [chart,date,value] of [[armCm,'2030-11-01','28.123456789 cm'],[armIn,'2030-11-04','12 in']] as const){
+        await expect(chart).toHaveAttribute('data-slot','chart');
+        const series=chart.locator('..');
+        await series.getByText('数据明细（1 条）',{exact:true}).click();
+        const rows=series.getByRole('table').getByRole('row');
+        await expect(rows).toHaveCount(2);
+        await expect(rows.nth(1).getByRole('cell')).toHaveText([date,value,'1']);
+      }
+      for(const width of [390,430,1365]){
+        await page.setViewportSize({width,height:900});
+        await expect.poll(()=>armCm.evaluate(host=>{
+          const svg=host.querySelector('svg');
+          const ticks=Array.from(host.querySelectorAll('.recharts-yAxis-tick-labels .recharts-cartesian-axis-tick-value'));
+          if(!svg||!ticks.length)return false;
+          const bounds=svg.getBoundingClientRect();
+          return ticks.every(tick=>{
+            const label=tick.getBoundingClientRect();
+            return label.width>0&&label.left>=bounds.left&&label.right<=bounds.right;
+          });
+        })).toBe(true);
+      }
+      await page.setViewportSize({width:390,height:900});
+      await expect(trend.getByText(/1 条日期未知，2 条指标未知/)).toBeVisible();
+
+      await row('刷新').focus();
+      await page.keyboard.press('Tab');
+      await expect(metric).toBeFocused();
+      if(process.platform==='darwin'){
+        const keyboard=await context.newCDPSession(page);
+        try{await keyboard.send('Input.dispatchKeyEvent',{type:'char',key:'大',text:'大'});}
+        finally{await keyboard.detach();}
+      }else await page.keyboard.press('End');
+      await expect(metric).toHaveValue('thigh');
+      await expect(metricChart('大腿围，cm，1 条有日期的记录')).toBeVisible();
+      await expect(armCm).toHaveCount(0);
+      await expect(metric).toBeFocused();
+
+      await search.fill('合成上臂原件');
+      await expect(metric.locator('option')).toHaveText(['上臂围']);
+      await expect(armCm).toBeVisible();
+      await search.fill('合成未标日期上臂');
+      await expect(trend.getByText(/1 条日期未知/)).toBeVisible();
+      await expect(trend.getByRole('img')).toHaveCount(0);
+      await search.fill('合成只有标题');
+      await expect(metric).toHaveCount(0);
+      await expect(trend.getByText('当前筛选没有围度记录。',{exact:true})).toBeVisible();
+      await expect(trend.getByText(/0 条日期未知，1 条指标未知/)).toBeVisible();
+      await search.fill('');
+      await expect(metric).toHaveValue('thigh');
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+
+      await row('表格').click();
+      const original=page.getByRole('link',{name:'合成上臂原件',exact:true});
+      await expect(original).toHaveAttribute('href','#body-circumference/'+arm.id);
+      const readsBefore=detailReads.length;
+      await original.click();
+      await expect(page).toHaveURL(canonical+'#body-circumference/'+arm.id);
+      await expect(title).toHaveValue('合成上臂原件');
+      assert.deepEqual(detailReads.slice(readsBefore),[arm.id]);
+      await dialog.getByText('身体围度（可留空）',{exact:true}).click();
+      await expect(dialog.getByLabel('上臂围',{exact:true})).toHaveValue('28.123456789');
+      await page.keyboard.press('Escape');
+      await expect(original).toBeFocused();
+      await row('趋势').click();
+      await expect(metric).toHaveValue('thigh');
+      assert.deepEqual(writes,[]);
+    }finally{
+      items=originalItems;
+      await row('刷新').click();
       await page.setViewportSize({width:1365,height:900});
     }
   });
