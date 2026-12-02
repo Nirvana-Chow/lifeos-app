@@ -5,6 +5,7 @@ import {Button} from '../ui-review/ui/button';
 import {JournalAccessError,readJournalHistory,readJournalOriginal,rereadJournalTags,verifyJournalTopics,
  type JournalHistory,type JournalHistoryRow,type JournalOriginal,type JournalReference,type JournalTagGroup} from './history';
 import {JournalCoveragePanel} from './coverage-panel';
+import {JournalGallery} from './gallery';
 import {useOwnerPageVerification} from '../personal-candidate/privacy';
 import {activityDate} from '../personal-daily/activity-review/activity.mjs';
 import type {JournalPeriod} from './journal-period';
@@ -62,7 +63,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,r
 }){
  const verified=useOwnerPageVerification(),hasPrivacyBoundary=verified!==null;
  const [snapshot,setSnapshot]=useState<Awaited<ReturnType<typeof readJournalHistory>>|null>(null),[detail,setDetail]=useState<JournalOriginal|null>(null),[busy,setBusy]=useState(true),[error,setError]=useState('');
- const [timelineOpen,setTimelineOpen]=useState(false);
+ const [browseView,setBrowseView]=useState<'calendar'|'timeline'|'gallery'>('calendar');
  const [period,setPeriod]=useState<JournalPeriod|null>(null);
  const [periodDate,setPeriodDate]=useState<string|null>(null);
  const [moreToday,setMoreToday]=useState(false);
@@ -307,19 +308,22 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,r
   <section className={s.panel} aria-labelledby="records-periods">
    <div className={s.heading}><h2 id="records-periods">周期回顾</h2><div className={s.headingActions}>
     <div className={s.actions} role="group" aria-label="记录浏览方式">
-     <Button type="button" variant="outline" aria-pressed={!timelineOpen}
-      onClick={()=>{setTimelineOpen(false);setPeriod(previous=>previous??'month');}}>日历</Button>
-     <Button type="button" variant="outline" aria-pressed={timelineOpen} disabled={!snapshot||verified===false} onClick={()=>setTimelineOpen(true)}>时间线</Button>
+     <Button type="button" variant="outline" aria-pressed={browseView==='calendar'}
+      onClick={()=>{setBrowseView('calendar');setPeriod(previous=>previous??'month');}}>日历</Button>
+     <Button type="button" variant="outline" aria-pressed={browseView==='timeline'} disabled={!snapshot||verified===false} onClick={()=>setBrowseView('timeline')}>时间线</Button>
+     <Button type="button" variant="outline" aria-pressed={browseView==='gallery'} disabled={!history||verified===false} onClick={()=>setBrowseView('gallery')}>画廊</Button>
     </div>
-    {!timelineOpen&&<div className={s.actions} role="group" aria-label="时间维度">
+    {browseView==='calendar'&&<div className={s.actions} role="group" aria-label="时间维度">
      {(['day','week','month','quarter','year'] as const).map((grain,index)=><Button key={grain} type="button" variant="outline"
       aria-pressed={period===grain} disabled={!history} onClick={()=>setPeriod(period===grain?null:grain)}>{['日','周','月','季度','年'][index]}</Button>)}
     </div>}
    </div></div>
-   {timelineOpen?(verified!==false&&snapshot&&<JournalTimeline history={snapshot.sources.diary} memos={snapshot.sources.memos}
+   {browseView==='timeline'?(verified!==false&&snapshot&&<JournalTimeline history={snapshot.sources.diary} memos={snapshot.sources.memos}
     topicsVerified={snapshot.tagGroups!==null} classificationPending={snapshot.sources.unclassified.length>0||
      snapshot.tagGroups===null&&snapshot.sources.memos.rows.length>0} onOpen={open}/>):
-    period&&history&&memos&&<JournalCoveragePanel period={period} onPeriodChange={setPeriod} date={periodDate??history.today} onDateChange={setPeriodDate} history={history} memos={memos} similarDays={snapshot?.similarDays??null} onVerifyTopics={verifySimilarDayTopics} onOpen={open}/>}
+    browseView==='calendar'&&period&&history&&memos&&<JournalCoveragePanel period={period} onPeriodChange={setPeriod} date={periodDate??history.today} onDateChange={setPeriodDate} history={history} memos={memos} similarDays={snapshot?.similarDays??null} onVerifyTopics={verifySimilarDayTopics} onOpen={open}/>}
+   <JournalGallery history={browseView==='gallery'&&verified!==false?history:undefined}
+    scope={snapshot?JSON.stringify(snapshot.binding):null} onOpen={open}/>
    {!!snapshot?.sources.unclassified.length&&<details className={s.disclosure}><summary>分类待核对（{snapshot.sources.unclassified.length}）</summary>{datedList(snapshot.sources.unclassified)}</details>}
   </section>
  </>;

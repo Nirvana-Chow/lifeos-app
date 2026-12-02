@@ -195,6 +195,11 @@ function summarizePeriod(
   };
 }
 
+export function summarizeTrainingAnalyticsDay(day: TrainingDay): TrainingAnalyticsPoint {
+  const time = dateTime(day.date);
+  return summarizePeriod(time,time,[day]);
+}
+
 /** Aggregate by civil period. Days missing from the source remain outside the observed rows. */
 export function aggregateTrainingAnalytics(
   snapshot: TrainingAnalyticsSnapshot, grain: TrainingGrain,

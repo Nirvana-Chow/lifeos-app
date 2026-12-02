@@ -71,6 +71,7 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  const memoReads:{path:string;locked:boolean}[]=[];
  let model: 'approved-live' | 'synthetic-sdk-test' | null=null;
  let multi=false, locked=false, statusOwner=ownerId, assistantSpace=spaceId;
+ let allowedKinds=['todo'],proposalKinds=['todo','calendar','memo'];
  let pendingDevice:Promise<void>|null=null;
  const memoNetwork=await page.context().newCDPSession(page);
  await memoNetwork.send('Network.enable');
@@ -86,7 +87,7 @@ test('the private site launches one scoped assistant on mobile and desktop and s
   if(url.origin!==origin){network.push('external');return route.abort();}
   if(!path.startsWith('/api/platform/'))return route.continue();
   if (/\/(agent|mcp|capture|chat|ai)(\/|$)/.test(path)) network.push(path);
-  if (path.endsWith('/assistant/status')) return route.fulfill({json:{binding:{ownerId:statusOwner,spaceId:assistantSpace},model:{configured:model==='approved-live',mode:model},allowedKinds:['todo'],...(multi?{proposalKinds:['todo','calendar','memo']}:{} )}});
+  if (path.endsWith('/assistant/status')) return route.fulfill({json:{binding:{ownerId:statusOwner,spaceId:assistantSpace},model:{configured:model==='approved-live',mode:model},allowedKinds,...(multi?{proposalKinds}:{} )}});
   if (path.endsWith('/assistant/preview')) {
    previewBodies.push(request.postDataJSON());
    if(multi)return route.fulfill({json:{binding:{ownerId:statusOwner,spaceId:assistantSpace},preview:{version:'proposal-set-v1',items:[
@@ -144,7 +145,7 @@ test('the private site launches one scoped assistant on mobile and desktop and s
   if(path.endsWith('/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
   if(path.endsWith('/status')&&request.method()==='GET')return route.fulfill({json:access});
   if(path.endsWith('/todo/workspace-snapshot')){
-   const items=[...receipts.values()].filter(entry=>(entry.source.original as {spaceId:string}).spaceId===spaceId);
+   const items=[...receipts.values()].filter(entry=>entry.kind==='todo'&&(entry.source.original as {spaceId:string}).spaceId===spaceId);
    return route.fulfill({json:{scope:'task-workspace-current-snapshot',...(url.searchParams.get('include')==='access'?{access}:{}),truncated:false,total:items.length,items,today:url.searchParams.get('today'),observedAt}});
   }
   if((path==='/api/platform/personal/todo'||path==='/api/platform/personal/journal')&&request.method()==='POST'){
@@ -310,13 +311,17 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  await expect(retryCalendar).toBeEnabled();
  await expect(pendingCalendar.getByRole('textbox',{name:'名称'})).toBeDisabled();
  denyCalendarReadback=false;
+ model=null;
+ const previewsBeforeCalendarRecovery=previewBodies.length;
  await pendingCalendar.getByRole('button',{name:'重试原请求'}).click();
  await expect(pendingCalendar).toHaveCount(0);
  assert.equal(calendarReads.length,2);
  assert.equal(calendarReceipts.size,1);
  assert.deepEqual(calendarReferences,[]);
  assert.deepEqual(calendarWrites[0],calendarWrites[1]);
+ assert.equal(previewBodies.length,previewsBeforeCalendarRecovery);
  await expect(floating).toBeFocused();
+ model='approved-live';
  await floating.click();
  await expect(proposals.getByRole('heading')).toHaveText(['待办','随手记']);
  await proposals.getByRole('button',{name:'核对随手记'}).click();
@@ -385,7 +390,85 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  await expect(assistant.getByText('暂时无法核对当前空间。关闭后可重试。')).toBeVisible();
  await expect(input).toHaveCount(0);
  await expect(assistant).not.toContainText('仅新空间草稿');
+
+ // Closing the overlay retains raw input and a current preview. A newly
+ // observed policy disables the old result without disabling manual review.
+ const closeAssistant=()=>assistant.getByRole('button',{name:'关闭',exact:true}).click();
+ await closeAssistant();
+ statusOwner=ownerId;
+ assistantSpace=spaceId;
+ multi=false;
+ await expect(page.getByRole('grid')).toBeVisible();
+ await floating.click();
+ const manualText='合成手写待办\n正文保留，不使用旧模型建议';
+ await input.fill(manualText);
+ await assistant.getByRole('button',{name:'发送并生成草稿'}).click();
+ const legacyPreview=assistant.getByRole('region',{name:'待办草稿',exact:true});
+ await expect(legacyPreview).toContainText('合成模型草稿');
+ await closeAssistant();
+ model=null;
+ const previewsBeforeRecheck=previewBodies.length;
+ await floating.click();
+ await expect(assistant).toHaveAccessibleDescription('AI 尚未连接。可以先记下文字。');
+ await expect(input).toHaveValue(manualText);
+ await expect(legacyPreview).toHaveCount(0);
+ assert.equal(previewBodies.length,previewsBeforeRecheck);
+ await assistant.getByRole('button',{name:'核对待办'}).click();
+ await expect(editor.getByRole('textbox',{name:'标题',exact:true})).toHaveValue('合成手写待办');
+ await expect(editor.getByRole('textbox',{name:'正文'})).toHaveValue(manualText);
+ await page.keyboard.press('Escape');
+ await expect(editor).toHaveCount(0);
+ model='approved-live';
+ await floating.click();
+ await expect(input).toHaveValue(manualText);
+ await expect(legacyPreview).toHaveCount(0);
+ await closeAssistant();
+
+ multi=true;
+ await floating.click();
+ const multiText='合成手写内容包含三类不同记录';
+ await input.fill(multiText);
+ await assistant.getByRole('button',{name:'发送并生成建议'}).click();
+ const todoTitle=proposals.getByRole('group',{name:'待办',exact:true}).getByRole('textbox',{name:'标题'});
+ const todoDate=proposals.getByRole('group',{name:'待办',exact:true}).getByLabel('到期日',{exact:true});
+ const memoBody=proposals.getByRole('group',{name:'随手记',exact:true}).getByRole('textbox',{name:'正文'});
+ await todoTitle.fill('仅本人更正的标题');
+ await todoDate.fill('');
+ await memoBody.fill('仅本人更正的随手记正文');
+ await closeAssistant();
+ await floating.click();
+ await expect(todoTitle).toHaveValue('仅本人更正的标题');
+ await expect(memoBody).toHaveValue('仅本人更正的随手记正文');
+ await closeAssistant();
+ allowedKinds=['life'];
+ proposalKinds=['calendar','memo'];
+ const multiPreviewsBeforeRecheck=previewBodies.length;
+ await floating.click();
+ await expect(input).toHaveValue(multiText);
+ await expect(proposals).toHaveCount(0);
+ const retained=assistant.getByRole('region',{name:'已保留的人工编辑'});
+ await retained.getByText('查看保留的人工编辑',{exact:true}).click();
+ await expect(retained.getByRole('textbox',{name:'标题',exact:true})).toHaveValue('仅本人更正的标题');
+ await expect(retained.getByRole('textbox',{name:'正文',exact:true})).toHaveValue('仅本人更正的随手记正文');
+ await expect(retained.getByRole('textbox',{name:'日期',exact:true})).toHaveValue('已清空');
+ await expect(retained.getByRole('textbox',{name:'正文',exact:true})).not.toBeEditable();
+ await expect(assistant).not.toContainText('合成会面');
+ await expect(assistant).not.toContainText('待办说明');
+ assert.equal(previewBodies.length,multiPreviewsBeforeRecheck);
+ await closeAssistant();
+ allowedKinds=['todo'];
+ proposalKinds=['todo','calendar','memo'];
+ await floating.click();
+ await expect(input).toHaveValue(multiText);
+ await expect(proposals).toHaveCount(0);
+ await expect(retained).toHaveCount(1);
+ await visibility('hidden');
+ assistantSpace='synthetic-new-space';
+ await visibility('visible');
+ await expect(input).toHaveValue('');
+ await expect(retained).toHaveCount(0);
  assert.equal(writes.length,2);
+ assert.equal(calendarWrites.length,2);
  assert.deepEqual(network,[]);
  assert.deepEqual(errors,[]);
 });
