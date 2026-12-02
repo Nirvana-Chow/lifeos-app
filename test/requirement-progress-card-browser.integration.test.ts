@@ -295,6 +295,23 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  await expect(pool.getByText('6 / 7 项',{exact:true})).toBeVisible();
  for(const index of [0,3,4,5])await expect(row(index)).toBeVisible();
  await expect(row(6)).toHaveCount(0);
+ const workflowFilter=pool.getByRole('combobox',{name:'推进状态',exact:true});
+ await range.selectOption('all');
+ for(const [state,indices] of [
+  ['planned',[0,2]],['in_progress',[1]],['awaiting_review',[6]],['blocked',[4]],['done',[3,5]],
+ ] as const){
+  await workflowFilter.selectOption(state);
+  await expect(pool.getByText(indices.length+' / 7 项',{exact:true})).toBeVisible();
+  for(const index of indices)await expect(row(index)).toBeVisible();
+ }
+ const deliveryFilter=pool.getByRole('combobox',{name:'交付状态',exact:true});
+ await workflowFilter.selectOption('awaiting_review');
+ await deliveryFilter.selectOption('in_progress');
+ await expect(pool.getByText('0 / 7 项',{exact:true})).toBeVisible();
+ await deliveryFilter.selectOption('live');
+ await expect(row(6)).toBeVisible();
+ await workflowFilter.selectOption('all');
+ await deliveryFilter.selectOption('all');
  await range.selectOption('completed');
  await expect(pool.getByText('1 / 7 项',{exact:true})).toBeVisible();
  await expect(row(6)).toBeVisible();
@@ -342,6 +359,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
  await expect(pool.getByRole('group',{name:'需求统计'})).toBeVisible();
  await pool.getByRole('button',{name:'管理视图',exact:true}).click();
+ await workflowFilter.selectOption('blocked');
  await pool.getByRole('button',{name:'新增需求',exact:true}).click();
  await detail.getByLabel('需求标题',{exact:true}).fill('Synthetic newly saved requirement');
  await detail.getByLabel('需求描述',{exact:true}).fill('Check the saved record in the same owner requirements pool.');
@@ -352,6 +370,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  await expect(pool.getByRole('button',{name:'总需求 8',exact:true})).toBeVisible();
  await expect(pool.getByRole('list',{name:'需求清单'}).getByRole('button',{name:'Synthetic newly saved requirement',exact:true})).toBeVisible();
  await pool.getByRole('button',{name:'管理视图',exact:true}).click();
+ await expect(workflowFilter).toHaveValue('all');
  await expect(pool.getByText('7 / 8 项',{exact:true})).toBeVisible();
  await expect(pool.getByRole('button',{name:/查看需求 .* Synthetic newly saved requirement$/})).toBeVisible();
  await page.reload({waitUntil:'domcontentloaded'});
