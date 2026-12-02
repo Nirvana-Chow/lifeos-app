@@ -155,7 +155,7 @@ function DataState({
   );
 }
 
-type RouteFocus={control:HTMLElement|null;link:{region:'header.lo-header'|'aside.lo-sidebar';href:string}|null};
+type RouteFocus={control:HTMLElement|null;link:{region:'header.lo-header'|'aside.lo-sidebar';href:string}|null;task?:{id:string;scope:string}};
 
 export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
   const ownerConcealed=useOwnerPageVerification()===false;
@@ -251,6 +251,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
   const currentHref = useRef("");
   const committedRoute=useRef(routePath);
   const pendingRoutePush=useRef(false);
+  const returningToTasks=useRef(false);
   const routePositions=useRef(new Map<string,{windowY:number;regions:{x:number;y:number}[];focus:RouteFocus}>());
   const restoreRouteScroll=useRef(false);
   const restoreRouteFocus=useRef<RouteFocus|null>(null);
@@ -259,28 +260,39 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
   function scrollRegions(main:HTMLElement){
     return [main,...main.querySelectorAll<HTMLElement>(':scope > .lo-content, .lo-list-rows, .lo-board-cards, [data-slot="data-grid-table-viewport"]')];
   }
-  function rememberRoutePosition(trigger?:HTMLAnchorElement){
+  function rememberRoutePosition(trigger?:HTMLAnchorElement,taskId?:string){
     const main=mainRegion.current;
     const focused=trigger??document.activeElement;
     const control=mobileOpen?menuButton.current:focused instanceof HTMLElement&&focused!==document.body?focused:null;
     const region=control?.closest('header.lo-header')?'header.lo-header':control?.closest('aside.lo-sidebar')?'aside.lo-sidebar':null;
     const href=control instanceof HTMLAnchorElement?control.getAttribute('href'):null;
+    const task=taskId&&verifiedPrivateScope?{id:taskId,scope:verifiedPrivateScope}:undefined;
     if(main&&currentHref.current)routePositions.current.set(currentHref.current,{
       windowY:window.scrollY,regions:scrollRegions(main).map(region=>({x:region.scrollLeft,y:region.scrollTop})),
-      focus:{control,link:region&&href?{region,href}:null},
+      focus:{control,link:region&&href?{region,href}:null,task},
     });
   }
-  function pushUnifiedRoute(destination:string,trigger?:HTMLAnchorElement){
+  function pushUnifiedRoute(destination:string,trigger?:HTMLAnchorElement,restoreTasks=false,taskId?:string){
     if(!props.unifiedRoute)return;
     if(window.location.pathname+window.location.search===destination){
       if(chosenModule&&trigger?.closest('header.lo-header'))chooseModule(null);
       return;
     }
-    rememberRoutePosition(trigger);
+    rememberRoutePosition(trigger,taskId);
     pendingRoutePush.current=true;
+    returningToTasks.current=restoreTasks;
     setMobileOpen(false);
     props.unifiedRoute.push(destination);
   }
+  useLayoutEffect(()=>{
+    const open=props.unifiedRoute?.openTaskProject;
+    if(!open||routePath!=='/personal'||page!=='tasks')return;
+    open.current=(projectId,taskId,trigger)=>{
+      if(props.onBeforeNavigate?.()!==false)pushUnifiedRoute(projectDetailHref(projectId,true),trigger,false,taskId);
+      return true;
+    };
+    return()=>{open.current=null;};
+  });
   const currentHistory = useRef<WorkspaceHistoryEntry | null>(null);
   const restoringHistory = useRef(false);
   const currentBrowserIndex = useRef<number | null>(null);
@@ -387,9 +399,10 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
     const old=currentHistory.current;
     const entry=pendingRoutePush.current&&old?{scope:old.scope,index:old.index+1}:
       workspaceHistoryEntry(window.history.state)??{scope:old?.scope??crypto.randomUUID(),index:old?.index??0};
-    restoreRouteFocus.current=(pendingRoutePush.current?null:routePositions.current.get(href)?.focus)??{control:null,link:null};
+    restoreRouteFocus.current=(pendingRoutePush.current&&!returningToTasks.current?null:routePositions.current.get(href)?.focus)??{control:null,link:null};
     fallbackRouteFocus.current=null;
     pendingRoutePush.current=false;
+    returningToTasks.current=false;
     window.history.replaceState({...window.history.state,[workspaceHistoryKey]:entry},'',href);
     currentHistory.current=entry;
     historyLimit.current=Math.max(historyLimit.current,entry.index);
@@ -415,7 +428,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
       restoreRouteFocus.current=null;
       const previousFallback=fallbackRouteFocus.current;
       if(previousFallback&&document.activeElement!==previousFallback&&document.activeElement!==document.body)return;
-      const {control,link}=position;
+      const {control,link,task}=position;
       const authorized=link&&navigationHrefs.split('\n').includes(link.href)&&
         (routePath!=='/personal'||state.status==='ready'&&verifiedPrivateScope===ownerModules.scope);
       let target=link?null:control;
@@ -424,10 +437,18 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
           `${link.region} a[href="${CSS.escape(link.href)}"]`
         )??null;
       }
+      if(task&&routePath==='/personal'){
+        target=null;
+        if(state.status==='ready'&&task.scope===verifiedPrivateScope){
+          const matches=mainRegion.current?.querySelectorAll<HTMLElement>(`[data-task-detail-focus="${CSS.escape(task.id)}"]`);
+          const visible=Array.from(matches??[]).find(control=>control.getClientRects().length&&!control.matches(':disabled'));
+          target=visible??mainRegion.current?.querySelector<HTMLElement>('[data-task-detail-focus-fallback]')??null;
+        }
+      }
       if(target?.isConnected&&target.getClientRects().length){target.focus({preventScroll:true});return;}
       const heading=mainRegion.current?.querySelector<HTMLElement>('h1')??null;
       heading?.focus({preventScroll:true});
-      if(link&&routePath&&state.status!=='forbidden'&&state.status!=='error'){
+      if((link||task&&state.status!=='ready')&&routePath&&state.status!=='forbidden'&&state.status!=='error'){
         fallbackRouteFocus.current=heading;
         restoreRouteFocus.current=position;
       }
@@ -502,7 +523,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
       const url = new URL(window.location.href);
       const isTaskLink = url.pathname === "/personal/edit" && url.searchParams.get("type") === "todo";
       const crossUnifiedRoute=!!committedRoute.current&&url.pathname!==committedRoute.current&&
-        isWorkspaceRoute(url.pathname);
+        isWorkspaceRoute(url.pathname,url.searchParams);
       if (url.pathname !== "/personal" && !isTaskLink && !crossUnifiedRoute) return;
       const nextLocation = readWorkspaceLocation(Object.fromEntries(url.searchParams));
       const historyPage=nextLocation.page;
@@ -568,7 +589,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
     const handled=new WeakSet<PopStateEvent>();
     const capture=(event:PopStateEvent)=>{
       const path=window.location.pathname;
-      if(!committedRoute.current||path===committedRoute.current||!isWorkspaceRoute(path))return;
+      if(!committedRoute.current||path===committedRoute.current||!isWorkspaceRoute(path,new URLSearchParams(window.location.search)))return;
       handled.add(event);
       onPopState(event);
     };
@@ -800,7 +821,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
   function taskContent() {
     if (state.status !== "ready")
       return <DataState state={state} onRefresh={onRefresh} />;
-    if (view === "gantt") return <TaskProjectGantt label="待办" rows={rows} renderTitle={task=><button type="button" data-task-detail-focus aria-label={`查看待办 ${task.title}`} onClick={event=>openTask(task,event.currentTarget)}>{task.title}</button>} partial={data?.coverage==='partial'} onShowTable={()=>{if(props.onBeforeNavigate?.()===false)return;setView('table');}}/>;
+    if (view === "gantt") return <TaskProjectGantt label="待办" rows={rows} renderTitle={task=><button type="button" data-task-detail-focus={task.id} aria-label={`查看待办 ${task.title}`} onClick={event=>openTask(task,event.currentTarget)}>{task.title}</button>} partial={data?.coverage==='partial'} onShowTable={()=>{if(props.onBeforeNavigate?.()===false)return;setView('table');}}/>;
     const emptyMessage = filterActive ? "没有符合条件的待办"
       : page === "inbox" && tasks.some(task => task.inInbox === null) ? "收件箱分类尚未提供"
       : data?.coverage === "partial" ? "当前已加载范围暂无待办" : "暂无待办";
@@ -902,9 +923,12 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
           event.stopPropagation();
           return;
         }
-        if(routePath&&href&&href!=='/personal'&&isWorkspaceRoute(href)){
-          event.preventDefault();
-          pushUnifiedRoute(href,link instanceof HTMLAnchorElement?link:undefined);
+        if(routePath&&href){
+          const returnsToTasks=routePath==='/personal/edit'&&href===workspaceHref('tasks');
+          if(returnsToTasks||href!=='/personal'&&isWorkspaceRoute(href)){
+            event.preventDefault();
+            pushUnifiedRoute(href,link instanceof HTMLAnchorElement?link:undefined,returnsToTasks);
+          }
         }
       }}
       ref={setPortalContainer}

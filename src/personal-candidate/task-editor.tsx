@@ -1,7 +1,8 @@
 'use client';
 import {projectDetailHref} from './project-detail-href';
+import {WorkspaceRouteContext} from './workspace-route-context';
 import {PlanningInputs} from './planning-inputs';
-import{useEffect,useMemo,useRef,useState,type ComponentType}from'react';
+import{useContext,useEffect,useMemo,useRef,useState,type ComponentType}from'react';
 import{Dialog,DialogContent,DialogTitle,DialogDescription}from'../ui-review/ui/dialog';
 import type{PublicEntry}from'../platform/contracts';
 import type{PersonalEditorFields}from'./editor';
@@ -70,6 +71,7 @@ export function TaskEditor({
  const viewing=target.mode==='edit'&&!writable&&!dirty;
  const detailFields=viewing&&!concealed&&entry&&spaceId?editorFromEntry(entry,spaceId).fields:null;
  const sourceEntryId=target.mode==='edit'?target.task.id:null;
+ const route=useContext(WorkspaceRouteContext);
  const source=useMemo(()=>!concealed&&entry&&entry.id===sourceEntryId&&spaceId?
   todoCaptureSource(entry,spaceId):null,[concealed,entry,sourceEntryId,spaceId]);
  const missing=target.mode==='missing'||target.mode==='edit'&&(!editTask||!entry&&!dirty);
@@ -125,6 +127,9 @@ export function TaskEditor({
  const projectName=relationName('project',relation.project);
  const relatedProject=project?<a href={projectDetailHref(project.id)} onClick={event=>{
   if(event.button!==0||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
+  if(inPlaceDetail&&sourceEntryId&&route?.openTaskProject?.current?.(project.id,sourceEntryId,event.currentTarget)){
+   event.preventDefault();return;
+  }
   if(!confirmClose(busy,dirty)){event.preventDefault();return;}
   approvedDocumentLeave.current=true;
  }}>{projectName}</a>:projectName;

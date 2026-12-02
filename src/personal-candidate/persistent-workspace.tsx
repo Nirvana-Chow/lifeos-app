@@ -5,7 +5,7 @@ import {readWorkspaceLocation} from '../workbench/private-navigation';
 import {PersonalWorkspaceView} from './live-workspace';
 import {PrivacyBoundary,useOwnerPageVerification} from './privacy';
 import {WebAssistant} from '../web-assistant/web-assistant';
-import {businessRecordWorkspaceTitles,isBusinessRecordWorkspaceRoute,isWorkspaceRoute,WorkspaceRouteContext,type TaskShellFrame,type WorkspaceRoutePath} from './workspace-route-context';
+import {businessRecordWorkspaceTitles,isBusinessRecordWorkspaceRoute,isWorkspaceRoute,WorkspaceRouteContext,type OpenTaskProject,type TaskShellFrame,type WorkspaceRoutePath} from './workspace-route-context';
 
 function createTaskFrame(){
  let current:TaskShellFrame|null=null;
@@ -25,9 +25,9 @@ const emptyFrame=()=>null;
 type Options={children:ReactNode};
 
 export function PersistentPersonalWorkspace({ownerId,...props}:Options&{ownerId:string}){
- const path=usePathname();
+ const path=usePathname(),query=useSearchParams();
  return <WebAssistant key={ownerId} ownerId={ownerId}>
-  {isWorkspaceRoute(path)?<PrivacyBoundary><WorkspaceRoutes path={path} {...props}/></PrivacyBoundary>:props.children}
+  {isWorkspaceRoute(path,query)?<PrivacyBoundary><WorkspaceRoutes path={path} {...props}/></PrivacyBoundary>:props.children}
  </WebAssistant>;
 }
 
@@ -35,7 +35,7 @@ function WorkspaceRoutes({path,children}:Options&{path:WorkspaceRoutePath}){
  const router=useRouter(),query=useSearchParams();
  const location=readWorkspaceLocation(path==='/personal'?Object.fromEntries(query):{});
  const [store]=useState(createTaskFrame);
- const [route]=useState(()=>({activeContentGuard:{current:null as (()=>boolean)|null},publishTaskFrame:store.publish}));
+ const [route]=useState(()=>({activeContentGuard:{current:null as (()=>boolean)|null},openTaskProject:{current:null as OpenTaskProject|null},publishTaskFrame:store.publish}));
  return <WorkspaceRouteContext.Provider value={route}>
   <PersistentFrame path={path} store={store} location={location}
    push={href=>router.push(href,{scroll:false})}>
@@ -57,11 +57,11 @@ function PersistentFrame({path,store,location,push,children}:Options&{
  }:task)}
   initialPage={location.page} initialModal={location.page==='settings'?'settings':location.modal}
   initialSettingsPanel={location.panel} initialClassificationPlanId={location.planId}
-  unifiedRoute={{path,push}}
+  unifiedRoute={{path,push,openTaskProject:route?.openTaskProject}}
   onBeforeNavigate={()=>route?.activeContentGuard.current?.()!==false&&
    (isContentRoute||task?.onBeforeNavigate?.()!==false)}
   {...(isContentRoute?{
-   contentPage:{wide:true,title:isBusinessRecordWorkspaceRoute(path)?businessRecordWorkspaceTitles[path]:path==='/personal/storage-review'?'存储审核':path==='/personal/finance'?'财务':'记录',content:children},
+   contentPage:{wide:true,title:isBusinessRecordWorkspaceRoute(path)?businessRecordWorkspaceTitles[path]:path==='/personal/edit'?'项目':path==='/personal/storage-review'?'存储审核':path==='/personal/finance'?'财务':'记录',content:children},
   }:{})}
  />;
 }

@@ -11,7 +11,7 @@ import {validateId} from '../../../src/platform/domain';
 
 export const dynamic='force-dynamic';
 export const metadata={title:'LifeOS · 工作台',robots:{index:false,follow:false}};
-export default async function Page({searchParams}:{searchParams:Promise<{type?:string;id?:string}>}){
+export default async function Page({searchParams}:{searchParams:Promise<{type?:string;id?:string;from?:string|string[]}>}){
  let principal=null;
  try{principal=await readPlatformPagePrincipal(await headers(),{distinguishUnavailable:true});}
  catch{return <OwnerPageReadUnavailable/>;}
@@ -21,5 +21,5 @@ export default async function Page({searchParams}:{searchParams:Promise<{type?:s
  if(type==='todo')return <LivePersonalWorkspace passwordEnabled={await readPlatformPasswordCapability()} showApiKeys={process.env[keyManagementFlag]==='1'} initialPage="tasks" initialTaskId={q.id} initialCreateTask={q.id===undefined}/>;
  let id:string|undefined;
  try{if(q.id)id=validateId(q.id);}catch{}
- return <FocusedPersonalWorkspace initialType={type} initialId={id}/>;
+ return <FocusedPersonalWorkspace initialType={type} initialId={id} fromTasks={type==='project'&&!!id&&q.from==='tasks'&&Object.keys(q).length===3}/>;
 }

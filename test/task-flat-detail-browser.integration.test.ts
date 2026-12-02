@@ -22,12 +22,12 @@ test('OPT-IN flat owner tasks preserve the shell, draft and relation receipts in
  const hasSession=(headers:Headers)=>headers.get('cookie')?.split(';').some(part=>part.trim()===sessionCookie+'=owner')===true;
  let server:FixtureProcess|undefined,browserProcess:FixtureProcess|undefined,browserServer:BrowserServer|undefined,browser:Browser|undefined;
  try{
-  await mkdir(join(root,'app/personal'),{recursive:true});
+  await mkdir(join(root,'app/personal/edit'),{recursive:true});
   await mkdir(join(root,'app/login'),{recursive:true});
   await writeFile(join(root,'app/login/page.tsx'),'export default function Page(){return <h1>合成登录</h1>}');
   await Promise.all([
    cp(join(source,'src'),join(root,'src'),{recursive:true}),
-   ...['layout.tsx','globals.css','theme.css','personal/page.tsx','personal/layout.tsx','personal/error.tsx'].map(file=>cp(join(source,'app',file),join(root,'app',file))),
+   ...['layout.tsx','globals.css','theme.css','personal/page.tsx','personal/layout.tsx','personal/error.tsx','personal/edit/page.tsx'].map(file=>cp(join(source,'app',file),join(root,'app',file))),
    cp(join(source,'postcss.config.mjs'),join(root,'postcss.config.mjs')),
    symlink(join(source,'node_modules'),join(root,'node_modules')),symlink(join(source,'components'),join(root,'components')),
   ]);
@@ -369,6 +369,69 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    assert.equal(captureReadback.entry.draft.title,'合成编辑来源待办');
    assert.equal(captureReadback.entry.source.original.input.originalLine,originalLine);
    assert.equal(captureReadback.entry.source.original.input.fields.title,'合成初次确认标题');
+   await filterToggle.click();
+   await filters.getByRole('combobox',{name:'状态',exact:true}).selectOption(targetState);
+   await filterToggle.click();
+   await search.fill('合成历史待办');
+   await expect(oldButton).toBeVisible();
+   await expect(heading('合成编辑来源待办')).toHaveCount(0);
+   await oldButton.click();
+   await detail.getByText('关联',{exact:true}).click();
+   const linkedProject=detail.getByRole('link',{name:'合成新项目',exact:true});
+   await expect(linkedProject).toBeVisible();
+   const beforeProjectNavigation=writes().length,documents:string[]=[];
+   page.on('request',request=>{if(request.resourceType()==='document')documents.push(request.url());});
+   if(width===1365)await linkedProject.press('Enter');else await linkedProject.tap();
+   await expect(page.getByRole('textbox',{name:'标题',exact:true})).toHaveValue('合成新项目',{timeout:15000});
+   const destination=new URL(page.url());
+   assert.equal(destination.pathname,'/personal/edit');assert.equal(destination.searchParams.get('id'),nextProject.id);
+   const reopenTasks=page.getByRole('link',{name:'返回事项',exact:true});
+   const projectTitle=page.getByRole('textbox',{name:'标题',exact:true});
+   await projectTitle.fill('合成未保存项目草稿');
+   page.once('dialog',dialog=>void dialog.dismiss());
+   await reopenTasks.click({timeout:2500});
+   await expect(page).toHaveURL(destination.href);
+   await expect(projectTitle).toHaveValue('合成未保存项目草稿');
+   await projectTitle.fill('合成新项目');
+   await reopenTasks.click();
+   await expect(page).toHaveURL(origin+'/personal?page=tasks');
+   await expect(search).toHaveValue('合成历史待办');
+   await expect(oldButton).toBeFocused();
+   await filterToggle.click();
+   await expect(filters.getByRole('combobox',{name:'状态',exact:true})).toHaveValue(targetState);
+   await filterToggle.click();
+   const views=page.getByRole('group',{name:'待办视图',exact:true});
+   for(const [viewLabel,detailLabel] of [
+    ['列表','查看待办：合成历史待办'],
+    ['看板','查看待办：合成历史待办'],
+    ['甘特','查看待办 合成历史待办'],
+   ] as const){
+    const view=views.getByRole('button',{name:viewLabel,exact:true});
+    await view.click();
+    const item=page.getByRole('button',{name:detailLabel,exact:true});
+    await expect(item).toBeVisible();
+    if(width===1365)await item.press('Enter');else await item.tap();
+    await detail.getByText('关联',{exact:true}).click();
+    await linkedProject.click();
+    await expect(page.getByRole('textbox',{name:'标题',exact:true})).toHaveValue('合成新项目',{timeout:15000});
+    await reopenTasks.click();
+    await expect(page).toHaveURL(origin+'/personal?page=tasks');
+    await expect(search).toHaveValue('合成历史待办');
+    await expect(view).toHaveAttribute('aria-pressed','true');
+    await expect(item).toBeFocused({timeout:2500});
+   }
+   assert.deepEqual(documents,[],'opening and returning stay in the mounted workspace without BFCache');
+   assert.equal(writes().length,beforeProjectNavigation);
+   if(width===1365){
+    const independent=origin+'/personal/edit?type=project&id='+nextProject.id;
+    await page.goto(independent+'&from=https%3A%2F%2Foutside.invalid',{waitUntil:'domcontentloaded'});
+    await expect(page.getByRole('link',{name:'返回总览',exact:true})).toHaveAttribute('href','/personal');
+    await page.goto(independent+'&from=tasks',{waitUntil:'domcontentloaded'});
+    await expect(reopenTasks).toHaveAttribute('href','/personal?page=tasks');
+    await reopenTasks.click();
+    await expect(page).toHaveURL(origin+'/personal?page=tasks');
+    await expect(search).toHaveValue('');
+   }
    assert.deepEqual(errors,[]);
    console.log('TASK_FLAT_DETAIL_PASS '+JSON.stringify({width,scroll:before,shell:true,inlineDraft:true,manualWrites:writes().length,readonly:true}));
    await page.close();

@@ -14,6 +14,22 @@ type Node={type:unknown;props:Record<string,any>};
 function find(node:any,predicate:(node:Node)=>boolean):Node|undefined{if(!node||typeof node!=='object')return;if(Array.isArray(node)){for(const child of node){const result=find(child,predicate);if(result)return result;}return;}return predicate(node)?node:find(node.props?.children,predicate);}
 function text(node:any):string{if(node==null||typeof node==='boolean')return'';if(Array.isArray(node))return node.map(text).join('');if(typeof node!=='object')return String(node);return String(node.props?.value??'')+text(node.props?.children);}
 const settle=async()=>{for(let index=0;index<15;index++)await new Promise<void>(resolve=>setImmediate(resolve));};
+const flowModule={exports:{} as {AccountFlowDiagram:(props:Node['props'])=>Node}};
+const flowJsx=(type:unknown,props:Node['props'])=>({type,props});
+const flowImports:Record<string,unknown>={
+ react:{useState:(initial:unknown)=>[initial],useMemo:(compute:()=>unknown)=>compute()},
+ 'react/jsx-runtime':{jsx:flowJsx,jsxs:flowJsx,Fragment:'fragment'},
+ '../ui-review/ui/button':{Button:'button'},'./domain':domain,'./account-flow-model':{projectAccountFlow},
+ './recorded-flow':{RecordedFlowDiagram:'recorded-flow'},'./workbench.module.css':{default:{}},
+};
+const flowCode=ts.transpileModule(readFileSync(new URL('../src/personal-finance/account-flow.tsx',import.meta.url),'utf8'),{
+ compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022},
+}).outputText;
+new Function('require','module','exports',flowCode)((key:string)=>flowImports[key],flowModule,flowModule.exports);
+function recordedChart(tree:Node){
+ const flow=find(tree,node=>node.type==='account-flow');
+ return flow&&find(flowModule.exports.AccountFlowDiagram(flow.props),node=>node.type==='recorded-flow');
+}
 function fixture(){
  const repo=new MemoryPort();repo.readCurrentSnapshot=async owner=>structuredClone([...repo.rows.values()].filter(row=>row.ownerId===owner));
  let owner='finance-ui-fixture-owner',lost=false,failReadback=false,forcedRejection:{status:number;code:string}|null=null,fixtureKey=0,detailGate:Promise<void>|null=null,releaseDetail=()=>{},statusGate:Promise<void>|null=null,releaseStatus=()=>{};const spaceId='finance-ui-fixture-space',baseURL='https://finance.example.test',writes:{key:string;body:any}[]=[],values=new Map<string,string>();
@@ -52,7 +68,7 @@ function harness(f:ReturnType<typeof fixture>,ownerVerification:{active:boolean}
  const listen={addEventListener(name:string,fn:Function){if(!listeners.has(name))listeners.set(name,new Set());listeners.get(name)!.add(fn);},removeEventListener(name:string,fn:Function){listeners.get(name)?.delete(fn);}};
  const window={...listen,confirm:()=>false,matchMedia:()=>({matches:false,addEventListener(){},removeEventListener(){}})},document={...listen,visibilityState:'visible'};
  const jsx={jsx:(type:unknown,props:any)=>({type,props}),jsxs:(type:unknown,props:any)=>({type,props}),Fragment:'fragment'},module={exports:{} as any};
- const imports:Record<string,unknown>={'react/jsx-runtime':jsx,react:{...react,useLayoutEffect:react.useEffect},'../personal-candidate/privacy':{useOwnerPageVerification:()=>ownerVerification?.active??null},'@tanstack/react-table':{useTable:(options:any)=>{tableOptions=options;return{};}},'../ui-review/reui/data-grid':{DataGrid:'grid',DataGridContainer:'grid-container',dataGridFeatures:{}},'../ui-review/reui/data-grid-table-virtual':{DataGridTableVirtual:'virtual'},'../ui-review/ui/button':{Button:'button'},'../ui-review/ui/dialog':{Dialog:'dialog',DialogContent:'dialog-content',DialogTitle:'h2',DialogDescription:'p'},'./domain':domain,'./account-flow':{AccountFlowDiagram:'account-flow'},'./recorded-flow':{RecordedFlowDiagram:'recorded-flow'},'./client':client,'./workbench.module.css':{default:{}}};
+ const imports:Record<string,unknown>={'react/jsx-runtime':jsx,react:{...react,useLayoutEffect:react.useEffect},'../personal-candidate/privacy':{useOwnerPageVerification:()=>ownerVerification?.active??null},'@tanstack/react-table':{useTable:(options:any)=>{tableOptions=options;return{};}},'../ui-review/reui/data-grid':{DataGrid:'grid',DataGridContainer:'grid-container',dataGridFeatures:{}},'../ui-review/reui/data-grid-table-virtual':{DataGridTableVirtual:'virtual'},'../ui-review/ui/button':{Button:'button'},'../ui-review/ui/dialog':{Dialog:'dialog',DialogContent:'dialog-content',DialogTitle:'h2',DialogDescription:'p'},'./domain':domain,'./account-flow':{AccountFlowDiagram:'account-flow'},'./client':client,'./workbench.module.css':{default:{}}};
  const code=ts.transpileModule(readFileSync(new URL('../src/personal-finance/workbench.tsx',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText;
  new Function('require','module','exports','window','document','fetch','sessionStorage',code)((key:string)=>{assert.ok(key in imports,'unexpected import '+key);return imports[key];},module,module.exports,window,document,f.fetcher,f.store);
  const guard:{current:(()=>boolean)|null}={current:null};
@@ -157,7 +173,7 @@ test('filtering the ledger cannot replace the authorized snapshot powering the c
   const search=find(tree,node=>node.type==='input'&&node.props.placeholder==='摘要、分类或账户');
   assert.ok(search);
   search.props.onChange({target:{value:'synthetic income'}});
-  const chart=find(h.render(),node=>node.type==='recorded-flow');
+  const chart=recordedChart(h.render());
   assert.ok(chart);
   assert.equal(chart.props.netExpense,2901n);
   assert.equal(chart.props.difference,7099n);
@@ -181,7 +197,7 @@ test('verified repayments keep their own exact total alongside the income and ne
   const search=find(h.render(),node=>node.type==='input'&&node.props.placeholder==='摘要、分类或账户');
   assert.ok(search);
   search.props.onChange({target:{value:'synthetic income'}});
-  const tree=h.render(),chart=find(tree,node=>node.type==='recorded-flow');
+  const tree=h.render(),chart=recordedChart(tree);
   assert.equal(text(find(repayments(tree),node=>node.type==='p')),'已记录 2 笔 · 合计 CNY 12.35');
   assert.ok(chart);
   assert.equal(chart.props.income,10000n);
@@ -214,7 +230,7 @@ test('repayment review reads exact account matches and restores the prior ledger
   const filtered=h.render();
   assert.match(text(filtered),/显示 2 条还款流水/);
   assert.match(text(filtered),/合计 CNY 12\.92/);
-  assert.equal(find(filtered,node=>node.type==='recorded-flow')?.props.netExpense,2800n);
+  assert.equal(recordedChart(filtered)?.props.netExpense,2800n);
   assert.match(text(find(filtered,node=>node.props['aria-label']==='已读取流水汇总')),/已记录退款¥ 1\.011 笔/);
   h.row().props.onClick();
   await settle();
@@ -316,4 +332,48 @@ test('account flow links the exact snapshot record and disappears when readiness
   await settle();
   assert.equal(chart(h.render())?.props.snapshot.entries.length,0);
  } finally {h.dispose();}
+});
+
+test('account-period flow preserves exact amounts and exposes unassigned cash separately',async()=>{
+ const f=fixture(),h=harness(f),day='2030-11-05',earlier='2030-11-04';
+ const original=await f.seed({kind:'expense',occurredOn:earlier,fromAccountRef:'cash'});
+ const income=await f.seed({kind:'income',toAccountRef:'cash',amountMinor:20000});
+ const expense=await f.seed({kind:'expense',fromAccountRef:'cash',toAccountRef:'merchant',amountMinor:5000});
+ const refund=await f.seed({kind:'refund',originalEntryId:original.entry.id,amountMinor:900});
+ const refundOnlyDate='2030-11-06';
+ const refundOnly=await f.seed({kind:'refund',occurredOn:refundOnlyDate,originalEntryId:original.entry.id,amountMinor:500});
+ const mismatched=await f.seed({kind:'refund',originalEntryId:original.entry.id,toAccountRef:'different',amountMinor:100});
+ const unknown=await f.seed({kind:'income',fromAccountRef:'cash',amountMinor:800});
+ const outward=await f.seed({kind:'transfer',fromAccountRef:'cash',toAccountRef:'bank',amountMinor:1000});
+ const inward=await f.seed({kind:'transfer',fromAccountRef:'bank',toAccountRef:'cash',amountMinor:2000});
+ await f.seed({kind:'transfer',fromAccountRef:'bank',toAccountRef:'different',amountMinor:9999});
+ await f.seed({kind:'repayment',fromAccountRef:'cash',toAccountRef:'different',amountMinor:1500});
+ try{
+  const ready=find(await start(h),node=>node.type==='account-flow');
+  assert.ok(ready);
+  const {snapshot}=ready.props;
+  const selected=projectAccountFlow(snapshot,day,day,'cash');
+  assert.equal(selected.count,2);
+  assert.equal(selected.totalMinor,3000n);
+  assert.deepEqual(new Set(selected.edges.flatMap(edge=>edge.entries.map(entry=>entry.id))),new Set([outward.entry.id,inward.entry.id]));
+  assert.equal(selected.summary.byKind.income.totalMinor,'20000');
+  assert.equal(selected.summary.netExpenseMinor,'4100');
+  assert.equal(selected.summary.netRecordedIncomeMinor,'15900');
+  assert.deepEqual(selected.incomeEntries.map(entry=>entry.id),[income.entry.id]);
+  assert.deepEqual(new Set(selected.netExpenseEntries.map(entry=>entry.id)),new Set([expense.entry.id,refund.entry.id]));
+  assert.equal(selected.unassignedCount,2);
+  const unassigned=projectAccountFlow(snapshot,day,day,null);
+  assert.deepEqual(unassigned.incomeEntries.map(entry=>entry.id),[unknown.entry.id]);
+  assert.deepEqual(unassigned.netExpenseEntries.map(entry=>entry.id),[mismatched.entry.id]);
+  assert.equal(unassigned.summary.netExpenseMinor,'-100');
+  assert.equal(unassigned.count,0);
+  assert.equal(projectAccountFlow(snapshot,day,day).summary.netExpenseMinor,'4000');
+  assert.equal(projectAccountFlow(snapshot,day,day,'merchant').netExpenseEntries.length,0);
+  const refundOnlyFlow=projectAccountFlow(snapshot,refundOnlyDate,refundOnlyDate,'cash');
+  assert.deepEqual(refundOnlyFlow.netExpenseEntries.map(entry=>entry.id),[refundOnly.entry.id]);
+  assert.equal(refundOnlyFlow.summary.netExpenseMinor,'-500');
+  assert.deepEqual(refundOnlyFlow.isolatedAccounts,['cash']);
+  assert.deepEqual(projectAccountFlow(snapshot,refundOnlyDate,refundOnlyDate).isolatedAccounts,['cash']);
+  assert.deepEqual(f.writes,[]);
+ }finally{h.dispose();}
 });
