@@ -440,9 +440,9 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
       if(task&&routePath==='/personal'){
         target=null;
         if(state.status==='ready'&&task.scope===verifiedPrivateScope){
-          const row=mainRegion.current?.querySelector('[data-row-id="'+CSS.escape(task.id)+'"]');
-          target=row?.querySelector<HTMLElement>('[data-task-detail-focus]')??
-            mainRegion.current?.querySelector<HTMLElement>('[data-task-detail-focus-fallback]')??null;
+          const matches=mainRegion.current?.querySelectorAll<HTMLElement>(`[data-task-detail-focus="${CSS.escape(task.id)}"]`);
+          const visible=Array.from(matches??[]).find(control=>control.getClientRects().length&&!control.matches(':disabled'));
+          target=visible??mainRegion.current?.querySelector<HTMLElement>('[data-task-detail-focus-fallback]')??null;
         }
       }
       if(target?.isConnected&&target.getClientRects().length){target.focus({preventScroll:true});return;}
@@ -821,7 +821,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
   function taskContent() {
     if (state.status !== "ready")
       return <DataState state={state} onRefresh={onRefresh} />;
-    if (view === "gantt") return <TaskProjectGantt label="待办" rows={rows} renderTitle={task=><button type="button" data-task-detail-focus aria-label={`查看待办 ${task.title}`} onClick={event=>openTask(task,event.currentTarget)}>{task.title}</button>} partial={data?.coverage==='partial'} onShowTable={()=>{if(props.onBeforeNavigate?.()===false)return;setView('table');}}/>;
+    if (view === "gantt") return <TaskProjectGantt label="待办" rows={rows} renderTitle={task=><button type="button" data-task-detail-focus={task.id} aria-label={`查看待办 ${task.title}`} onClick={event=>openTask(task,event.currentTarget)}>{task.title}</button>} partial={data?.coverage==='partial'} onShowTable={()=>{if(props.onBeforeNavigate?.()===false)return;setView('table');}}/>;
     const emptyMessage = filterActive ? "没有符合条件的待办"
       : page === "inbox" && tasks.some(task => task.inInbox === null) ? "收件箱分类尚未提供"
       : data?.coverage === "partial" ? "当前已加载范围暂无待办" : "暂无待办";

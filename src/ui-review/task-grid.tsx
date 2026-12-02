@@ -151,7 +151,7 @@ export function TaskTitleField(props: TaskTitleFieldProps) {
     </span>
   );
   const editable = canWrite(props);
-  return <Button ref={trigger} variant="ghost" className={props.className} data-task-detail-focus={props.openDetailsOnClick||undefined}
+  return <Button ref={trigger} variant="ghost" className={props.className} data-task-detail-focus={props.openDetailsOnClick?props.task.id:undefined}
     aria-label={`${editable && !props.openDetailsOnClick ? '编辑标题' : '查看待办'}：${props.task.title}`}
     aria-keyshortcuts={editable ? props.openDetailsOnClick ? 'F2' : 'Enter F2' : undefined}
     title={editable ? props.openDetailsOnClick ? 'F2 编辑标题' : '双击编辑标题' : undefined}
@@ -228,7 +228,7 @@ function TaskGridValueCell({ row, column, getValue }: CellContext<typeof taskGri
   const value = column.id === 'status' ? taskStatusLabels[row.original.status] : String(getValue());
   if (column.id === 'title' && latest.current.flatLabels) {
     return <span className={styles.cell} onDoubleClick={()=>open(row.id,'title')}>
-      <button type="button" className={styles.labelTitle} data-cell-interactive data-task-detail-focus
+      <button type="button" className={styles.labelTitle} data-cell-interactive data-task-detail-focus={row.original.id}
         aria-label={`查看待办详情：${row.original.title}`} disabled={latest.current.blocked}
         aria-keyshortcuts={canWrite(latest.current)?'F2':undefined}
         onClick={event=>latest.current.onOpen(row.original,event.currentTarget)}
@@ -249,7 +249,7 @@ function TaskGridValueCell({ row, column, getValue }: CellContext<typeof taskGri
   }
   return <span className={styles.cell} onDoubleClick={() => open(row.id, column.id as TaskCellField)}>
     <span className={styles.cellText}>{value || '—'}</span>
-    {column.id === 'title' && <button type="button" className={styles.titleDetails} data-cell-interactive data-task-detail-focus
+    {column.id === 'title' && <button type="button" className={styles.titleDetails} data-cell-interactive data-task-detail-focus={row.original.id}
       aria-label={`查看待办详情：${row.original.title}`} disabled={latest.current.blocked}
       onClick={event => latest.current.onOpen(row.original, event.currentTarget)}
       onDoubleClick={event => event.stopPropagation()}>↗</button>}
