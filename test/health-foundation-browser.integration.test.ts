@@ -155,6 +155,26 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   await expect(page.getByText('饮食 · 未接入')).toBeVisible();
   const bodyTable = page.getByRole('table');
   await expect(bodyTable.getByText('70 kg · 20% · 腰围 78 cm')).toBeVisible();
+
+  await t.test('canonical body trend uses the ReUI chart at desktop and phone widths',async()=>{
+    await row('趋势').click();
+    const metric = page.getByLabel('查看指标');
+    await metric.selectOption('waist');
+    const chart = page.getByRole('img',{name:'腰围，cm，1 条有日期的记录',exact:true});
+    await expect(chart).toHaveAttribute('data-slot','chart');
+    await expect(chart.locator('svg')).toBeVisible();
+    for (const width of [1365,390,430]) {
+      await page.setViewportSize({width,height:900});
+      await expect.poll(()=>chart.evaluate(host=>{
+        const svg = host.querySelector('svg');
+        return !!svg && svg.getBoundingClientRect().width === host.clientWidth && host.clientWidth <= innerWidth;
+      })).toBe(true);
+    }
+  });
+  await page.setViewportSize({width:1365,height:900});
+  await page.goto(origin+'/personal/health');
+  await expect(bodyTable.getByText('70 kg · 20% · 腰围 78 cm')).toBeVisible();
+
   for (const width of [1365,390]) {
     await page.setViewportSize({width,height:900});
     await expect(nav).toBeVisible();
@@ -466,6 +486,7 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   await page.getByLabel('查看指标').selectOption('trainingMinutes');
   await expect(page.getByText(/2 条训练计划已排除/)).toBeVisible();
   const completedChart = page.getByRole('img',{name:/^已完成训练时长，min，2 条有日期的记录/});
+  await expect(completedChart).toHaveAttribute('data-slot','chart');
   await expect(completedChart.locator('svg')).toBeVisible();
   for (const width of [390,430]) {
     await page.setViewportSize({width,height:844});

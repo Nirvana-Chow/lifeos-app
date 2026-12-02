@@ -1637,12 +1637,38 @@
       ]
     },
     {
+      "path": "node_modules/@reduxjs/toolkit",
+      "name": "@reduxjs/toolkit",
+      "version": "2.16.0",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@reduxjs/toolkit/-/toolkit-2.16.0.tgz",
+      "integrity": "sha512-MZAZNNvsNJrMttw/+rfBhay3+/zxPZNmuK/lFmahE+SAJTemxW643i+USptYg69guUohrtUu/4/XXbocOxVFIA==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
       "path": "node_modules/@standard-schema/spec",
       "name": "@standard-schema/spec",
       "version": "1.1.0",
       "license": "MIT",
       "source": "https://registry.npmjs.org/@standard-schema/spec/-/spec-1.1.0.tgz",
       "integrity": "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/@standard-schema/utils",
+      "name": "@standard-schema/utils",
+      "version": "0.3.0",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@standard-schema/utils/-/utils-0.3.0.tgz",
+      "integrity": "sha512-e7Mew686owMaPJVNNLs55PUvgz371nKgwsc4vxE49zsODpJEnxgxRo2y/OKrqueavXgZNMDVj3DdHFlaSAeU8g==",
       "development": false,
       "optional": false,
       "licensePathsInPackage": [
@@ -1994,6 +2020,123 @@
       ]
     },
     {
+      "path": "node_modules/@types/d3-array",
+      "name": "@types/d3-array",
+      "version": "3.2.2",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@types/d3-array/-/d3-array-3.2.2.tgz",
+      "integrity": "sha512-hOLWVbm7uRza0BYXpIIW5pxfrKe0W+D5lrFiAEYR+pb6w3N2SwSMaJbXdUfSEv+dT4MfHBLtn5js0LAWaO6otw==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/@types/d3-color",
+      "name": "@types/d3-color",
+      "version": "3.1.3",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@types/d3-color/-/d3-color-3.1.3.tgz",
+      "integrity": "sha512-iO90scth9WAbmgv7ogoq57O9YpKmFBbmoEoCHDB2xMBY0+/KVrqAaCDyCE16dUspeOvIxFFRI+0sEtqDqy2b4A==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/@types/d3-ease",
+      "name": "@types/d3-ease",
+      "version": "3.0.2",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@types/d3-ease/-/d3-ease-3.0.2.tgz",
+      "integrity": "sha512-NcV1JjO5oDzoK26oMzbILE6HW7uVXOHLQvHshBUW4UMdZGfiY6v5BeQwh9a9tCzv+CeefZQHJt5SRgK154RtiA==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/@types/d3-interpolate",
+      "name": "@types/d3-interpolate",
+      "version": "3.0.4",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@types/d3-interpolate/-/d3-interpolate-3.0.4.tgz",
+      "integrity": "sha512-mgLPETlrpVV1YRJIglr4Ez47g7Yxjl1lj7YKsiMCb27VJH9W8NVM6Bb9d8kkpG/uAQS5AmbA48q2IAolKKo1MA==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/@types/d3-path",
+      "name": "@types/d3-path",
+      "version": "3.1.1",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@types/d3-path/-/d3-path-3.1.1.tgz",
+      "integrity": "sha512-VMZBYyQvbGmWyWVea0EHs/BwLgxc+MKi1zLDCONksozI4YJMcTt8ZEuIR4Sb1MMTE8MMW49v0IwI5+b7RmfWlg==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/@types/d3-scale",
+      "name": "@types/d3-scale",
+      "version": "4.0.9",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@types/d3-scale/-/d3-scale-4.0.9.tgz",
+      "integrity": "sha512-dLmtwB8zkAeO/juAMfnV+sItKjlsw2lKdZVVy6LRr0cBmegxSABiLEpGVmSJJ8O08i4+sGR6qQtb6WtuwJdvVw==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/@types/d3-shape",
+      "name": "@types/d3-shape",
+      "version": "3.2.0",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@types/d3-shape/-/d3-shape-3.2.0.tgz",
+      "integrity": "sha512-kVd74ta9eof3eJOvbNd1vGKS/XERRyQbT26Og63hIsvDO84cjD5gEOhsXf26w3FSoNlPVz84DOFcKv/oou+fMw==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/@types/d3-time",
+      "name": "@types/d3-time",
+      "version": "3.0.4",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@types/d3-time/-/d3-time-3.0.4.tgz",
+      "integrity": "sha512-yuzZug1nkAAaBlBBikKZTgzCeA+k1uy4ZFwWANOfKw5z5LRhV0gNA7gNkKm7HoK+HRN0wX3EkxGk0fpbWhmB7g==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/@types/d3-timer",
+      "name": "@types/d3-timer",
+      "version": "3.0.2",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@types/d3-timer/-/d3-timer-3.0.2.tgz",
+      "integrity": "sha512-Ps3T8E8dZDam6fUyNiMkekK3XUsaUEik+idO9/YjPtfj2qruF8tFBXS7XhtE4iIXBLxhmLjP3SXpLhVf21I9Lw==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
       "path": "node_modules/@types/node",
       "name": "@types/node",
       "version": "22.13.10",
@@ -2052,6 +2195,19 @@
       "license": "MIT",
       "source": "https://registry.npmjs.org/@types/react-dom/-/react-dom-19.0.3.tgz",
       "integrity": "sha512-0Knk+HJiMP/qOZgMyNFamlIjw9OFCsyC2ZbigmEEyXXixgre6IQpm/4V+r3qH4GC1JPvRJKInw+on2rV6YZLeA==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/@types/use-sync-external-store",
+      "name": "@types/use-sync-external-store",
+      "version": "0.0.6",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/@types/use-sync-external-store/-/use-sync-external-store-0.0.6.tgz",
+      "integrity": "sha512-zFDAD+tlpf2r4asuHEj0XH6pY6i0g5NeAHPn+15wk3BV6JA69eERFXC1gyGThDkVa1zCyKr5jox1+2LbV/AMLg==",
       "development": false,
       "optional": false,
       "licensePathsInPackage": [
@@ -2317,6 +2473,149 @@
       ]
     },
     {
+      "path": "node_modules/d3-array",
+      "name": "d3-array",
+      "version": "3.2.5",
+      "license": "ISC",
+      "source": "https://registry.npmjs.org/d3-array/-/d3-array-3.2.5.tgz",
+      "integrity": "sha512-Th8qGXoBalmWsstpkuhmBuTsBQIFqYOJtjlBvNVvBfJ8E3uYusBUwUR8HU20U0qKKQkgCvKyR1YjiozWadk5QA==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/d3-color",
+      "name": "d3-color",
+      "version": "3.1.1",
+      "license": "ISC",
+      "source": "https://registry.npmjs.org/d3-color/-/d3-color-3.1.1.tgz",
+      "integrity": "sha512-lfab8x0Bj0UO7SNsY8dZSbNIA6ipbkE3X0NG9nqjCu6CfCHZseuDnOSJY7hidKrjpP++i1M2qT+FlAdPKYRilA==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/d3-ease",
+      "name": "d3-ease",
+      "version": "3.0.2",
+      "license": "BSD-3-Clause",
+      "source": "https://registry.npmjs.org/d3-ease/-/d3-ease-3.0.2.tgz",
+      "integrity": "sha512-B5znKqRmKROAN4oHWQ50W/qisVjA9GXh2WMsVKdFVp4DxWmcrOsweqgUOUVsv5th96kwaZlokU6SlV4J3gak1w==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/d3-format",
+      "name": "d3-format",
+      "version": "3.1.3",
+      "license": "ISC",
+      "source": "https://registry.npmjs.org/d3-format/-/d3-format-3.1.3.tgz",
+      "integrity": "sha512-+F+/49swqmGuQJmSKnVMIDH/QkEFV5li9QRj0xm/KhyAUBv099O5PrvpQFxBp24PYph17Mnvt9mjKQV0ii0nMA==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/d3-interpolate",
+      "name": "d3-interpolate",
+      "version": "3.0.2",
+      "license": "ISC",
+      "source": "https://registry.npmjs.org/d3-interpolate/-/d3-interpolate-3.0.2.tgz",
+      "integrity": "sha512-IRzGU62DtxhvsnSTWMQIdnoZ6gA+BCWwBon1EJI6SjoN595799b6z/QRBzXfFhE8iupUPp3042yBNo0STPqnzQ==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/d3-path",
+      "name": "d3-path",
+      "version": "3.1.1",
+      "license": "ISC",
+      "source": "https://registry.npmjs.org/d3-path/-/d3-path-3.1.1.tgz",
+      "integrity": "sha512-jsbgV8zIT38ReB9O7X7gcLndTQRONSqNNd+oGIaTBdUug4r5jFmp0N6RY9R5GWbdUDucn0qoTGyfjapT4tDhcg==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/d3-scale",
+      "name": "d3-scale",
+      "version": "4.0.3",
+      "license": "ISC",
+      "source": "https://registry.npmjs.org/d3-scale/-/d3-scale-4.0.3.tgz",
+      "integrity": "sha512-66cWobCNzcMvlfoaDHCxuIv9TBUWG1BLOWdv9kHHFuCr1JdqAWPvTmsaEYDD5NRMyWZ5+7u0GqiCDfMXMqh3hg==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/d3-shape",
+      "name": "d3-shape",
+      "version": "3.2.1",
+      "license": "ISC",
+      "source": "https://registry.npmjs.org/d3-shape/-/d3-shape-3.2.1.tgz",
+      "integrity": "sha512-dm2o+lbKdzg9tY7GEag/dB9hcbodLfwkE/DkvqbELJXaMz0yKzWWhZqhbI7CKubukA7HnRyz0avdtvi7EPxPvw==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/d3-time",
+      "name": "d3-time",
+      "version": "3.1.1",
+      "license": "ISC",
+      "source": "https://registry.npmjs.org/d3-time/-/d3-time-3.1.1.tgz",
+      "integrity": "sha512-Ze7rjrhMzdeulh0/hjcfFj7XLAHOfowtEMfsoG6DU866HPynQNW7Wfen6hzXcqKTv8XzxvF6Hzr5XD6bMHr2ug==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/d3-time-format",
+      "name": "d3-time-format",
+      "version": "4.1.1",
+      "license": "ISC",
+      "source": "https://registry.npmjs.org/d3-time-format/-/d3-time-format-4.1.1.tgz",
+      "integrity": "sha512-22XaqjyCjpqgda20erhsOjGmC3vvYwTNYniKAd45W5UWLDF43moeOuV9qYpRqobIlsnK0UhnKZjUUJm3VgORUA==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/d3-timer",
+      "name": "d3-timer",
+      "version": "3.0.2",
+      "license": "ISC",
+      "source": "https://registry.npmjs.org/d3-timer/-/d3-timer-3.0.2.tgz",
+      "integrity": "sha512-1Il1aliroVSErrv5aulRBxAY+7+DnaoLIWGd1C6SsBTWDeobWiP/V69vwb8vT6abR1kKwaNe1196pmaQ1fK90A==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
       "path": "node_modules/decamelize",
       "name": "decamelize",
       "version": "1.2.0",
@@ -2327,6 +2626,19 @@
       "optional": false,
       "licensePathsInPackage": [
         "license"
+      ]
+    },
+    {
+      "path": "node_modules/decimal.js-light",
+      "name": "decimal.js-light",
+      "version": "2.5.1",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/decimal.js-light/-/decimal.js-light-2.5.1.tgz",
+      "integrity": "sha512-qIMFpTMZmny+MMIitAB6D7iVPEorVw6YQRWkvarTkT4tBeSLLiHzcwj6q0MmYSFCiVpiqPJTJEYIrpcPzVEIvg==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENCE.md"
       ]
     },
     {
@@ -2447,6 +2759,33 @@
       ]
     },
     {
+      "path": "node_modules/es-toolkit",
+      "name": "es-toolkit",
+      "version": "1.53.2",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/es-toolkit/-/es-toolkit-1.53.2.tgz",
+      "integrity": "sha512-iUqZ+NlwH4jUgRmXZUxFBsV/9762TQEa1O4IXLFBmDEjVHScBytKuseX23I0+v9ShZ5MYxEx6WKNzm6IPnex8g==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE",
+        "NOTICE"
+      ]
+    },
+    {
+      "path": "node_modules/eventemitter3",
+      "name": "eventemitter3",
+      "version": "5.0.4",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/eventemitter3/-/eventemitter3-5.0.4.tgz",
+      "integrity": "sha512-mlsTRyGaPBjPedk6Bvw+aqbsXDtoAyAzm5MO7JgU+yVRyMQ5O8bD4Kcci7BS85f93veegeCPkL8R4GLClnjLFw==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
       "path": "node_modules/eventsource",
       "name": "eventsource",
       "version": "3.0.7",
@@ -2519,6 +2858,32 @@
       "source": "https://registry.npmjs.org/graceful-fs/-/graceful-fs-4.2.11.tgz",
       "integrity": "sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ==",
       "development": true,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/immer",
+      "name": "immer",
+      "version": "11.2.14",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/immer/-/immer-11.2.14.tgz",
+      "integrity": "sha512-Xujh/D+NWN1mM/eJb30ASOOTrI74DA6BV+SdkvfeIvHt8Pk70h0lP5l4LRIvBcEujxbw7LbVTFvcxgGg6pgvKA==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/internmap",
+      "name": "internmap",
+      "version": "2.0.3",
+      "license": "ISC",
+      "source": "https://registry.npmjs.org/internmap/-/internmap-2.0.3.tgz",
+      "integrity": "sha512-5Hh7Y1wQbvY5ooGgPbDaL5iYLAPzMTUrjMulskHLH6wnv/A+1q5rgEaiuqEjB+oxGXIVZs1FF+R/KPN3ZSQYYg==",
+      "development": false,
       "optional": false,
       "licensePathsInPackage": [
         "LICENSE"
@@ -3424,6 +3789,32 @@
       ]
     },
     {
+      "path": "node_modules/react-is",
+      "name": "react-is",
+      "version": "19.3.1",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/react-is/-/react-is-19.3.1.tgz",
+      "integrity": "sha512-RRieF6IyxQBkcK6pP8xOHprLTPW6QjRkbGdImtqNme+/hYVwCZkLQLdlZGOhUqXwkS9IEynaGvPJtv6XB/cz0Q==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/react-redux",
+      "name": "react-redux",
+      "version": "9.3.1",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/react-redux/-/react-redux-9.3.1.tgz",
+      "integrity": "sha512-vxMLT0lalUjbZPkoTepWyKAZbjIIFssNx/CEL9lTfwQBU6XpkGSmCNdcCIrkOBUgB68uftZMnbXVb6DwGnhRKQ==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE.md"
+      ]
+    },
+    {
       "path": "node_modules/react-remove-scroll",
       "name": "react-remove-scroll",
       "version": "2.7.2",
@@ -3461,6 +3852,45 @@
       ]
     },
     {
+      "path": "node_modules/recharts",
+      "name": "recharts",
+      "version": "3.11.3",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/recharts/-/recharts-3.11.3.tgz",
+      "integrity": "sha512-W/ofl60Bw7Catpq1RkAHqHTbYCddYj4zDno/ay4HOy4vYd3rvD+RmwFifNbs3XaU5s8Exbv2w5iLERBeCCrLeQ==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/redux",
+      "name": "redux",
+      "version": "5.0.1",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/redux/-/redux-5.0.1.tgz",
+      "integrity": "sha512-M9/ELqF6fy8FwmkpnF0S3YKOqMyoWJ4+CS5Efg2ct3oY9daQvd/Pc71FpGZsVsbl3Cpb+IIcjBDUnnyBdQbq4w==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE.md"
+      ]
+    },
+    {
+      "path": "node_modules/redux-thunk",
+      "name": "redux-thunk",
+      "version": "3.1.0",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/redux-thunk/-/redux-thunk-3.1.0.tgz",
+      "integrity": "sha512-NW2r5T6ksUKXCabzhL9z+h206HQw/NJkcLm1GPImRQ8IzfXwRGqjVhKJGauHirT0DAuyy6hjdnMZaRoAcy0Klw==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE.md"
+      ]
+    },
+    {
       "path": "node_modules/require-directory",
       "name": "require-directory",
       "version": "2.1.1",
@@ -3484,6 +3914,19 @@
       "optional": false,
       "licensePathsInPackage": [
         "LICENSE.txt"
+      ]
+    },
+    {
+      "path": "node_modules/reselect",
+      "name": "reselect",
+      "version": "5.2.0",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/reselect/-/reselect-5.2.0.tgz",
+      "integrity": "sha512-AgZ3UOZm3YndfrJ4OYjgrT7bmCm/1iqkjvEfH/oYjzh6PD2qw4QuT3jjnXIrpdt4MTpMXclMT3lXbmRY+XRakw==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
       ]
     },
     {
@@ -3695,6 +4138,19 @@
       ]
     },
     {
+      "path": "node_modules/tiny-invariant",
+      "name": "tiny-invariant",
+      "version": "1.3.3",
+      "license": "MIT",
+      "source": "https://registry.npmjs.org/tiny-invariant/-/tiny-invariant-1.3.3.tgz",
+      "integrity": "sha512-+FbBPE1o9QAYvviau/qC5SE3caw21q3xkvWKBtja5vgqOWIHHJ3ioaq1VPfn/Szqctz2bU/oYeKd9/z5BL+PVg==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE"
+      ]
+    },
+    {
       "path": "node_modules/tslib",
       "name": "tslib",
       "version": "2.8.1",
@@ -3784,6 +4240,19 @@
       "optional": false,
       "licensePathsInPackage": [
         "LICENSE"
+      ]
+    },
+    {
+      "path": "node_modules/victory-vendor",
+      "name": "victory-vendor",
+      "version": "38.1.1",
+      "license": "MIT AND ISC AND BSD-3-Clause",
+      "source": "https://registry.npmjs.org/victory-vendor/-/victory-vendor-38.1.1.tgz",
+      "integrity": "sha512-noEFohUwHCd21U8wbPsUqPk1K3w3N1XvdH9UNffEvI3gQdZb6JTKhILbCXLPRorGGubk0C6Da3yXbc2xUEWYgg==",
+      "development": false,
+      "optional": false,
+      "licensePathsInPackage": [
+        "LICENSE.txt"
       ]
     },
     {
