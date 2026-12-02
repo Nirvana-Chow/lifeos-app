@@ -85,6 +85,10 @@ function existingThoughtTopics(entries:PublicEntry[],spaceId:string){
  });
 }
 const thoughtTopicKey=(pin:PersonalReference)=>JSON.stringify([pin.id,pin.sourceId,pin.revision]);
+function thoughtTitleFromBody(body:string){
+ const firstLine=body.split(/\r\n|[\r\n\u2028\u2029]/u).find(line=>line.trim());
+ return firstLine?.trim().replace(/\s+/gu,' ').slice(0,240).replace(/[\uD800-\uDBFF]$/u,'').trimEnd()??'';
+}
 async function readThoughtTopicSnapshot(spaceId:string,read=json):Promise<PublicEntry[]>{
  const snapshot=await read('topic/snapshot');
  if(snapshot.scope!=='full-current-snapshot'||snapshot.truncated!==false||!Array.isArray(snapshot.items)||
@@ -177,6 +181,8 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  const thoughtPin=editor?.thought&&editor.fields.personal?.type==='journal'?editor.fields.personal.links.topics[0]:null;
  const thoughtSelection=thoughtPin?thoughtTopicKey(thoughtPin):'';
  const thoughtSaveReady=thoughtAllowed&&!editor?.thoughtNeedsReview&&thoughtTopics.some(item=>thoughtTopicKey(item.pin)===thoughtSelection);
+ const optionalThoughtTitle=manualJournalDrafts&&editor?.thought===true;
+ const thoughtTitlePreview=optionalThoughtTitle&&!editor.fields.title.trim()?thoughtTitleFromBody(editor.fields.text):'';
  useEffect(()=>{
   if(!thoughtRequested){thoughtLaunched.current=false;return;}
   if(thoughtLaunched.current||blocked||verified===false||(!assistant&&!journalDay)||!thoughtAllowed||editorRef.current)return;
@@ -582,7 +588,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    :null;
   setError('');setNotice('');setJournalSaveNotice('');
   try{
-   const fields=normalizePersonalFields(type,editor.fields);
+   const fields=normalizePersonalFields(type,thoughtTitlePreview?{...editor.fields,title:thoughtTitlePreview}:editor.fields);
    const routine=type==='journal'?readJournalRoutine(editor.fields.text):null;
    if(routine&&!Object.values(routine).some(Boolean))throw Error('请至少填写一段日记内容。');
    const binding={ownerId:status.ownerId,spaceId:status.spaceId};
@@ -904,7 +910,11 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     if(row)row.focus({preventScroll:true});
     else if(bodySection)setBodyFocus({id,section:bodySection});
    });
-  }}><DialogTitle>{editor?.entry?'编辑':'新增'}{editor?.thought?'思考':title}</DialogTitle><DialogDescription className={s.description}>{editor?.thought?'保存后可在最近思考和记录中查看。':careerSection==='resume'?'引用已保存的职业经历与项目成果，整理和预览简历版本。':recordModuleDescriptions[type]}</DialogDescription>{fields&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!status?.writable} className={s.form}><label>{type==='person'?'姓名':'标题'}<Input required maxLength={240} value={fields.title} onChange={event=>setFields({...fields,title:event.target.value})}/></label>{writeJournal&&type==='journal'&&!editor?.thought&&<Button type="button" variant="outline" size="sm" disabled={fields.text.length>0}
+  }}><DialogTitle>{editor?.entry?'编辑':'新增'}{editor?.thought?'思考':title}</DialogTitle><DialogDescription className={s.description}>{editor?.thought?'保存后可在最近思考和记录中查看。':careerSection==='resume'?'引用已保存的职业经历与项目成果，整理和预览简历版本。':recordModuleDescriptions[type]}</DialogDescription>{fields&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!status?.writable} className={s.form}>
+  <label>{type==='person'?'姓名':'标题'}<Input required={!optionalThoughtTitle}
+   placeholder={optionalThoughtTitle?thoughtTitlePreview||'选填，默认使用正文首行':undefined}
+   maxLength={240} value={fields.title} onChange={event=>setFields({...fields,title:event.target.value})}/></label>
+  {writeJournal&&type==='journal'&&!editor?.thought&&<Button type="button" variant="outline" size="sm" disabled={fields.text.length>0}
    onClick={()=>{
     if(fields.text.length>0)return;
     setFields({...fields,text:journalRoutineTemplate});

@@ -457,6 +457,7 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  assert.deepEqual(JSON.parse(commands[12].body).fields.personal.links.topics,[{
   id:tag.id,sourceId:tag.source.id,revision:revised.revision,
  }]);
+ assert.equal(JSON.parse(commands[12].body).fields.title,thoughtTitle);
  await page.reload({waitUntil:'domcontentloaded'});
  await expect(thoughtEditor).toHaveCount(0);
  await memos.getByRole('link',{name:thoughtTitle,exact:true}).click();
@@ -465,22 +466,32 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  await page.setViewportSize({width:390,height:844});
  await page.goto(thoughtUrl,{waitUntil:'domcontentloaded'});
  const retainedTitle='Synthetic unfinished thought for the draft list';
- await thoughtTitleInput.fill(retainedTitle);
- await thoughtBodyInput.fill('Synthetic thought that survives closing the editor');
+ const retainedBody='\n \n  Synthetic unfinished thought\t for the draft list  \nKeep the complete second line.';
+ await thoughtBodyInput.fill(retainedBody);
+ await expect(thoughtTitleInput).toHaveValue('');
+ await expect(thoughtTitleInput).toHaveAttribute('placeholder',retainedTitle);
  await tagSelect.selectOption({label:'思考 · 版本 2'});
  await page.keyboard.press('Escape');
  await expect(thoughtEditor).toHaveCount(0);
  assert.equal(commands.length,13);
  await page.reload({waitUntil:'domcontentloaded'});
  await journal.getByText('草稿',{exact:true}).click();
- await journal.getByRole('button',{name:retainedTitle,exact:true}).click();
- await expect(thoughtBodyInput).toHaveValue('Synthetic thought that survives closing the editor');
+ await journal.getByRole('button',{name:'未命名思考',exact:true}).click();
+ await expect(thoughtBodyInput).toHaveValue(retainedBody);
+ await expect(thoughtTitleInput).toHaveValue('');
+ await expect(thoughtTitleInput).toHaveAttribute('placeholder',retainedTitle);
  await expect(tagSelect.locator('option:checked')).toHaveText('思考 · 版本 2');
+ const beforeUntitledRead=detailReadCount;
  await thoughtEditor.getByRole('button',{name:'保存',exact:true}).click();
  await expect(thoughtEditor).toHaveCount(0);
- await expect(journal.getByRole('button',{name:retainedTitle,exact:true})).toHaveCount(0);
+ await expect(journal.getByRole('button',{name:'未命名思考',exact:true})).toHaveCount(0);
  await expect(memos.getByRole('link',{name:retainedTitle,exact:true})).toBeVisible();
  assert.equal(commands.length,14);
+ assert.ok(detailReadCount>beforeUntitledRead);
+ const untitledFields=JSON.parse(commands[13].body).fields;
+ assert.equal(untitledFields.title,retainedTitle);
+ assert.equal(untitledFields.text,retainedBody);
+ assert.deepEqual(untitledFields.personal.links.topics,[{id:tag.id,sourceId:tag.source.id,revision:revised.revision}]);
 
  await write.click();
  const retainedJournal=page.getByRole('dialog',{name:'新增日记',exact:true});
