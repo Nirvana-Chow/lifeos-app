@@ -143,6 +143,7 @@ async function verifyOverview(t:TestContext,scenario:'daily'|'calendar'|'resume'
  let recentMemosGate:Promise<void>|undefined;
  const thoughtCommands:{key:string;body:string|null}[]=[];
  const journalReads:string[]=[];
+ let ownerStatusReads=0,denyOwnerStatus=false;
  let memoReadGate:{started:()=>void;release:Promise<void>;requests:number}|undefined;
  let memoFailure:401|429|undefined;
  let moduleStatusGate:Promise<void>|undefined;
@@ -153,6 +154,10 @@ async function verifyOverview(t:TestContext,scenario:'daily'|'calendar'|'resume'
  await page.route('**/api/platform/**',async route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
   if(path.includes('/journal/')||path.endsWith('/topic/snapshot'))journalReads.push(path);
+  if(path==='/api/platform/personal/status'){
+   ownerStatusReads++;
+   if(denyOwnerStatus)return route.fulfill({status:403,json:{}});
+  }
   if(moduleStatusGate&&path.endsWith('/personal/status')){
    const gate=moduleStatusGate;
    moduleStatusGate=undefined;
@@ -319,6 +324,23 @@ async function verifyOverview(t:TestContext,scenario:'daily'|'calendar'|'resume'
    await expect(excerpt).toBeVisible();
   };
   const foreground=()=>page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  const add=thoughts.getByRole('button',{name:'新增思考',exact:true});
+  writable=true;
+  const beforeThoughtStatus=ownerStatusReads;
+  await foreground();
+  await expect(add).toBeVisible();
+  assert.equal(ownerStatusReads-beforeThoughtStatus,1,'a verified homepage refresh shares its status with the thought entry');
+  denyOwnerStatus=true;
+  await foreground();
+  await expect(thoughts.getByText('随手记暂不可用',{exact:true})).toBeVisible();
+  await expect(add).toHaveCount(0);
+  denyOwnerStatus=false;
+  writable=false;
+  const beforeReadOnly=ownerStatusReads;
+  await foreground();
+  await expect(excerpt).toBeVisible();
+  await expect(add).toHaveCount(0);
+  assert.equal(ownerStatusReads-beforeReadOnly,1);
   for(const width of [1365,390]){
    await page.setViewportSize({width,height:900});
    await openTasks();

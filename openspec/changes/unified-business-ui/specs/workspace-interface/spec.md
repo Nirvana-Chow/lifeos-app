@@ -79,9 +79,9 @@ The system SHALL keep the primary Todo views focused on tasks, provide separate 
 #### Scenario: Restore Overview after overlapping foreground events
 
 - **WHEN** the owner returns to Overview and foreground events overlap
-- **THEN** one in-flight module verification serves those events and each enabled source read is coalesced for the same verified owner and space
+- **THEN** one in-flight module verification serves those events and supplies the thought entry's eligibility; each enabled source read is coalesced for the same verified owner and space
 - **AND** private content is concealed during verification, and leaving or losing authorization aborts old reads without removing the original saved-request recovery
-- **AND** a timed-out read settles as unavailable so a subsequent valid check can recover, and an actual rate-limit response offers an in-place retry
+- **AND** a timed-out read settles as unavailable so a subsequent valid check can recover, and a rate-limit response from an individual source read offers an in-place retry
 - **AND** a confirmed thought save still triggers a separate source read
 
 ### Requirement: Header appearance control

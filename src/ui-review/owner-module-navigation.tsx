@@ -33,6 +33,10 @@ export function useOwnerModules(enabled:boolean,scope:string|null){
   void check();window.addEventListener('focus',check);window.addEventListener('pageshow',check);window.addEventListener('pagehide',hide);document.addEventListener('visibilitychange',visible);
   return()=>{alive=false;generation++;pending?.abort();window.removeEventListener('focus',check);window.removeEventListener('pageshow',check);window.removeEventListener('pagehide',hide);document.removeEventListener('visibilitychange',visible);};
  },[enabled,scope]);
- return {links:enabled?ownerModules(value,scope):[],scope:enabled?verifiedModuleScope(value):null,path,checking:enabled&&checking,readRevision};
+ const verifiedScope=enabled?verifiedModuleScope(value):null;
+ const status=value as {writable?:unknown;allowedTypes?:unknown}|null;
+ const canAddThought=!checking&&scope!==null&&verifiedScope===scope&&status?.writable===true&&
+  Array.isArray(status.allowedTypes)&&status.allowedTypes.includes('journal')&&status.allowedTypes.includes('topic');
+ return {links:enabled?ownerModules(value,scope):[],scope:verifiedScope,path,checking:enabled&&checking,readRevision,canAddThought};
 }
 export function OwnerModuleLinks({links,path,collapsed}:{links:OwnerModuleLink[];path:string;collapsed:boolean}){return <>{links.map(link=>{const Icon=icons[link.id];if(link.id==='search')return <PersonalSearchDialogTrigger key={link.id} href={link.href} aria-label={link.label} title={collapsed?link.label:undefined} data-workspace-nav><Icon size={19} aria-hidden="true"/><span>{link.label}</span></PersonalSearchDialogTrigger>;return <a key={link.id} href={link.href} aria-label={link.label} title={collapsed?link.label:undefined} data-workspace-nav aria-current={path===link.href?'page':undefined}><Icon size={19}/><span>{link.label}</span></a>;})}</>;}

@@ -9,7 +9,6 @@ import {useActiveContentGuard} from '../personal-candidate/workspace-route-conte
 import type {TaskRow, WorkspaceState} from './contract.ts';
 import {filterTasks, metricTaskFilter} from './selectors.ts';
 import {Button} from './ui/button';
-import {verifiedModuleScope} from './owner-modules';
 import s from './daily-overview.module.css';
 
 type Source<T> = {state:'loading'|'unavailable'|'rate-limited'} | {state:'ready'; value:T};
@@ -44,14 +43,6 @@ async function upcoming(fetcher: typeof fetch, scope: string) {
     return [{id:row.occurrenceId,recordId:entry.id,title:fields.title,day, label:started?'进行中':clock.format(new Date(schedule.startAt)),sortTime:schedule.startAt}];
   }).sort((a,b)=>a.day.localeCompare(b.day)||a.sortTime.localeCompare(b.sortTime));
   return {rows:rows.slice(0,5), appleMissing:!snapshot.sources.some(source=>source.id==='apple-calendar'&&source.connected)};
-}
-
-async function canAddThought(fetcher:typeof fetch,scope:string) {
-  const response=await fetcher('/api/platform/personal/status',{credentials:'same-origin',cache:'no-store'});
-  if(!response.ok)return false;
-  const status=await response.json();
-  return verifiedModuleScope(status)===scope&&status.writable===true&&Array.isArray(status.allowedTypes)&&
-    status.allowedTypes.includes('journal')&&status.allowedTypes.includes('topic');
 }
 
 type Access = 'checking'|'allowed'|'closed';
@@ -131,15 +122,14 @@ function OverviewPanel({title,action,children,panelRef}: {title:string;action?:R
   </section>;
 }
 
-export function DailyOverview({state,scope,showTasks,checking,readRevision,scheduleHref,journalHref,onTasks,renderTask}:{
-  state:WorkspaceState;scope:string|null;showTasks:boolean;checking:boolean;readRevision:number;scheduleHref?:string;journalHref?:string;
+export function DailyOverview({state,scope,showTasks,checking,readRevision,canAddThought,scheduleHref,journalHref,onTasks,renderTask}:{
+  state:WorkspaceState;scope:string|null;showTasks:boolean;checking:boolean;readRevision:number;canAddThought:boolean;scheduleHref?:string;journalHref?:string;
   onTasks:()=>void;renderTask:(row:TaskRow)=>ReactNode;
 }) {
   const calendarAccess=checking?'checking':scheduleHref?'allowed':'closed';
   const journalAccess=checking?'checking':journalHref?'allowed':'closed';
   const [calendar,,retryCalendar] = useSource(scope,calendarAccess,readRevision,upcoming);
   const [memos,refreshMemos,retryMemos] = useSource(scope,journalAccess,readRevision,loadRecentMemos);
-  const [thoughtWrite] = useSource(scope,journalAccess,readRevision,canAddThought);
   const calendarPanel = useRef<HTMLElement>(null);
   const returnedCalendar = useRef('');
   useEffect(()=>{
@@ -202,7 +192,7 @@ export function DailyOverview({state,scope,showTasks,checking,readRevision,sched
     <OverviewPanel title="最近思考" action={journalHref && <div className="flex flex-wrap justify-end">
       <Button variant="ghost" asChild><a href={journalHref}>查看记录</a></Button>
       {memos.state==='rate-limited'&&<Button variant="outline" onClick={retryMemos}>重试读取最近思考</Button>}
-      {scope&&memos.state==='ready'&&thoughtWrite.state==='ready'&&thoughtWrite.value&&
+      {scope&&memos.state==='ready'&&canAddThought&&
         <Button ref={setThoughtTrigger} type="button" variant="outline" aria-haspopup="dialog"
           onClick={()=>setThought({scope,date:dateInCalendarZone(new Date().toISOString(),shanghai)})}>新增思考</Button>}
     </div>}>
