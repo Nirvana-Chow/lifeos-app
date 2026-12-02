@@ -92,7 +92,16 @@ export function PersonalFinanceWorkbench({navigationGuard}:{navigationGuard?:{cu
    requireCurrentPage();
    return response;
   };
-  try{keepPersonalFinanceCommand(sessionStorage,command);setPending(command);const result=await sendPersonalFinanceCommand(sessionFetch,sessionStorage,command);if(token!==generation.current)return;setPending(null);setEditor(null);setNotice(result.current.revision===result.receipt.revision?'流水已保存并独立读回。':'保存已确认，这条流水随后还有新版本。');await refresh();}
+  try{
+   keepPersonalFinanceCommand(sessionStorage,command);setPending(command);
+   await sendPersonalFinanceCommand(sessionFetch,sessionStorage,command,finish=>{
+    requireCurrentPage();
+    const result=finish();
+    setPending(null);setEditor(null);setNotice(result.current.revision===result.receipt.revision?'流水已保存并独立读回。':'保存已确认，这条流水随后还有新版本。');
+    return result;
+   });
+   if(token===generation.current)await refresh();
+  }
   catch(cause){if(token===generation.current){setError(message(cause));setRejectedKey(isRejected(command)?command.key:null);}}
   finally{saving.current=false;setBusy(false);}
  }
