@@ -6,11 +6,35 @@ import {join, resolve} from 'node:path';
 import {once} from 'node:events';
 import {gunzipSync} from 'node:zlib';
 import test from 'node:test';
-import {chromium, expect} from '@playwright/test';
+import {chromium, expect, type Page} from '@playwright/test';
 
 const keyEndpoint = '/api/platform/account/api-keys';
 const syntheticKey = 'fixture-only-lifeos-agent-key-not-a-real-token';
 const source = resolve(import.meta.dirname, '..');
+
+// Simulate a response boundary that can complete even after its caller aborts.
+async function holdFirstGrantList(page:Page,mode:'response'|'json') {
+  await page.evaluate(({endpoint,mode})=>{
+    const held=window as Window&{releaseGrantList?:()=>void};
+    delete held.releaseGrantList;
+    const fetcher=window.fetch;
+    window.fetch=async(input,init)=>{
+      const url=new URL(input instanceof Request?input.url:String(input),window.location.href);
+      if(url.origin!==window.location.origin||url.pathname!==endpoint||url.search||(init?.method??'GET')!=='GET')return fetcher(input,init);
+      window.fetch=fetcher;
+      if(mode==='response')return new Promise(resolve=>{held.releaseGrantList=()=>resolve(Response.json({keys:[]}));});
+      const response=await fetcher(input,init);
+      response.json=()=>new Promise(resolve=>{held.releaseGrantList=()=>resolve({keys:[]});});
+      return response;
+    };
+  },{endpoint:keyEndpoint,mode});
+}
+
+const grantReadWaiting=(page:Page)=>page.evaluate(()=>!!(window as Window&{releaseGrantList?:()=>void}).releaseGrantList);
+const releaseGrantList=(page:Page)=>page.evaluate(async()=>{
+  (window as Window&{releaseGrantList?:()=>void}).releaseGrantList?.();
+  await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+});
 
 async function startFixture(root: string) {
   await mkdir(join(root, 'app/account/api-keys'), {recursive:true});
@@ -138,6 +162,7 @@ test('OPT-IN API dialogs preserve one-time secrets, expiry, focus, uncertain res
 
   for (const theme of ['light','dark'] as const) for (const width of [360, 1365]) {
     const page = await browser.newPage({viewport: {width, height: 900}, timezoneId: 'Asia/Shanghai',colorScheme:theme});
+    const checkDeadline=theme==='light'&&width===360;
     await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(value:string)=>{(window as unknown as {copied:string}).copied=value;}}}));
     const grants: {id: string; name: string; scopes: string[]; createdAt: string; expiresAt: string; status: string; grantDigest?: string}[] = [];
     const posts: unknown[] = [];
@@ -355,7 +380,25 @@ test('OPT-IN API dialogs preserve one-time secrets, expiry, focus, uncertain res
     await expect(dialog).toHaveCount(0);
     assert.equal(deletes, 0);
     await page.getByRole('button', {name: '撤销 Synthetic Skill'}).click();
+    if(checkDeadline){
+      await page.clock.install();
+      await holdFirstGrantList(page,'json');
+    }
     await dialog.getByRole('button', {name: '确认撤销'}).click();
+    if(checkDeadline){
+      await expect.poll(()=>grantReadWaiting(page)).toBe(true);
+      await expect(page.getByText('正在读取密钥…',{exact:true})).toBeVisible();
+      await page.clock.runFor(10_001);
+      await expect(listAlert).toHaveText('密钥服务暂时无法返回列表。请重试。');
+      await expect(page.getByText('Synthetic Skill',{exact:true})).toBeVisible();
+      await expect(page.getByText('以下是上次读取的列表，当前状态待核对。',{exact:true})).toBeVisible();
+      await expect(page.getByRole('button',{name:'撤销 Synthetic Skill'})).toHaveCount(0);
+      await expect(page.getByText('还没有签发密钥。',{exact:true})).toHaveCount(0);
+      await page.getByRole('button',{name:'重新读取',exact:true}).click();
+      await expect(page.getByText('已撤销',{exact:true})).toBeVisible();
+      await releaseGrantList(page);
+      await expect(page.getByText('Synthetic Skill',{exact:true})).toBeVisible();
+    }
     await expect(page.getByText('已撤销', {exact: true})).toBeVisible();
     await expect(page.getByRole('button', {name: '撤销 Synthetic Skill'})).toHaveCount(0);
     assert.equal(deletes, 1);
@@ -509,6 +552,21 @@ test('OPT-IN API dialogs preserve one-time secrets, expiry, focus, uncertain res
     releaseList!();
     await expect(listAlert).toHaveText('密钥列表返回格式有误。请重试。');
     await expect(page.getByText('还没有签发密钥。',{exact:true})).toHaveCount(0);
+
+    if(checkDeadline){
+      const writesBeforeRetry=posts.length+patches.length+deletes;
+      await holdFirstGrantList(page,'response');
+      const retryList=page.getByRole('button',{name:'重新读取',exact:true});
+      await retryList.click();
+      await expect.poll(()=>grantReadWaiting(page)).toBe(true);
+      await page.clock.runFor(10_001);
+      await expect(listAlert).toHaveText('密钥服务暂时无法返回列表。请重试。');
+      await expect(page.getByText('还没有签发密钥。',{exact:true})).toHaveCount(0);
+      assert.equal(posts.length+patches.length+deletes,writesBeforeRetry);
+      await releaseGrantList(page);
+      await expect(retryList).toBeEnabled();
+      await expect(page.getByText('还没有签发密钥。',{exact:true})).toHaveCount(0);
+    }
 
     listResponse='normal';
     failReadback=true;

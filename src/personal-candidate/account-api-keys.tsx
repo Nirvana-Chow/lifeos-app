@@ -16,6 +16,7 @@ import styles from './account-api-keys.module.css';
 const endpoint = '/api/platform/account/api-keys';
 const reauthenticateHref = '/login?reauthenticate=1&return_to=' + encodeURIComponent('/personal?page=settings&panel=api-keys');
 const skillPath = '/api/platform/agent-skill';
+const keyListTimeoutMs = 10_000;
 
 function skillInstructions() {
   return [
@@ -44,9 +45,10 @@ const listErrors = {
   rateLimited: '读取请求过于频繁。请稍后重试。',
   invalidResponse: '密钥列表返回格式有误。请重试。',
 };
+type ReadyList = {kind: 'ready'; grants: Grant[]; nextCursor?: string; availableScopes?: readonly AgentScope[];availablePolicies?:readonly BusinessDataPolicy[];availableFileHandoff?:'file-handoff-v1'};
 type List = {kind: 'loading' | 'disabled' | 'reauthenticate' | 'denied'}
-  | {kind: 'error'; reason: keyof typeof listErrors}
-  | {kind: 'ready'; grants: Grant[]; nextCursor?: string; availableScopes?: readonly AgentScope[];availablePolicies?:readonly BusinessDataPolicy[];availableFileHandoff?:'file-handoff-v1'};
+  | {kind: 'error'; reason: keyof typeof listErrors; previous?: ReadyList}
+  | ReadyList;
 const requestOptions = {cache: 'no-store', credentials: 'same-origin'} as const;
 async function readGrantPage(response: Response) {
   const data: {keys: Grant[]; nextCursor?: string; availableScopes?: readonly AgentScope[];availablePolicies?:readonly BusinessDataPolicy[];availableFileHandoff?:'file-handoff-v1'} = await response.json();
@@ -151,11 +153,20 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   const lockFile=useCallback((value:boolean)=>{actionLock.current=value;setFileBusy(value);},[]);
   const fileSaved=useCallback((grant:Grant)=>setList(current=>current.kind==='ready'?{...current,grants:current.grants.map(item=>item.id===grant.id?grant:item)}:current),[]);
   const readyList = list.kind === 'ready' ? list : null;
+  const displayList = readyList ?? (list.kind === 'error' ? list.previous : undefined);
   const canCreate = !!readyList || list.kind === 'error';
   const canSubmit = !!readyList || (list.kind === 'error' && !replacement);
 
   useEffect(() => {
     const controller = new AbortController();
+    const deadline = window.setTimeout(() => {
+      if (controller.signal.aborted) return;
+      // Finish the UI read even if the response or its body ignores cancellation.
+      controller.abort();
+      setList(current => ({kind: 'error', reason: 'unavailable',
+        previous: current.kind === 'ready' ? current : current.kind === 'error' ? current.previous : undefined}));
+      setRefreshing(false);
+    }, keyListTimeoutMs);
     async function load() {
       let reason: keyof typeof listErrors = 'network';
       try {
@@ -174,11 +185,12 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
       } catch {
         if (!controller.signal.aborted) setList({kind: 'error', reason});
       } finally {
+        window.clearTimeout(deadline);
         if (!controller.signal.aborted) setRefreshing(false);
       }
     }
     void load();
-    return () => {controller.abort(); moreRequest.current?.abort();};
+    return () => {window.clearTimeout(deadline); controller.abort(); moreRequest.current?.abort();};
   }, [loadVersion]);
 
   useEffect(() => {
@@ -479,9 +491,10 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
         <p role="alert">{listErrors[list.reason]}</p>
         <Button type="button" variant="outline" onClick={reload}>重新读取</Button>
       </div>}
-      {list.kind === 'ready' && <>
-        {list.grants.length === 0 ? <p>还没有签发密钥。</p> : <ul className={styles.list}>
-          {list.grants.map(grant => <li key={grant.id} className={styles.grant}>
+      {list.kind === 'error' && !!list.previous?.grants.length && <p>以下是上次读取的列表，当前状态待核对。</p>}
+      {displayList && <>
+        {displayList.grants.length === 0 ? (readyList && <p>还没有签发密钥。</p>) : <ul className={styles.list}>
+          {displayList.grants.map(grant => <li key={grant.id} className={styles.grant}>
             <div>
               <div className={styles.grantHeading}><strong>{grant.name}</strong><Badge variant={grant.status === 'active' ? 'default' : 'secondary'}>{statuses[grant.status]}</Badge></div>
               <p>{describePolicy(grant.businessDataPolicy,grant.scopes)}</p>
@@ -492,17 +505,17 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
                 <div><dt>到期</dt><dd>{grant.expiresAt ? <time dateTime={grant.expiresAt}>{formatDate(grant.expiresAt)}</time> : '未设置'}</dd></div>
               </dl>
             </div>
-            {grant.status === 'active' && <div className={styles.actions}>
-              {list.availableFileHandoff&&grant.grantDigest&&<FilePermissionPanel grant={grant} disabled={busy||uncertain||!!reveal} onLock={lockFile} onSaved={fileSaved}/>}
-              {list.availableScopes && grant.grantDigest && <Button type="button" variant="outline" disabled={busy || uncertain || !!reveal}
-                aria-label={'修改权限 ' + grant.name} onClick={event => {scopeTrigger.current=event.currentTarget; setScopeMessage(''); updateScopeEdit({current:grant,proposed:grant.scopes,...(list.availablePolicies||grant.businessDataPolicy?{proposedPolicy:grant.businessDataPolicy??null}:{}),phase:'editing'});}}>修改权限</Button>}
+            {readyList && grant.status === 'active' && <div className={styles.actions}>
+              {readyList.availableFileHandoff&&grant.grantDigest&&<FilePermissionPanel grant={grant} disabled={busy||uncertain||!!reveal} onLock={lockFile} onSaved={fileSaved}/>}
+              {readyList.availableScopes && grant.grantDigest && <Button type="button" variant="outline" disabled={busy || uncertain || !!reveal}
+                aria-label={'修改权限 ' + grant.name} onClick={event => {scopeTrigger.current=event.currentTarget; setScopeMessage(''); updateScopeEdit({current:grant,proposed:grant.scopes,...(readyList.availablePolicies||grant.businessDataPolicy?{proposedPolicy:grant.businessDataPolicy??null}:{}),phase:'editing'});}}>修改权限</Button>}
               <Button ref={node=>{if (node) replacementButtons.current.set(grant.id,node); else replacementButtons.current.delete(grant.id);}} type="button" variant="outline" disabled={busy || uncertain || !!reveal} aria-label={'替换 ' + grant.name} onClick={event => prepareCreate(event.currentTarget, grant)}>替换</Button>
               <Button type="button" variant="ghost" disabled={busy || uncertain || !!reveal} aria-label={'撤销 ' + grant.name} onClick={event => {revoker.current = event.currentTarget; setRevoking(grant);}}>撤销</Button>
             </div>}
           </li>)}
         </ul>}
-        {pageError && <p role="status">暂时无法读取更多密钥，请重试。</p>}
-        {list.nextCursor && <Button type="button" variant="outline" disabled={loadingMore} onClick={loadMore}>
+        {readyList && pageError && <p role="status">暂时无法读取更多密钥，请重试。</p>}
+        {readyList?.nextCursor && <Button type="button" variant="outline" disabled={loadingMore} onClick={loadMore}>
           {loadingMore ? '正在读取…' : '加载更多密钥'}
         </Button>}
       </>}
