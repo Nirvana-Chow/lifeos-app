@@ -23,6 +23,7 @@ async function fixture(root:string,managed=false){
   export const readPlatformPasswordCapability=async()=>true;
   export const readPlatformLoginCapability=async()=>({mode:'personal',enabled:true,sessionDuration:true,ownerAlias:'owner'});
  `);
+ if(managed)await writeFile(join(root,'next.config.mjs'),'export default {devIndicators:false};\n');
  const server=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],
   {cwd:root,env:{PATH:process.env.PATH,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe']});
  return server;
@@ -87,13 +88,13 @@ test('classification guards and readback preserve the workspace under uncertain 
    return route.fulfill({json:{preview,approval:null,committed:!!receipt,stale:!!receipt,receipt,labels}});
   }
   if(!['GET','HEAD'].includes(req.method())&&url.pathname.includes('/personal/')){businessWrites++;return route.fulfill({status:503,json:{}});}
-  if(url.pathname.includes('/personal/todo/')){const id=url.pathname.split('/').pop()!;readTodos.push(id);if(id===ids[2])return route.fulfill({status:404,json:{}});return route.fulfill({json:{entry:projectedTodo(id,id===ids[1]?3:2,relations)}});}
+  if(/^\/api\/platform\/personal\/todo\/[a-f\d-]{36}$/.test(url.pathname)){const id=url.pathname.split('/').pop()!;readTodos.push(id);if(id===ids[2])return route.fulfill({status:404,json:{}});return route.fulfill({json:{entry:projectedTodo(id,id===ids[1]?3:2,relations)}});}
   if(url.pathname.endsWith('/personal/status'))return route.fulfill({json:{scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:'synthetic-space',storageVerified:true,writable:true,allowedTypes:['todo']}});
   if(url.pathname.endsWith('/personal/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
   if(url.pathname.endsWith('/personal/todo/workspace-snapshot'))return route.fulfill({json:{scope:'task-workspace-current-snapshot',access:{scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:'synthetic-space',storageVerified:true,writable:true,allowedTypes:['todo','journal','domain','project','topic']},total:items.length,truncated:false,items,today:url.searchParams.get('today'),observedAt:'2030-11-02T00:00:00Z'}});
   return route.continue();});
  const base=origin+'/personal?page=tasks',address=base+'&modal=classification&planId='+plan;const dialog=page.getByRole('dialog',{name:'审核待办分类'});
- await page.goto(base);await expect(page.getByRole('gridcell',{name:'合成背景0',exact:true})).toBeVisible();
+ await page.goto(base);await expect(page.getByRole('button',{name:'查看待办详情：合成背景0',exact:true})).toBeVisible();
  // Create a real history entry and use native back/forward to open the overlay.
  await page.evaluate(url=>history.pushState(history.state,'',url),address);await page.goBack();await expect(page).toHaveURL(base);
  const viewport=page.locator('[data-task-grid="reui"] [data-slot="data-grid-table-viewport"]');await viewport.evaluate(e=>e.scrollTop=400);assert.ok(await viewport.evaluate(e=>e.scrollTop)>0);
@@ -136,6 +137,8 @@ test('managed classification plan releases its dialog while locked and keeps sel
  const address=origin+'/personal?page=tasks&modal=classification&planId='+planId,planPath='/api/platform/personal/todo-classifications/'+planId;
  const documents:string[]=[],authPosts:string[]=[],commands:{path:string;key:string|null;body:unknown}[]=[];
  let ownerAllowed=true,wrongSpace=false,approved=false,commitAccepted=false,committed=false;
+ let pendingApproval:Promise<void>|undefined;
+ let failPlanRead=false;
  page.on('request',request=>{if(request.resourceType()==='document')documents.push(request.url());});
  await page.route(origin+'/api/platform/**',async route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
@@ -158,15 +161,25 @@ test('managed classification plan releases its dialog while locked and keeps sel
   }});
   if(path===planPath+'/approve'||path===planPath+'/commit'){
    commands.push({path,key:request.headers()['idempotency-key']??null,body:request.postDataJSON()});
-   if(path.endsWith('/approve'))approved=true;
+   const delayed=path.endsWith('/approve')&&pendingApproval;
+   if(path.endsWith('/approve')){
+    approved=true;
+    if(delayed){
+     await delayed;
+     return route.fulfill({json:{}}).catch(()=>{});
+    }
+   }
    else if(!commitAccepted)return route.fulfill({status:503,json:{}});
    else committed=true;
    return route.fulfill({json:{}});
   }
-  if(path===planPath)return route.fulfill({json:{
-   preview,labels,approval:approved?{planId}:null,committed,stale:committed,
-   receipt:committed?{planId,digest,duplicate:false,entries:[{id:todoId,sourceId:todoId,revision:2,personal:relations}],unchangedIds:[]}:null,
-  }});
+  if(path===planPath){
+   if(failPlanRead)return route.fulfill({status:503,json:{}});
+   return route.fulfill({json:{
+    preview,labels,approval:approved?{planId}:null,committed,stale:committed,
+    receipt:committed?{planId,digest,duplicate:false,entries:[{id:todoId,sourceId:todoId,revision:2,personal:relations}],unchangedIds:[]}:null,
+   }});
+  }
   if(path.endsWith('/personal/todo/'+todoId))return route.fulfill({json:{entry:projectedTodo(todoId,2,relations)}});
   return route.fulfill({status:404,json:{}});
  });
@@ -182,8 +195,16 @@ test('managed classification plan releases its dialog while locked and keeps sel
   await expect(relogin).toBeVisible();
  };
  await lock();
+ await expect(page.locator('[data-slot="dialog-content"]').filter({hasText:'审核待办分类'})).toHaveCount(0);
  await page.keyboard.press('Tab');
- await expect(relogin).toBeFocused();
+ try{await expect(relogin).toBeFocused();}catch(error){
+  console.log('CLASSIFICATION_LOCK_FOCUS',await page.evaluate(()=>({
+   active:document.activeElement?.outerHTML.slice(0,150),
+   events:getComputedStyle(document.body).pointerEvents,
+   guards:document.querySelectorAll('[data-radix-focus-guard]').length,
+  })));
+  throw error;
+ }
  await relogin.click();
  await expect(dialog).toHaveCount(0);
  await page.getByLabel('密码',{exact:true}).fill('Synthetic-classification-password');
@@ -192,20 +213,46 @@ test('managed classification plan releases its dialog while locked and keeps sel
  await expect(second).toBeVisible();
  await expect(second).not.toBeChecked();
  await expect(page).toHaveURL(address);
- assert.deepEqual(commands,[]);
+ assert.equal(commands.length,0);
 
  await second.check();
- await dialog.getByRole('button',{name:'确认并提交'}).click();
+ const approval=Promise.withResolvers<void>();
+ const resume=page.getByRole('button',{name:'已完成登录，继续编辑',exact:true});
+ const recoverPlan=async(expectedCommands:number)=>{
+  failPlanRead=true;
+  const failed=page.waitForResponse(response=>response.url()===origin+planPath&&response.status()===503);
+  await resume.click();
+  await failed;
+  await expect(dialog.getByText('读取失败，请重新读取。',{exact:true})).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'重试同一请求'})).toHaveCount(0);
+  await expect(dialog.getByRole('button',{name:'关闭并稍后返回'})).toBeEnabled();
+  assert.equal(commands.length,expectedCommands);
+  failPlanRead=false;
+  await dialog.getByRole('button',{name:'读取结果'}).click();
+ };
+ try{
+  pendingApproval=approval.promise;
+  await dialog.getByRole('button',{name:'确认并提交'}).click();
+  await expect.poll(()=>commands.length).toBe(1);
+  await lock();
+  await expect(dialog).toHaveCount(0);
+ }finally{approval.resolve();pendingApproval=undefined;}
+ ownerAllowed=true;
+ await recoverPlan(1);
+ await expect(dialog.getByRole('button',{name:'提交已批准的分类'})).toBeVisible();
+ assert.equal(commands.length,1);
+ await dialog.getByRole('button',{name:'提交已批准的分类'}).click();
  await expect(dialog.getByText(/提交结果未确认/)).toBeVisible();
  assert.equal(commands.length,2);
  await lock();
  ownerAllowed=true;wrongSpace=true;
- const resume=page.getByRole('button',{name:'已完成登录，继续编辑',exact:true});
+ const rejectedBinding=page.waitForResponse(response=>response.url()===origin+'/api/platform/status'&&response.ok());
  await resume.click();
+ assert.equal((await (await rejectedBinding).json()).spaceId,'different-space');
  await expect(relogin).toBeVisible();
  await expect(dialog).toHaveCount(0);
  wrongSpace=false;
- await resume.click();
+ await recoverPlan(2);
  await expect(dialog.getByRole('button',{name:'重试同一请求'})).toBeVisible();
  await expect(dialog.getByRole('checkbox',{name:'合成分类甲'})).toBeDisabled();
  assert.equal(commands.length,2);
