@@ -31,6 +31,11 @@ const periodControls={
  week:{previous:'上周',next:'下周',date:'所在周日期'},
  day:{previous:'上一天',next:'下一天',date:'查看日期'},
 } as const;
+const statusReadHeadings={
+ unavailable:'暂时无法核对日程模块',
+ 'login-required':'请登录后查看日程',
+ denied:'当前账号无法查看日程',
+} as const;
 const errorText=(error:unknown)=>error instanceof Error?error.message:'操作未完成，请保留输入。';
 const scopeOf=(owner:CalendarBinding)=>JSON.stringify([owner.ownerId,owner.spaceId]);
 function initialZone(){
@@ -48,6 +53,7 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  const [rowEstimate,setRowEstimate]=useState(52);
  useEffect(()=>{if(typeof window.matchMedia!=='function')return;const media=window.matchMedia('(min-width:1024px) and (pointer:fine)');const update=()=>setRowEstimate(media.matches?40:52);update();media.addEventListener('change',update);return()=>media.removeEventListener('change',update);},[]);
  const [status,setStatus]=useState<PersonalCalendarStatus|null>(null),[snapshot,setSnapshot]=useState<{scope:string;requestKey:string;value:CalendarSnapshot}|null>(null),[view,setView]=useState<View>('calendar');
+ const [statusReadFailure,setStatusReadFailure]=useState<keyof typeof statusReadHeadings|null>(null);
  const [zone,setZone]=useState(initialZone),[day,setDay]=useState(()=>dateInCalendarZone(new Date().toISOString(),zone)),[search,setSearch]=useState(''),[kind,setKind]=useState('all');
  const [referenceNotice,setReferenceNotice]=useState<{scope:string;text:string}|null>(null);
  const [loadedReferences,setLoadedReferences]=useState<{scope:string;value:CalendarReferenceOptions}|null>(null);
@@ -73,7 +79,42 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  const canLeave=()=>!saving.current&&!pending&&(!editorRef.current||JSON.stringify(editorRef.current.fields)===editorRef.current.initial||window.confirm('放弃尚未保存的日程修改？'));
  useEffect(()=>{if(!navigationGuard)return;navigationGuard.current=canLeave;return()=>{navigationGuard.current=null;};});
  useEffect(()=>{const listener=(event:BeforeUnloadEvent)=>{if(dirty||busy||shownPending){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',listener);return()=>window.removeEventListener('beforeunload',listener);},[dirty,busy,shownPending]);
- async function refresh(){const token=++generation.current;let verifiedStatus=false;setError('');try{if(compose){await refreshComposer(token,compose);return;}const next=await readPersonalCalendarStatus(fetch);verifiedStatus=true;if(token!==generation.current)return;setStatus(next);if(!next.configured){setSnapshot(null);setPending(null);return;}const binding={ownerId:next.ownerId,spaceId:next.spaceId},nextScope=scopeOf(binding);if(statusRef.current?.configured&&scopeOf(statusRef.current)!==nextScope||editorRef.current&&editorRef.current.scope!==nextScope){setSnapshot(null);setEditor(null);setPending(null);}const recovery=readPersonalCalendarCommand(sessionStorage,binding);if(token!==generation.current)return;setPending(recovery);if(recovery&&!editorRef.current)setEditor({scope:nextScope,record:null,fields:structuredClone(recovery.body.fields),initial:''});const window=validateCalendarWindow({from:periodStart,to:period==='month'?shiftMonth(month,1):shiftCalendarDate(periodStart,period==='week'?7:1),timeZone:zone,search,calendarKind:kind,limit:100});const data=await readPersonalCalendarSnapshot(fetch,binding,window);if(token===generation.current)setSnapshot({scope:nextScope,requestKey,value:data});}catch(cause){if(token===generation.current){setError(errorText(cause));setSnapshot(null);if(!verifiedStatus||cause instanceof PersonalCalendarClientError&&(cause.status===401||cause.status===403)){setStatus({scope:'personal-calendar-v1',configured:false,writable:false,reason:cause instanceof PersonalCalendarClientError&&(cause.status===401||cause.status===403)?'请重新登录并核对当前私人空间。':'日程服务尚未开放或暂时无法读取。'});setPending(null);}}}}
+ async function refresh(){
+  const token=++generation.current;
+  let verifiedStatus=false;
+  setError('');
+  setStatusReadFailure(null);
+  try{
+   if(compose){await refreshComposer(token,compose);return;}
+   const next=await readPersonalCalendarStatus(fetch);
+   if(token!==generation.current)return;
+   verifiedStatus=true;
+   setStatus(next);
+   if(!next.configured){setSnapshot(null);setPending(null);return;}
+   const binding={ownerId:next.ownerId,spaceId:next.spaceId},nextScope=scopeOf(binding);
+   if(statusRef.current?.configured&&scopeOf(statusRef.current)!==nextScope||editorRef.current&&editorRef.current.scope!==nextScope){
+    setSnapshot(null);setEditor(null);setPending(null);
+   }
+   const recovery=readPersonalCalendarCommand(sessionStorage,binding);
+   if(token!==generation.current)return;
+   setPending(recovery);
+   if(recovery&&!editorRef.current)setEditor({scope:nextScope,record:null,fields:structuredClone(recovery.body.fields),initial:''});
+   const window=validateCalendarWindow({from:periodStart,to:period==='month'?shiftMonth(month,1):shiftCalendarDate(periodStart,period==='week'?7:1),
+    timeZone:zone,search,calendarKind:kind,limit:100});
+   const data=await readPersonalCalendarSnapshot(fetch,binding,window);
+   if(token===generation.current)setSnapshot({scope:nextScope,requestKey,value:data});
+  }catch(cause){
+   if(token!==generation.current)return;
+   setError(errorText(cause));
+   setSnapshot(null);
+   const httpStatus=cause instanceof PersonalCalendarClientError?cause.status:null;
+   if(!verifiedStatus||httpStatus===401||httpStatus===403){
+    setStatus(null);
+    setStatusReadFailure(httpStatus===401?'login-required':httpStatus===403?'denied':'unavailable');
+    setPending(null);
+   }
+  }
+ }
  async function refreshComposer(token:number,composer:CalendarComposer){
   setStatus(null);
   const next=await readPersonalCalendarStatus(fetch);
@@ -159,8 +200,9 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
   {!compose&&<>
   <div className={s.toolbar}>{'date' in controls?<label>{controls.date}<input type="date" value={day} disabled={blocked} onChange={event=>{if(/^\d{4}-\d{2}-\d{2}$/.test(event.target.value))setDay(event.target.value);}}/></label>:<label>月历月份<input type="month" value={month} disabled={blocked} onChange={event=>{if(/^\d{4}-\d{2}$/.test(event.target.value))setDay(event.target.value+'-01');}}/></label>}<Button type="button" variant="outline" disabled={blocked} onClick={()=>navigatePeriod(-1)}>{controls.previous}</Button><Button type="button" variant="outline" disabled={blocked||!today} onClick={()=>{if(today)setDay(today);}}>今天</Button><Button type="button" variant="outline" disabled={blocked} onClick={()=>navigatePeriod(1)}>{controls.next}</Button><label>查看时区<input aria-label="查看时区" value={zone} disabled={blocked} onChange={event=>setZone(event.target.value)}/></label><label className={s.search}>搜索<input type="search" value={search} disabled={blocked} onChange={event=>setSearch(event.target.value)} placeholder="名称或正文"/></label><label>类别<select aria-label="日程类别筛选" value={kind} disabled={blocked} onChange={event=>setKind(event.target.value)}><option value="all">全部类别</option>{Object.entries(labels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label><Button variant="outline" disabled={busy} onClick={()=>void refresh()}>重新读取</Button><Button disabled={!writable||blocked} onClick={()=>void open(null)}>新建日程</Button></div>
   {error&&<p role="alert" className={s.error}>{error}</p>}{message&&<p role="status">{message}</p>}
-  <AppleCalendarPreview key={JSON.stringify([month,zone,scope])} month={month} timeZone={zone}/>
-  {!status?<p role="status">正在核对日程模块…</p>:!status.configured?<div className={s.unavailable}><h2>个人日程尚未开放</h2><p>{status.reason??'共享存储与权限尚未就绪，当前没有读取或保存日程。'}</p></div>:<>
+  {status&&<AppleCalendarPreview key={JSON.stringify([month,zone,scope])} month={month} timeZone={zone}/>}
+  {statusReadFailure?<div className={s.unavailable}><h2>{statusReadHeadings[statusReadFailure]}</h2></div>:
+   !status?<p role="status">正在核对日程模块…</p>:!status.configured?<div className={s.unavailable}><h2>个人日程尚未开放</h2><p>{status.reason??'共享存储与权限尚未就绪，当前没有读取或保存日程。'}</p></div>:<>
    <div className={s.sourceLine} aria-label="日程来源">{status.sources.map(source=><span key={source.id}>{source.label}：{source.connected?source.readOnly?'只读':'可读写':'未连接'}</span>)}</div>
    <div className={s.views}><div role="group" aria-label="日程视图">{([['table','表格'],['calendar','月历'],['week','周历'],['day','日视图'],['life-stages','人生阶段']] as const).map(([value,label])=><Button variant="ghost" key={value} aria-pressed={view===value} onClick={()=>setView(value)}>{label}</Button>)}</div><span role="status">{shown?`${shown.total} 条 · 已完整读取`:'尚未完整读到记录'}</span></div>
    {shownPending&&<div className={s.pending} role="status"><p>保存结果尚未确认，原请求已保留。</p><Button variant="outline" disabled={busy||!writable} onClick={()=>void send(shownPending)}>重试原请求</Button>{conflict&&shownPending.path&&<Button variant="outline" disabled={busy} onClick={()=>void rebase()}>读取最新版本，保留草稿</Button>}</div>}
