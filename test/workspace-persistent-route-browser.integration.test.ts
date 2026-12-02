@@ -122,7 +122,32 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
   },nodes);
   const initialFrame=await capture();
   if(artifactDir)await page.screenshot({path:join(artifactDir,`${before?'before':'after'}-tasks-${width}.png`)});
-  const link=(await openNav()).getByRole('link',{name:/^(日记|记录)$/});
+  const taskNav=await openNav();
+  const link=taskNav.getByRole('link',{name:/^(日记|记录)$/});
+  if(!before){
+   for(const control of [taskNav.getByRole('button',{name:'待办',exact:true}),link]){
+    const longLabel=await control.evaluate(row=>{
+     const label=row.querySelector('span')!;
+     const icon=row.querySelector('svg')!;
+     const nav=row.closest('nav')!;
+     const original=label.textContent;
+     const initial=row.getBoundingClientRect();
+     const iconWidth=icon.getBoundingClientRect().width;
+     try{
+      label.textContent='用于验证侧栏不会横向滚动的超长中文导航标签'.repeat(3);
+      const bounds=row.getBoundingClientRect();
+      const style=getComputedStyle(label);
+      return {
+       sameRow:bounds.width===initial.width&&bounds.height===initial.height,
+       sameIcon:icon.getBoundingClientRect().width===iconWidth,
+       contained:nav.scrollWidth===nav.clientWidth&&label.getBoundingClientRect().right<=bounds.right,
+       truncated:label.scrollWidth>label.clientWidth&&style.overflowX==='hidden'&&style.textOverflow==='ellipsis',
+      };
+     }finally{label.textContent=original;}
+    });
+    assert.deepEqual(longLabel,{sameRow:true,sameIcon:true,contained:true,truncated:true},`long daily label at ${width}px: ${await control.getAttribute('aria-label')}`);
+   }
+  }
   await expect(link).toHaveAttribute('href','/personal/journal');
   await link.focus();
   const journalStart=performance.now();
