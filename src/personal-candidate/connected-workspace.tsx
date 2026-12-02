@@ -36,6 +36,7 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
  const cellDrafts=useRef(new TaskCellDraftMemory()).current;
  const[snapshot,setSnapshot]=useState<ControllerSnapshot>({state:{status:'unknown'},access:{authenticated:null,writable:null,loginAllowed:null},pendingTaskIds:[],mutationError:null,uncertain:false,saving:false,undoDeadline:null});
  const[editor,setEditor]=useState<EditorContext|null>(null),initialOpened=useRef(false),returnFocus=useRef<HTMLElement|null>(null);
+ const closedInPlaceEditor=useRef<EditorContext|null>(null);
  const[batchBinding,setBatchBinding]=useState<PersonalBinding|null>(null);
  const restoredBatchScope=useRef<string|null>(null);
  const [dismissedTaskId,setDismissedTaskId]=useState<string|null>(null);
@@ -86,6 +87,7 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
    if(editorCloseGuard.current?.()===false||batchCloseGuard.current?.()===false)return false;
    setBatchBinding(null);
   }else if(!beforeNavigate())return false;
+  closedInPlaceEditor.current=null;
   returnFocus.current=trigger??(document.activeElement as HTMLElement|null);
   setEditor({target:next,binding,singleCreate,inPlaceDetail,initialFields,onSaved});
   return true;
@@ -94,8 +96,23 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
   const current=controller.current?.getEditorBinding();
   return ownerVerified===true&&!!current&&sameBinding(binding,current)&&open({mode:'create'},trigger??undefined,true,fields,onSaved);
  });
- const restoreFocus=()=>{if(returnFocus.current?.isConnected)returnFocus.current.focus({preventScroll:true});};
- const close=()=>{setEditor(null);if(!editor?.singleCreate)queueMicrotask(restoreFocus);};
+ const restoreFocus=()=>{
+  const trigger=returnFocus.current;
+  if(!editor?.inPlaceDetail){if(trigger?.isConnected)trigger.focus({preventScroll:true});return;}
+  // The dialog closes after the filtered list has rendered the verified write.
+  if(closedInPlaceEditor.current!==editor)return;
+  closedInPlaceEditor.current=null;
+  const currentBinding=controller.current?.getEditorBinding();
+  if(!currentBinding||!sameBinding(editor.binding,currentBinding))return;
+  const target=trigger?.isConnected&&trigger.getClientRects().length
+   ?trigger:document.querySelector<HTMLInputElement>('#personal-main [data-task-detail-focus-fallback]');
+  if(target?.getClientRects().length)target.focus({preventScroll:true});
+ };
+ const close=()=>{
+  if(editor?.inPlaceDetail)closedInPlaceEditor.current=editor;
+  else if(!editor?.singleCreate)queueMicrotask(restoreFocus);
+  setEditor(null);
+ };
  const save=async(task:TaskIdentity|null,fields:PersonalEditorFields)=>{if(!commandStorage.current)return null;const saved=await controller.current?.saveTask(task,fields)??null;if(saved){cellDrafts.confirm(saved);editor?.onSaved?.();}return saved;};
  const retry=async()=>{const saved=await controller.current?.retry()??null;if(saved){cellDrafts.confirm(saved);editor?.onSaved?.();}return saved;};
  const getTaskFields=(task:TaskIdentity)=>{

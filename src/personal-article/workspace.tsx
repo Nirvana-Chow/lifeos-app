@@ -1,6 +1,6 @@
 'use client';
 
-import {useEffect,useLayoutEffect,useRef,useState} from 'react';
+import {useEffect,useLayoutEffect,useRef,useState,type RefObject} from 'react';
 import {makePersonalCommand,PersonalMutationSession,type PersonalBinding,type PersonalState} from '../personal-candidate/client';
 import {ownerRecord} from '../personal-candidate/record-model';
 import {useOwnerPageVerification} from '../personal-candidate/privacy';
@@ -81,7 +81,7 @@ function ArticleReader({reading,canEdit,onEdit}:{reading:Reading;canEdit:boolean
   </article>;
 }
 
-export function ArticleWorkspace(){
+export function ArticleWorkspace({embedded=false,navigationGuard}:{embedded?:boolean;navigationGuard?:RefObject<(()=>boolean)|null>}={}){
   const ownerVerified=useOwnerPageVerification();
   const deviceSessionActive=useDeviceSessionActive();
   const verified=ownerVerified===true&&deviceSessionActive;
@@ -197,6 +197,12 @@ export function ArticleWorkspace(){
     cancelAutosave();
     return true;
   }
+  useLayoutEffect(()=>{
+    if(!navigationGuard)return;
+    const guard=()=>session.current?.getSnapshot().phase!=='uncertain'&&mayLeave();
+    navigationGuard.current=guard;
+    return()=>{if(navigationGuard.current===guard)navigationGuard.current=null;};
+  });
   function edit(baseline:PublicEntry|null){
     resetAutosave();
     const fields=baseline?present(baseline):newFields();
@@ -370,7 +376,7 @@ export function ArticleWorkspace(){
   const recovery=mutation?.phase==='uncertain'&&mutation.pending?.type==='article'&&access?.writable&&
     <Button type="button" variant="outline" disabled={busy} onClick={()=>void save('retry')}>重试原保存请求</Button>;
   const content=<div ref={dialogRoot} className={s.page}>
-    <div className={s.heading}><h1>文章</h1><Button type="button" disabled={!canEdit} onClick={()=>edit(null)}>新建文章</Button></div>
+    <div className={s.heading}>{embedded?<h2>长文笔记</h2>:<h1>文章</h1>}<Button type="button" disabled={!canEdit} onClick={()=>edit(null)}>新建文章</Button></div>
     {loading&&<p role="status">正在读取文章…</p>}
     {notice&&<p role="status">{notice}</p>}
     {!editor&&error&&<div className={s.feedback}><p role="alert">{error}</p>{!access&&<Button variant="outline" onClick={()=>setRetryLoad(value=>value+1)}>重新核对</Button>}</div>}
@@ -438,6 +444,7 @@ export function ArticleWorkspace(){
       </DialogContent>
     </Dialog>}
   </div>;
+  if(embedded)return content;
   return <LifeOSWorkspace desktopNavigation state={{status:'unknown'}} access={{authenticated:true,writable:null,loginAllowed:true}}
     contentPage={{wide:true,title:'文章',content}} onBeforeNavigate={mayLeave}/>;
 }

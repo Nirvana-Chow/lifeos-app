@@ -8,6 +8,7 @@ import type {SimilarDayInput,SimilarDayRecord} from './similar-days.ts';
 export type JournalBinding={ownerId:string;spaceId:string};
 export type JournalReference={id:string;sourceId:string;revision:number};
 export type JournalHistoryRow=RecordFields&JournalReference&{href:string};
+export type JournalTagGroup=JournalReference&{title:string;rows:JournalHistoryRow[]};
 export type JournalHistory=ReturnType<typeof projectJournalHistory>;
 type Fetcher=(input:RequestInfo|URL,init?:RequestInit)=>Promise<Response>;
 const base='/api/platform/personal/';
@@ -15,7 +16,7 @@ const invalid=():never=>{throw Error('日记读取未能完整核对，请重新
 const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const bindingKey=(binding:JournalBinding)=>JSON.stringify([binding.ownerId,binding.spaceId]);
 export class JournalAccessError extends Error {
- readonly kind:'binding-invalid'|'topic-denied';
+ readonly kind:'binding-invalid'|'topic-denied'|'topic-stale';
  constructor(kind:JournalAccessError['kind'],message:string){
   super(message);
   this.kind=kind;
@@ -57,10 +58,28 @@ export async function verifyJournalTopics(fetcher:Fetcher,expected:JournalBindin
  if(bindingKey(binding)!==bindingKey(expected))throw new JournalAccessError('binding-invalid','本人空间已变化，请重新读取。');
  return canReadTopics;
 }
+async function readJournalTopicSnapshot(fetcher:Fetcher,spaceId:string,signal?:AbortSignal){
+ const value=await read(fetcher,'topic/snapshot',signal);
+ if(value.scope!=='full-current-snapshot'||value.truncated!==false||!Array.isArray(value.items)||
+  value.items.length>10000||value.total!==value.items.length)return invalid();
+ const checked=value.items.map(entry=>ownerRecord(entry,'topic',spaceId));
+ if(new Set(checked.map(entry=>entry.id)).size!==checked.length)return invalid();
+ return checked;
+}
+const topicMatches=(topic:PublicEntry|undefined,pin:JournalReference)=>topic?.id===pin.id&&topic.source.id===pin.sourceId&&topic.revision===pin.revision;
+export async function rereadJournalTags(fetcher:Fetcher,expected:JournalBinding,groups:JournalTagGroup[],signal?:AbortSignal){
+ if(!await verifyJournalTopics(fetcher,expected,signal))return null;
+ if(!groups.length)return groups;
+ const latest=await readJournalTopicSnapshot(fetcher,expected.spaceId,signal);
+ if(!await verifyJournalTopics(fetcher,expected,signal))return null;
+ const topics=new Map(latest.map(topic=>[topic.id,topic]));
+ return groups.filter(group=>topicMatches(topics.get(group.id),group));
+}
 const pins=(row:JournalHistoryRow)=>row.personal?.type==='journal'?row.personal.links.topics:[];
 const memoNames=new Set<string>(memoTopicNames);
 function recordSources(history:JournalHistory,topics:PublicEntry[],collectSimilarDays:boolean){
  const byId=new Map(topics.map(topic=>[topic.id,topic]));
+ const tags=new Map<string,JournalTagGroup>();
  const diary:JournalHistoryRow[]=[],memos:JournalHistoryRow[]=[],unclassified:JournalHistoryRow[]=[];
  const matchRecords:SimilarDayRecord[]=[];
  const uncheckedDates=new Set<string>();
@@ -71,6 +90,9 @@ function recordSources(history:JournalHistory,topics:PublicEntry[],collectSimila
    const topic=byId.get(pin.id);
    if(!topic||topic.source.id!==pin.sourceId||topic.revision!==pin.revision){unknown=true;continue;}
    const title=recordFields(topic,'topic').title;
+   const group=tags.get(topic.id);
+   if(group)group.rows.push(row);
+   else tags.set(topic.id,{...pin,title,rows:[row]});
    if(memoNames.has(title))memo=true;
    else if(collectSimilarDays)matchTopics.push({id:topic.id,title});
   }
@@ -85,7 +107,8 @@ function recordSources(history:JournalHistory,topics:PublicEntry[],collectSimila
   const href='/personal/activity/source?'+new URLSearchParams({record:id,source:sourceId,revision:String(revision),date:occurredOn});
   matchRecords.push({id,sourceId,revision,title,href,date:occurredOn,source:memo?'memos':'diary',topics:matchTopics});
  }
- return {sources:{diary:historyOf(diary,history.observedAt),memos:historyOf(memos,history.observedAt),unclassified},matchRecords,uncheckedDates};
+ return {sources:{diary:historyOf(diary,history.observedAt),memos:historyOf(memos,history.observedAt),unclassified},matchRecords,uncheckedDates,
+  tags:[...tags.values()].sort((a,b)=>a.title.localeCompare(b.title,'zh')||a.id.localeCompare(b.id))};
 }
 export async function readJournalHistory(fetcher:Fetcher=fetch,{includeRecordedTimes=false,includeSimilarDays=false}={}){
  const {binding:before,canReadTopics}=await journalAccess(fetcher),snapshot=await read(fetcher,'journal/snapshot');
@@ -96,36 +119,37 @@ export async function readJournalHistory(fetcher:Fetcher=fetch,{includeRecordedT
  let topics:PublicEntry[]|null=[];
  if(canReadTopics&&history.rows.some(row=>pins(row).length)){
   topics=null;
-  try{
-   const value=await read(fetcher,'topic/snapshot');
-   if(value.scope==='full-current-snapshot'&&value.truncated===false&&Array.isArray(value.items)&&value.items.length<=10000&&value.total===value.items.length){
-    const checked=value.items.map(entry=>ownerRecord(entry,'topic',before.spaceId));
-    if(new Set(checked.map(entry=>entry.id)).size===checked.length)topics=checked;
-   }
-  }catch{/* Records with unchecked topic pins retain an unknown category. */}
+  try{topics=await readJournalTopicSnapshot(fetcher,before.spaceId);}
+  catch{/* Records with unchecked topic pins retain an unknown category. */}
  }
  const {binding:after,canReadTopics:topicsStillAllowed}=await journalAccess(fetcher);
  if(bindingKey(before)!==bindingKey(after))throw Error('本人空间已变化，请重新读取。');
  const mayMatch=canReadTopics&&topicsStillAllowed;
- const {sources,matchRecords,uncheckedDates}=recordSources(history,topicsStillAllowed?topics??[]:[],includeSimilarDays&&mayMatch);
+ const {sources,matchRecords,uncheckedDates,tags}=recordSources(history,mayMatch?topics??[]:[],includeSimilarDays&&mayMatch);
  let similarDays:SimilarDayInput|null=null;
  if(includeSimilarDays){
   if(!mayMatch)similarDays={state:'unauthorized'};
   else if(topics===null)similarDays={state:'unknown'};
   else similarDays={state:'ready',asOf:history.today,records:matchRecords,uncheckedDates};
  }
- return {binding:after,history,sources,similarDays,
+ return {binding:after,history,sources,similarDays,tagGroups:mayMatch&&topics!==null?tags:null,
   ...(includeRecordedTimes&&{recordedAtById:new Map(entries.map(entry=>[entry.id,entry.createdAt]))}),
  };
 }
 export type JournalOriginal={entry:PublicEntry;current:RecordFields;original:RecordFields;history:PublicEntry[];historyTruncated:boolean;topicAccessVerified:boolean};
-export async function readJournalOriginal(fetcher:Fetcher,id:string,expected:JournalBinding,reference?:JournalReference,{requireTopicAccess=false}={}):Promise<JournalOriginal>{
+export async function readJournalOriginal(fetcher:Fetcher,id:string,expected:JournalBinding,reference?:JournalReference,
+ {requireTopicAccess=false,topic}: {requireTopicAccess?:boolean;topic?:JournalReference}={}):Promise<JournalOriginal>{
  async function verifyAccess(){
   const canReadTopics=await verifyJournalTopics(fetcher,expected);
-  if(requireTopicAccess&&!canReadTopics)throw new JournalAccessError('topic-denied','关联主题读取权限已变化，请重新读取历史。');
+  if((requireTopicAccess||topic)&&!canReadTopics)throw new JournalAccessError('topic-denied','关联主题读取权限已变化，请重新读取历史。');
   return canReadTopics;
  }
  validateId(id);const topicsBefore=await verifyAccess();
+ if(topic){
+  const current=await read(fetcher,'topic/'+validateId(topic.id));
+  if(!topicMatches(ownerRecord(current.entry,'topic',expected.spaceId),topic))
+   throw new JournalAccessError('topic-stale','标签已变化，请重新读取历史。');
+ }
  const value=await read(fetcher,'journal/'+id),entry=ownerRecord(value.entry,'journal',expected.spaceId);
  if(entry.id!==id)return invalid();
  if(reference&&(reference.id!==entry.id||reference.sourceId!==entry.source.id||reference.revision!==entry.revision))throw Error('日记来源或版本已变化，请重新读取历史。');

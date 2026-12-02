@@ -1,29 +1,66 @@
 'use client';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {useSearchParams} from 'next/navigation';
-import {useCallback,useRef} from 'react';
+import {useCallback,useEffect,useLayoutEffect,useRef,useState,type RefObject} from 'react';
 import {useActiveContentGuard} from '../personal-candidate/workspace-route-context';
-import {PrivacyBoundary} from '../personal-candidate/privacy';
+import {PrivacyBoundary,useOwnerPageVerification} from '../personal-candidate/privacy';
 import {LifeOSWorkspace} from '../ui-review/workspace';
+import {useOwnerModules} from '../ui-review/owner-module-navigation';
+import {Button} from '../ui-review/ui/button';
+import {useDeviceSessionActive} from '../session-duration/guard';
 import {PersonalRecordWorkbench} from '../personal-candidate/record-workbench';
 import {JournalHistoryPanel} from './history-panel';
 import s from './history.module.css';
 
-/** Compose the journal-only read projection around the existing authoritative editor. */
-export function JournalRecordPage({protect=false}:{protect?:boolean}={}){
+const LongNotes=dynamic(()=>import('../personal-article/workspace').then(module=>module.ArticleWorkspace),{
+ loading:()=> <p role="status">正在打开长文笔记…</p>,
+});
+
+function RecordsContent({guard,mayLeave}:{guard:RefObject<(()=>boolean)|null>;mayLeave:()=>boolean}){
  const query=useSearchParams();
  const composeThought=query.get('compose')==='thought'&&!query.has('record');
+ const ownerVerified=useOwnerPageVerification();
+ const deviceActive=useDeviceSessionActive();
+ const {links}=useOwnerModules(ownerVerified===true&&deviceActive,null);
+ const articleAvailable=links.some(link=>link.id==='article');
+ const [notesOpen,setNotesOpen]=useState(false);
+ const journalGuard=useRef<(()=>boolean)|null>(null);
+ const notesGuard=useRef<(()=>boolean)|null>(null);
+ const selectedGuard=notesOpen?notesGuard:journalGuard;
+ useLayoutEffect(()=>{
+  const leave=()=>selectedGuard.current?.()!==false;
+  guard.current=leave;
+  return()=>{if(guard.current===leave)guard.current=null;};
+ },[guard,selectedGuard]);
  const consumeThoughtLink=useCallback(()=>{
   const url=new URL(window.location.href);
   url.searchParams.delete('compose');
   window.history.replaceState(window.history.state,'',url.pathname+url.search+url.hash);
  },[]);
+ useEffect(()=>{
+  if(composeThought&&notesOpen&&mayLeave())setNotesOpen(false);
+ },[composeThought,notesOpen,mayLeave]);
+ function selectNotes(open:boolean){
+  if(notesOpen!==open&&mayLeave())setNotesOpen(open);
+ }
+ return <div className={s.page}>
+  {(articleAvailable||notesOpen)&&<div role="group" aria-label="记录内容">
+   <Button variant={notesOpen?'ghost':'secondary'} type="button" aria-pressed={!notesOpen} onClick={()=>selectNotes(false)}>日记与思考</Button>
+   <Button variant={notesOpen?'secondary':'ghost'} type="button" aria-pressed={notesOpen}
+     disabled={!articleAvailable||composeThought} onClick={()=>selectNotes(true)}>长文笔记</Button>
+  </div>}
+  {notesOpen?<LongNotes embedded navigationGuard={notesGuard}/>:
+   <JournalHistoryPanel onBeforeOpen={mayLeave} renderEditor={(onSaved,journalDay)=><PersonalRecordWorkbench type="journal" navigationGuard={journalGuard} writeJournal journalDay={journalDay} onJournalSaved={onSaved} composeThought={composeThought} onThoughtLaunch={consumeThoughtLink}/>} activityLink={<Link href="/personal/activity" onNavigate={event=>{if(!mayLeave())event.preventDefault();}}>查看每日活动 · 记录与开发</Link>}/>}
+ </div>;
+}
+
+/** Records shares one navigation boundary across the current editors. */
+export function JournalRecordPage({protect=false}:{protect?:boolean}={}){
  const guard=useRef<(()=>boolean)|null>(null);
  const mayLeave=useCallback(()=>guard.current?.()!==false,[]);
  const embedded=useActiveContentGuard(mayLeave);
- const content=<div className={s.page}>
-  <JournalHistoryPanel onBeforeOpen={mayLeave} renderEditor={(onSaved,journalDay)=><PersonalRecordWorkbench type="journal" navigationGuard={guard} writeJournal journalDay={journalDay} onJournalSaved={onSaved} composeThought={composeThought} onThoughtLaunch={consumeThoughtLink}/>} activityLink={<Link href="/personal/activity" onNavigate={event=>{if(!mayLeave())event.preventDefault();}}>查看每日活动 · 记录与开发</Link>}/>
- </div>;
+ const content=<RecordsContent guard={guard} mayLeave={mayLeave}/>;
  if(embedded)return content;
  const legacy=<LifeOSWorkspace desktopNavigation state={{status:'unknown'}} access={{authenticated:true,writable:null,loginAllowed:true}} contentPage={{wide:true,title:'记录',content}} onBeforeNavigate={mayLeave}/>;
  return protect?<PrivacyBoundary>{legacy}</PrivacyBoundary>:legacy;

@@ -11,9 +11,9 @@ export function topicFixture(number:number,title:string):PublicEntry {
  const fields={title,text:'',occurredOn:null,personal:{type:'topic' as const}};
  return {...row,draft:{...fields,disposition:'reference'},source:{...row.source,original:{marker:'personal-manual-v1',spaceId:journalStatus.spaceId,type:'topic',input:{spaceId:journalStatus.spaceId,confirmed:true,fields}}}};
 }
-export function journalWithTopic(row:PublicEntry,topic:PublicEntry):PublicEntry {
+export function journalWithTopic(row:PublicEntry,...topics:PublicEntry[]):PublicEntry {
  if(!("disposition" in row.draft))throw Error("Expected a journal fixture");
- const {id,revision,source:{id:sourceId}}=topic;
- const draft={...row.draft,personal:{type:'journal' as const,links:{project:null,domain:null,people:[],topics:[{id,revision,sourceId}]} }};
+ const pins=topics.map(({id,revision,source:{id:sourceId}})=>({id,revision,sourceId}));
+ const draft={...row.draft,personal:{type:'journal' as const,links:{project:null,domain:null,people:[],topics:pins} }};
  return {...row,draft};
 }
