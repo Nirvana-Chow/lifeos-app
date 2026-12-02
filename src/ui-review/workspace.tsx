@@ -1070,6 +1070,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
                   <Search size={17} />
                   <Input
                     aria-label="搜索待办"
+                    data-task-detail-focus-fallback
                     placeholder="搜索待办"
                     value={filter.query}
                     onChange={(event) =>
