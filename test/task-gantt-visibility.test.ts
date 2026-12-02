@@ -34,6 +34,18 @@ test('undated and one-ended todos keep individual detail actions without interva
  for(const id of ['none','start','end'])assert.match(html,new RegExp('data-open-id="'+id+'"'));
  assert.match(html,/2030-11-04/);assert.match(html,/2030-11-07/);assert.doesNotMatch(html,/data-gantt-bar|data-gantt-milestone/);
 });
+test('deadline milestones retain one saved planning endpoint without drawing an interval',()=>{
+ const html=render([
+  {id:'start',title:'Start and deadline',plannedStartOn:'2030-11-04',dueOn:'2030-11-08'},
+  {id:'end',title:'End and deadline',plannedEndOn:'2030-11-06',dueOn:'2030-11-09'},
+ ]);
+ assert.equal((html.match(/data-gantt-milestone=/g)??[]).length,2);
+ assert.doesNotMatch(html,/data-gantt-bar/);
+ for(const id of ['start','end'])assert.equal((html.match(new RegExp('data-open-id="'+id+'"','g'))??[]).length,1);
+ assert.match(html,/计划开始 2030-11-04 · 未填计划结束/);
+ assert.match(html,/计划结束 2030-11-06 · 未填计划开始/);
+ assert.doesNotMatch(html,/<time[^>]+data-position[^>]*>2030-11-0[46]<\/time>/);
+});
 test('complete saved intervals remain the only bars and due-only records do not distort their scale',()=>{
  const html=render([{id:'range',title:'Planned',plannedStartOn:'2030-11-06',plannedEndOn:'2030-11-10'},{id:'due',title:'Due',dueOn:'2031-04-01'}]);
  assert.equal((html.match(/data-gantt-bar=/g)??[]).length,1);assert.equal((html.match(/data-gantt-milestone=/g)??[]).length,1);

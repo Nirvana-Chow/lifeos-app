@@ -43,6 +43,8 @@ test('OPT-IN task and project Gantt share their axis and keep titles visible on 
    entry(3,'todo','合成未排期待办',{plannedStartOn:'2030-11-03'}),
    entry(4,'project',title,dates),
    entry(5,'project','合成未排期项目',{}),
+   entry(6,'todo','合成仅有计划开始',{plannedStartOn:'2030-11-04',dueOn:'2030-12-08'}),
+   entry(7,'todo','合成仅有计划结束',{plannedEndOn:'2030-11-06',dueOn:'2030-12-10'}),
   ];
   const fixture = {scope:'full-current-snapshot',truncated:false,total:rows.length,items:rows,today:'2030-11-01',observedAt:'2030-11-01T00:00:00Z'};
   assert.equal(workspaceData(fixture,spaceId,fixture.today).data.projects.length,2);
@@ -57,7 +59,8 @@ test('OPT-IN task and project Gantt share their axis and keep titles visible on 
    if(url.pathname==='/api/platform/personal/availability')return route.fulfill({json:{configured:true,loginAllowed:true,https:false,transport:'ssh-loopback',origin,writable:false}});
    if(url.pathname==='/api/platform/personal/status')return route.fulfill({json:{scope:'personal-manual-candidate',ownerId,spaceId,storageVerified:true,allowedTypes:['todo','journal','project','domain','topic'],writable:false}});
    if(url.pathname==='/api/platform/personal/todo/workspace-snapshot')return route.fulfill({json:{scope:'task-workspace-current-snapshot',access:{scope:'personal-manual-candidate',ownerId,spaceId,storageVerified:true,writable:false,allowedTypes:['todo','journal','project','domain','topic']},truncated:false,total:rows.length,items:rows,today:url.searchParams.get('today'),observedAt:'2030-11-01T00:00:00Z'}});
-   if(url.pathname==='/api/platform/personal/todo/'+uuid(1))return route.fulfill({json:{entry:rows[0]}});
+   const task=rows.find(item=>item.kind==='todo'&&url.pathname==='/api/platform/personal/todo/'+item.id);
+   if(task)return route.fulfill({json:{entry:task}});
    if(url.pathname==='/api/platform/personal/todo/'+uuid(1)+'/history')return route.fulfill({json:{items:[rows[0]],truncated:false}});
    return route.fulfill({status:404,json:{error:{code:'NOT_FOUND'}}});
   });
@@ -104,7 +107,7 @@ test('OPT-IN task and project Gantt share their axis and keep titles visible on 
     await viewport.evaluate(node=>{node.scrollLeft=0;});
    }
    await expect(gantt.locator('[data-gantt-bar]')).toHaveCount(1);
-   await expect(gantt.locator('[data-gantt-milestone]')).toHaveCount(label==='待办'?1:0);
+   await expect(gantt.locator('[data-gantt-milestone]')).toHaveCount(label==='待办'?3:0);
    if(label==='待办'){
     await expect(gantt.getByText('合成未排期待办',{exact:true})).toBeVisible();
     const button=row.getByRole('button',{name:'查看待办 '+title,exact:true});
@@ -112,6 +115,43 @@ test('OPT-IN task and project Gantt share their axis and keep titles visible on 
     await expect(page.getByRole('dialog',{name:'待办详情',exact:true}).getByRole('heading',{name:title,exact:true})).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(button).toBeFocused();
+    const checkDeadlines=async(openDetails:boolean)=>{
+     const dueOnly=gantt.locator('[data-gantt-record="'+uuid(2)+'"]');
+     await expect(dueOnly.getByRole('img',{name:'截止 2030-12-06',exact:true})).toBeVisible();
+     await expect(dueOnly).not.toContainText('计划开始');
+     await expect(dueOnly).not.toContainText('计划结束');
+     const partialRows=[
+      {id:6,title:'合成仅有计划开始',detail:'计划开始 2030-11-04 · 未填计划结束',due:'2030-12-08',start:'2030-11-04',end:''},
+      {id:7,title:'合成仅有计划结束',detail:'计划结束 2030-11-06 · 未填计划开始',due:'2030-12-10',start:'',end:'2030-11-06'},
+     ];
+     for(const partial of partialRows){
+      const partialRow=gantt.locator('[data-gantt-record="'+uuid(partial.id)+'"]');
+      await expect(partialRow).toHaveCount(1);
+      await expect(partialRow.getByText(partial.detail,{exact:true})).toBeVisible();
+      await expect(partialRow.getByRole('img',{name:'截止 '+partial.due,exact:true})).toBeVisible();
+      await expect(partialRow.locator('[data-gantt-milestone]')).toHaveCount(1);
+      await expect(partialRow.locator('[data-gantt-bar]')).toHaveCount(0);
+      if(openDetails){
+       const details=partialRow.getByRole('button',{name:'查看待办 '+partial.title,exact:true});
+       await details.click();
+       const dialog=page.getByRole('dialog',{name:'待办详情',exact:true});
+       await expect(dialog.getByRole('heading',{name:partial.title,exact:true})).toBeVisible();
+       const valueOf=(label:string)=>dialog.getByRole('term').filter({hasText:label}).locator('xpath=following-sibling::dd[1]');
+       await expect(valueOf('计划开始')).toHaveText(partial.start||'未设置');
+       await expect(valueOf('计划结束')).toHaveText(partial.end||'未设置');
+       await expect(page).toHaveURL(origin+path);
+       await page.keyboard.press('Escape');
+       await expect(dialog).toHaveCount(0);
+      }
+     }
+    };
+    await checkDeadlines(true);
+    if(theme==='light'){
+     await page.reload({waitUntil:'domcontentloaded'});
+     await expect(page.locator('[data-task-grid="reui"]')).toBeVisible();
+     await switcher.getByRole('button',{name:'甘特',exact:true}).click();
+     await checkDeadlines(false);
+    }
    }else{
     const link=row.getByRole('link',{name:title,exact:true});
     const href='/personal/edit?type=project&id='+uuid(4);

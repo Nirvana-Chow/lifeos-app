@@ -76,14 +76,20 @@ export function TaskProjectGantt<T extends Row>({ label, rows, partial, onShowTa
         )}
       </section>}
       {deadlines.scheduled.length > 0 && <section className={styles.timeline} aria-label="待办截止日期">
-        <h3>仅截止日期 · {deadlines.scheduled.length} 项待办</h3>
+        <h3>截止日期 · {deadlines.scheduled.length} 项待办</h3>
         <TimelineScale first={deadlines.minOn} last={deadlines.maxOn} />
         {deadlines.scheduled.map(({ item, startOn, left }) =>
           <article className={styles.row} key={item.id} data-gantt-record={item.id}>
             <div className={styles.label}>{renderTitle(item)}</div>
-            <div className={styles.track} role="img" aria-label={`截止 ${startOn}`}>
-              <span data-gantt-milestone="" className={styles.milestone} style={{ left: `${left}%` }} />
-              <span className={styles.dates}>截止 <time dateTime={startOn}>{startOn}</time></span>
+            <div>
+              <div className={styles.track} role="img" aria-label={`截止 ${startOn}`}>
+                <span data-gantt-milestone="" className={styles.milestone} style={{ left: `${left}%` }} />
+                <span className={styles.dates}>截止 <time dateTime={startOn}>{startOn}</time></span>
+              </div>
+              {item.plannedStartOn && !item.plannedEndOn &&
+                <div className={styles.metadata}>计划开始 {item.plannedStartOn} · 未填计划结束</div>}
+              {item.plannedEndOn && !item.plannedStartOn &&
+                <div className={styles.metadata}>计划结束 {item.plannedEndOn} · 未填计划开始</div>}
             </div>
           </article>
         )}
