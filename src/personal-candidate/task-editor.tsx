@@ -43,6 +43,7 @@ type TaskEditorProps={
  onBatch?:()=>void;
  onRestoreFocus?:()=>void;
  inPlaceDetail?:boolean;
+ initialFields?:PersonalEditorFields;
  LabelSuggestionAction?:TaskLabelSuggestionAction;
 };
 function confirmClose(busy:boolean,dirty:boolean){
@@ -50,14 +51,14 @@ function confirmClose(busy:boolean,dirty:boolean){
 }
 export function TaskEditor({
  target,entry,spaceId,relations,writable,saving,uncertain,error,onSave,onClose,onRetry,onStopWaiting,
- concealed=false,closeGuard,onBatch,onRestoreFocus,inPlaceDetail=false,LabelSuggestionAction,
+ concealed=false,closeGuard,onBatch,onRestoreFocus,inPlaceDetail=false,initialFields,LabelSuggestionAction,
 }:TaskEditorProps){
  const [openingEdit]=useState(()=>{
   if(concealed||target.mode!=='edit'||!entry||!spaceId||
    entry.id!==target.task.id||entry.revision!==target.task.revision)return null;
   return {task:target.task,fields:editorFromEntry(entry,spaceId).fields};
  });
- const initial=useRef<PersonalEditorFields>(openingEdit?.fields??empty);
+ const initial=useRef<PersonalEditorFields>(openingEdit?.fields??(target.mode==='create' ? initialFields : undefined)??empty);
  const submitted=useRef<PersonalEditorFields|null>(null);
  const approvedDocumentLeave=useRef(false);
  const closeButton=useRef<HTMLButtonElement>(null);

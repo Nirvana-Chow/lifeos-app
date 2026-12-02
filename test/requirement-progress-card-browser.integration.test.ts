@@ -248,7 +248,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  };
  await openRequirementsFromSettings();
  await expect(counts.getByRole('button',{name:'总需求 7',exact:true})).toBeVisible();
- await expect(counts.getByRole('button',{name:'未完成 6',exact:true})).toBeVisible();
+ await expect(counts.getByRole('button',{name:'未完成 5',exact:true})).toBeVisible();
  holdSnapshot=true;
  const refreshing=page.waitForRequest(request=>new URL(request.url()).pathname.endsWith('/requirements/snapshot'));
  try{
@@ -266,7 +266,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  for(const invalid of ['truncated','wrong-space','disabled','denied'] as const){
   mode='ok';
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
-  await expect(counts.getByRole('button',{name:'已完成 1',exact:true})).toBeVisible();
+  await expect(counts.getByRole('button',{name:'已完成 2',exact:true})).toBeVisible();
   const before: number = reads;
   mode=invalid;
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
@@ -283,12 +283,12 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  mode='ok';
  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
  await expect(pool.getByRole('button',{name:'总需求 7',exact:true})).toBeVisible();
- await expect(pool.getByRole('button',{name:'未完成 6',exact:true})).toBeVisible();
- await pool.getByRole('button',{name:'已完成 1',exact:true}).click();
+ await expect(pool.getByRole('button',{name:'未完成 5',exact:true})).toBeVisible();
+ await pool.getByRole('button',{name:'已完成 2',exact:true}).click();
  const summaryRows=pool.getByRole('list',{name:'需求清单'}).getByRole('listitem');
- await expect(summaryRows).toHaveCount(1);
- const completedRow=summaryRows.first();
- await expect(completedRow.getByRole('button',{name:'Synthetic private requirement 6',exact:true})).toBeVisible();
+ await expect(summaryRows).toHaveCount(2);
+ const completedRow=summaryRows.filter({has:page.getByRole('button',{name:'Synthetic private requirement 3',exact:true})});
+ await expect(completedRow.getByRole('button',{name:'Synthetic private requirement 3',exact:true})).toBeVisible();
  await expect(completedRow.getByText('已完成',{exact:true})).toBeVisible();
  await expect(completedRow.getByRole('link',{name:'打开正式站结果',exact:true})).toHaveAttribute('href',production.resultHref);
  await expect(completedRow.locator('time')).toHaveAttribute('datetime',production.at);
@@ -296,9 +296,10 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  const range=pool.getByLabel('显示范围',{exact:true});
  const row=(index:number)=>pool.getByRole('button',{name:new RegExp('查看需求 .* Synthetic private requirement '+index+'$')});
  await expect(range).toHaveValue('pending');
- await expect(pool.getByText('6 / 7 项',{exact:true})).toBeVisible();
- for(const index of [0,3,4,5])await expect(row(index)).toBeVisible();
- await expect(row(6)).toHaveCount(0);
+ await expect(pool.getByText('5 / 7 项',{exact:true})).toBeVisible();
+ for(const index of [0,1,2,4,6])await expect(row(index)).toBeVisible();
+ await expect(row(3)).toHaveCount(0);
+ await expect(row(5)).toHaveCount(0);
  const workflowFilter=pool.getByRole('combobox',{name:'推进状态',exact:true});
  await range.selectOption('all');
  for(const [state,indices] of [
@@ -317,9 +318,11 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  await workflowFilter.selectOption('all');
  await deliveryFilter.selectOption('all');
  await range.selectOption('completed');
- await expect(pool.getByText('1 / 7 项',{exact:true})).toBeVisible();
- await expect(row(6)).toBeVisible();
- await expect(row(3)).toHaveCount(0);
+ await expect(pool.getByText('2 / 7 项',{exact:true})).toBeVisible();
+ await expect(row(3)).toBeVisible();
+ await expect(row(5)).toBeVisible();
+ await expect(row(6)).toHaveCount(0);
+ await range.selectOption('all');
  await row(6).click();
  const detail=page.getByRole('dialog');
  await expect(detail.getByRole('link',{name:'打开正式站结果'})).toHaveAttribute('href',production.resultHref);
@@ -378,7 +381,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  await expect(pool.getByRole('list',{name:'需求清单'}).getByRole('button',{name:'Synthetic newly saved requirement',exact:true})).toBeVisible();
  await pool.getByRole('button',{name:'管理视图',exact:true}).click();
  await expect(workflowFilter).toHaveValue('all');
- await expect(pool.getByText('7 / 8 项',{exact:true})).toBeVisible();
+ await expect(pool.getByText('6 / 8 项',{exact:true})).toBeVisible();
  await expect(pool.getByRole('button',{name:/查看需求 .* Synthetic newly saved requirement$/})).toBeVisible();
  await page.reload({waitUntil:'domcontentloaded'});
  await expect(counts.getByRole('button',{name:'总需求 8',exact:true})).toBeVisible();

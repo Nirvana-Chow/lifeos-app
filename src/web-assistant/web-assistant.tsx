@@ -1,0 +1,235 @@
+'use client';
+
+import {MessageSquareText} from 'lucide-react';
+import {usePathname} from 'next/navigation';
+import {createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode} from 'react';
+import type {PersonalBinding} from '../personal-candidate/client';
+import type {PersonalEditorFields} from '../personal-candidate/editor';
+import {useDeviceSessionActive} from '../session-duration/guard';
+import {Button} from '../ui-review/ui/button';
+import {Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle} from '../ui-review/ui/dialog';
+import {getAssistantStatus, previewAssistantTodo, type AssistantPreview, type AssistantStatus} from './client';
+import styles from './web-assistant.module.css';
+
+type ReviewTodo = (fields: PersonalEditorFields, binding: PersonalBinding, trigger: HTMLElement | null, onSaved: () => void) => boolean;
+type AssistantBindings = {
+  dialogId: string;
+  open: (trigger: HTMLButtonElement) => void;
+  expanded: boolean;
+  registerTodoReview: (review: ReviewTodo) => () => void;
+};
+const AssistantContext = createContext<AssistantBindings | null>(null);
+
+export function useWebAssistantTodoReview(review: ReviewTodo) {
+  const register = useContext(AssistantContext)?.registerTodoReview;
+  useLayoutEffect(() => register?.(review), [register, review]);
+}
+
+export function WebAssistantHeaderButton() {
+  return <AssistantButton position="header"/>;
+}
+
+function AssistantButton({position}: {position: 'header' | 'floating'}) {
+  const assistant = useContext(AssistantContext);
+  if (!assistant) return null;
+  return <Button type="button" size="icon" variant={position === 'header' ? 'ghost' : 'default'}
+    className={position === 'header' ? `lo-icon-button ${styles.header}` : styles.floating}
+    aria-label="网页助手" title="网页助手" aria-haspopup="dialog" aria-expanded={assistant.expanded}
+    aria-controls={assistant.expanded ? assistant.dialogId : undefined} data-assistant-launcher={position}
+    onClick={event => assistant.open(event.currentTarget)}>
+    <MessageSquareText size={19} aria-hidden="true"/>
+  </Button>;
+}
+
+type Draft = {spaceId: string; text: string};
+type Lookup = {kind: 'loading' | 'unavailable'} | {kind: 'ready'; value: AssistantStatus};
+const empty = {kind: 'loading'} as const;
+
+export function WebAssistant({ownerId, children}: {ownerId: string; children: ReactNode}) {
+  const path = usePathname();
+  const sessionActive = useDeviceSessionActive();
+  const allowedPath = !!ownerId && !(/^\/personal\/oauth(?:\/|$)/.test(path));
+  const [requested, setRequested] = useState(false);
+  const [hidden, setHidden] = useState(false);
+  const [status, setStatus] = useState<Lookup>(empty);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [prepared, setPrepared] = useState<{draft: Draft; fields: AssistantPreview} | null>(null);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState('');
+  const dialogId = useId();
+  const input = useRef<HTMLTextAreaElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const reviewTodo = useRef<ReviewTodo | null>(null);
+  const previewCall = useRef<AbortController | null>(null);
+  const handoff = useRef(false);
+  const shown = allowedPath && sessionActive && requested && !hidden;
+  const current = status.kind === 'ready' ? status.value : null;
+  const text = current && draft?.spaceId === current.binding.spaceId ? draft.text : '';
+  const preview = current?.canDraftTodo && text && prepared?.draft === draft ? prepared.fields : null;
+  const canUseTodoEditor = path === '/personal' && current?.canDraftTodo === true;
+  const [registerTodoReview] = useState(() => (review: ReviewTodo) => {
+    reviewTodo.current = review;
+    return () => {
+      if (reviewTodo.current === review) reviewTodo.current = null;
+    };
+  });
+
+  function resetRequest() {
+    previewCall.current?.abort();
+    previewCall.current = null;
+    setWorking(false);
+    setError('');
+    setStatus(empty);
+  }
+
+  useEffect(() => {
+    const hide = () => {
+      setHidden(true);
+      resetRequest();
+    };
+    const reveal = () => {
+      if (document.visibilityState !== 'hidden') setHidden(false);
+    };
+    const visibility = () => document.visibilityState === 'hidden' ? hide() : reveal();
+    visibility();
+    window.addEventListener('pagehide', hide);
+    window.addEventListener('pageshow', reveal);
+    document.addEventListener('visibilitychange', visibility);
+    return () => {
+      window.removeEventListener('pagehide', hide);
+      window.removeEventListener('pageshow', reveal);
+      document.removeEventListener('visibilitychange', visibility);
+      previewCall.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (allowedPath) return;
+    setRequested(false);
+    resetRequest();
+  }, [allowedPath]);
+
+  useEffect(() => {
+    if (!sessionActive) resetRequest();
+  }, [sessionActive]);
+
+  useEffect(() => {
+    if (!shown) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]);
+    void getAssistantStatus(ownerId, signal).then(result => {
+      if (controller.signal.aborted) return;
+      if (result) {
+        setDraft(previous => previous?.spaceId === result.binding.spaceId ? previous : null);
+        setPrepared(previous => previous?.draft.spaceId === result.binding.spaceId ? previous : null);
+        setStatus({kind: 'ready', value: result});
+      } else setStatus({kind: 'unavailable'});
+    }).catch(() => {
+      if (!controller.signal.aborted) setStatus({kind: 'unavailable'});
+    });
+    return () => controller.abort();
+  }, [ownerId, shown]);
+
+  useEffect(() => {
+    if (shown && current) input.current?.focus({preventScroll: true});
+  }, [shown, current]);
+
+  function close() {
+    setRequested(false);
+    resetRequest();
+  }
+
+  async function prepare() {
+    if (!current?.mode || !current.canDraftTodo || !draft || !text.trim() || previewCall.current) return;
+    const controller = new AbortController();
+    previewCall.current = controller;
+    setWorking(true);
+    setError('');
+    setPrepared(null);
+    try {
+      const result = await previewAssistantTodo(text, current.binding,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]));
+      if (controller.signal.aborted) return;
+      if (result) setPrepared({draft, fields: result});
+      else setError('暂时无法生成草稿。原文已保留。');
+    } catch {
+      if (!controller.signal.aborted) setError('暂时无法生成草稿。原文已保留。');
+    } finally {
+      if (previewCall.current === controller) {
+        previewCall.current = null;
+        setWorking(false);
+      }
+    }
+  }
+
+  function review() {
+    if (!current || !canUseTodoEditor || !text.trim() || working) return;
+    const fields: PersonalEditorFields = preview
+      ? {title: preview.title, text: preview.body, date: preview.date ?? '', status: 'open'}
+      : {title: text.split(/\r?\n/).find(line => line.trim())?.trim().slice(0, 240) ?? '', text, date: '', status: 'open'};
+    const from = draft;
+    const accepted = reviewTodo.current?.(fields, current.binding, trigger.current, () => {
+      setDraft(previous => previous === from ? null : previous);
+      setPrepared(previous => previous?.draft === from ? null : previous);
+    });
+    if (!accepted) {
+      setError('待办表单暂不可用。原文已保留。');
+      return;
+    }
+    handoff.current = true;
+    close();
+  }
+
+  if (!allowedPath) return children;
+  return <AssistantContext.Provider value={{dialogId, expanded: shown, registerTodoReview,
+    open: button => {
+      trigger.current = button;
+      handoff.current = false;
+      setRequested(true);
+    },
+  }}>
+    {children}
+    <AssistantButton position="floating"/>
+    <Dialog open={shown} onOpenChange={open => {if (!open) close();}}>
+      <DialogContent id={dialogId} className={styles.dialog} data-lifeos-surface="personal" showCloseButton={false}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          if (sessionActive && !hidden && !handoff.current && trigger.current?.isConnected) trigger.current.focus({preventScroll: true});
+        }}>
+        <DialogHeader className={styles.heading}>
+          <DialogTitle>网页助手</DialogTitle>
+          <DialogDescription>{status.kind === 'loading' ? '核对当前空间…'
+            : status.kind === 'unavailable' ? '暂时无法核对当前空间。关闭后可重试。'
+            : current?.mode === 'approved-live' ? '发送本次输入以生成待办草稿。'
+            : current?.mode === 'synthetic-sdk-test' ? '当前使用测试模型。'
+            : 'AI 尚未连接。可以先记下文字。'}</DialogDescription>
+        </DialogHeader>
+        {current && <label className={styles.field}>输入内容
+          <textarea ref={input} value={text} rows={4} maxLength={16384} placeholder="打字或使用键盘听写"
+            onChange={event => {
+              const next = event.target.value;
+              if (next.includes('\0')) return;
+              previewCall.current?.abort();
+              previewCall.current = null;
+              setWorking(false);
+              setPrepared(null);
+              setError('');
+              setDraft({spaceId: current.binding.spaceId, text: next});
+            }}/>
+        </label>}
+        {preview && <section className={styles.preview} aria-label="待办草稿">
+          <strong>{preview.title}</strong>
+          {preview.body && <p>{preview.body}</p>}
+          {preview.date && <time dateTime={preview.date}>{preview.date}</time>}
+        </section>}
+        {working && <p role="status">正在准备草稿…</p>}
+        {error && <p role="alert">{error}</p>}
+        <footer className={styles.actions}>
+          <DialogClose asChild><Button type="button" variant="outline">关闭</Button></DialogClose>
+          {current?.mode && current.canDraftTodo && !preview && <Button type="button" onClick={() => void prepare()} disabled={!text.trim() || working}>发送并生成草稿</Button>}
+          {canUseTodoEditor && <Button type="button" variant={current?.mode && !preview ? 'ghost' : 'default'} onClick={review} disabled={!text.trim() || working}>核对待办</Button>}
+        </footer>
+      </DialogContent>
+    </Dialog>
+  </AssistantContext.Provider>;
+}

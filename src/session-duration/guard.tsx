@@ -1,7 +1,9 @@
 'use client';
-import {useEffect,useState,type ReactNode} from 'react';
+import {createContext,useContext,useEffect,useState,type ReactNode} from 'react';
 import {checkDeviceSession,safeSessionReturn} from './client';
 import s from './session.module.css';
+const DeviceSessionActive=createContext(true);
+export function useDeviceSessionActive(){return useContext(DeviceSessionActive);}
 type GuardState={phase:'checking'|'active'|'unavailable'}|{phase:'locked';loginHref:string};
 /** Keep children mounted while locked: unsent drafts stay in their original owner-bound state. */
 export function DeviceSessionGuard({children}:{children:ReactNode}){
@@ -31,7 +33,7 @@ export function DeviceSessionGuard({children}:{children:ReactNode}){
  },[]);
  function retry(){window.dispatchEvent(new Event('focus'));}
  const {phase}=state;
- return <><div hidden={phase!=='active'} inert={phase!=='active'}>{children}</div>{phase!=='active'&&<main data-lifeos-surface="auth" className={s.lock} aria-live="polite"><section>
+ return <><div hidden={phase!=='active'} inert={phase!=='active'}><DeviceSessionActive.Provider value={phase==='active'}>{children}</DeviceSessionActive.Provider></div>{phase!=='active'&&<main data-lifeos-surface="auth" className={s.lock} aria-live="polite"><section>
   {phase==='checking'&&<h1>正在核对登录状态…</h1>}
   {phase==='unavailable'&&<><h1>暂时无法核对登录状态</h1><p>私人页面已隐藏，未发送的草稿仍保留在本页。</p><button type="button" onClick={retry}>重新核对</button></>}
   {phase==='locked'&&<><h1>登录已到期或需要重新验证</h1><p>当前页面已锁定，未发送的草稿仍保留在本页。请在新标签页完成登录，再回到这里继续。</p><a href={state.loginHref} target="_blank" rel="noopener">重新登录</a><button type="button" onClick={retry}>已完成登录，继续编辑</button></>}

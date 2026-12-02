@@ -68,6 +68,7 @@ export async function readPlatformPagePrincipal(headers:Headers) {
   await expect(repayments).toContainText('已读取流水中暂无还款');
   await expect(repayments.getByRole('button',{name:'查看还款流水'})).toHaveCount(0);
   await service.create(ownerId,{spaceId,confirmed:true,fields:{kind:'transfer',currency:'CNY',amountMinor:2000,occurredOn:'2030-11-05',fromAccountRef:'synthetic-a',toAccountRef:'synthetic-b'}},'finance-chart-transfer');
+  const sameAmountTransfer=await service.create(ownerId,{spaceId,confirmed:true,fields:{kind:'transfer',currency:'CNY',amountMinor:2000,occurredOn:'2030-11-05',fromAccountRef:'synthetic-a',toAccountRef:'synthetic-b',notes:'Same amount, separate original'},},'finance-chart-transfer-second');
   await service.create(ownerId,{spaceId,confirmed:true,fields:{kind:'income',currency:'CNY',amountMinor:10000,occurredOn:'2030-11-05',notes:'Isolated chart income'}},'finance-chart-source');
   for(const [fromAccountRef,toAccountRef,amountMinor,occurredOn,notes] of [
    ['synthetic-a','synthetic-card',1234,'2030-11-07','Synthetic repayment to card'],
@@ -79,7 +80,34 @@ export async function readPlatformPagePrincipal(headers:Headers) {
   await page.getByRole('button',{name:'刷新',exact:true}).click();
   const chart=page.getByRole('img',{name:'记录收支流向图'});
   await expect(chart).toHaveAccessibleDescription(/100\.00.*29\.01.*70\.99/);
-  await expect(page.getByRole('region',{name:'账户间转账'})).toContainText('已记录 1 笔 · 转出与转入各 CNY 20.00');
+  const accountFlow=page.getByRole('region',{name:'账户间转账'});
+  await expect(accountFlow).toContainText('已记录 2 笔 · 转出与转入各 CNY 40.00');
+  const flowStart=accountFlow.getByLabel('转账图起始日期');
+  await flowStart.fill('2030-11-06');
+  await expect(accountFlow).toContainText('所选日期内暂无账户间转账');
+  await flowStart.fill('2030-11-05');
+  const edge=accountFlow.locator('summary').filter({hasText:/synthetic-a.*synthetic-b.*CNY 40.00/});
+  const sourceList=edge.locator('..').locator(':scope > ol');
+  await expect(sourceList).toHaveCount(0);
+  await edge.focus();
+  await page.keyboard.press('Enter');
+  await expect(edge.locator('..').getByRole('button')).toHaveCount(2);
+  const original=accountFlow.getByRole('button',{name:/Same amount, separate original/});
+  await original.focus();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel('摘要 / 备注')).toHaveValue('Same amount, separate original');
+  await dialog.getByText('来源与历史',{exact:true}).click();
+  await expect(dialog).toContainText(sameAmountTransfer.entry.id);
+  await page.keyboard.press('Escape');
+  await expect(original).toBeFocused();
+  await edge.focus();
+  await page.keyboard.press('Enter');
+  await expect(sourceList).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(original).toBeVisible();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,'account chart must fit the viewport');
+  assert.deepEqual(writes.map(write=>write.method),['POST','PATCH']);
   await page.getByLabel('搜索',{exact:true}).fill('Isolated chart income');
   const ledgerKind=page.getByRole('combobox',{name:/^流水类型/});
   await ledgerKind.selectOption('income');

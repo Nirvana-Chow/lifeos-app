@@ -4,6 +4,7 @@ import {useContext,useState,useSyncExternalStore,type ReactNode} from 'react';
 import {readWorkspaceLocation} from '../workbench/private-navigation';
 import {PersonalWorkspaceView} from './live-workspace';
 import {PrivacyBoundary,useOwnerPageVerification} from './privacy';
+import {WebAssistant} from '../web-assistant/web-assistant';
 import {businessRecordWorkspaceTitles,isBusinessRecordWorkspaceRoute,isWorkspaceRoute,WorkspaceRouteContext,type TaskShellFrame,type WorkspaceRoutePath} from './workspace-route-context';
 
 function createTaskFrame(){
@@ -23,10 +24,11 @@ const emptyFrame=()=>null;
 
 type Options={children:ReactNode};
 
-export function PersistentPersonalWorkspace(props:Options){
+export function PersistentPersonalWorkspace({ownerId,...props}:Options&{ownerId:string}){
  const path=usePathname();
- if(!isWorkspaceRoute(path))return props.children;
- return <PrivacyBoundary><WorkspaceRoutes path={path} {...props}/></PrivacyBoundary>;
+ return <WebAssistant key={ownerId} ownerId={ownerId}>
+  {isWorkspaceRoute(path)?<PrivacyBoundary><WorkspaceRoutes path={path} {...props}/></PrivacyBoundary>:props.children}
+ </WebAssistant>;
 }
 
 function WorkspaceRoutes({path,children}:Options&{path:WorkspaceRoutePath}){

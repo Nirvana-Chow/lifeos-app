@@ -11,7 +11,9 @@ import{editorFromEntry,type PersonalEditorFields}from'./editor';
 import{resolveTaskTarget,type TaskIdentity,type TaskTarget}from'./task-editor-state';
 import type{PublicEntry}from'../platform/contracts';
 import type{WorkspaceTask}from'./workspace-data';
-type EditorContext={target:TaskTarget;binding:PersonalBinding;singleCreate:boolean;inPlaceDetail:boolean};
+import{useOwnerPageVerification}from'./privacy';
+import{useWebAssistantTodoReview}from'../web-assistant/web-assistant';
+type EditorContext={target:TaskTarget;binding:PersonalBinding;singleCreate:boolean;inPlaceDetail:boolean;initialFields?:PersonalEditorFields;onSaved?:()=>void};
 type TaskActions={
  viewPreferenceScope:string|null;
  onRefresh:()=>void;onLogin:()=>void;onLogout:()=>void;onCreateTask:(trigger?:HTMLElement)=>boolean;
@@ -28,6 +30,7 @@ type TaskActions={
 const sameBinding=(a:PersonalBinding,b:PersonalBinding)=>a.ownerId===b.ownerId&&a.spaceId===b.spaceId;
 /** UI-only shell is supplied by its owner; this host alone owns personal API access. */
 export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreateTask=false,LabelSuggestionAction}:{initialTaskId?:string;initialCreateTask?:boolean;LabelSuggestionAction?:TaskLabelSuggestionAction;children:(props:ControllerSnapshot&TaskActions)=>ReactNode}){
+ const ownerVerified=useOwnerPageVerification();
  const controller=useRef<PersonalWorkspaceController|null>(null);
  const commandStorage=useRef(false);
  const cellDrafts=useRef(new TaskCellDraftMemory()).current;
@@ -71,7 +74,7 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
  const navigate=(url:string)=>{if(beforeNavigate())window.location.assign(url);};
  const login=()=>{if(batchBinding&&!verifiedBinding)window.location.assign('/login');else navigate('/login');};
  const refresh=()=>{if(batchBinding&&!verifiedBinding||beforeNavigate()){setDismissedTaskId(null);void controller.current?.refresh(initialTaskId);}};
- const open=(next:TaskTarget,trigger?:HTMLElement,singleCreate=false)=>{
+ const open=(next:TaskTarget,trigger?:HTMLElement,singleCreate=false,initialFields?:PersonalEditorFields,onSaved?:()=>void)=>{
   const host=controller.current,binding=host?.getEditorBinding();
   if(!binding || next.mode==='create' && (snapshot.access.writable!==true ||
     !snapshot.access.allowedTypes?.includes('todo') || !commandStorage.current))return false;
@@ -84,13 +87,17 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
    setBatchBinding(null);
   }else if(!beforeNavigate())return false;
   returnFocus.current=trigger??(document.activeElement as HTMLElement|null);
-  setEditor({target:next,binding,singleCreate,inPlaceDetail});
+  setEditor({target:next,binding,singleCreate,inPlaceDetail,initialFields,onSaved});
   return true;
  };
+ useWebAssistantTodoReview((fields,binding,trigger,onSaved)=>{
+  const current=controller.current?.getEditorBinding();
+  return ownerVerified===true&&!!current&&sameBinding(binding,current)&&open({mode:'create'},trigger??undefined,true,fields,onSaved);
+ });
  const restoreFocus=()=>{if(returnFocus.current?.isConnected)returnFocus.current.focus({preventScroll:true});};
  const close=()=>{setEditor(null);if(!editor?.singleCreate)queueMicrotask(restoreFocus);};
- const save=async(task:TaskIdentity|null,fields:PersonalEditorFields)=>{if(!commandStorage.current)return null;const saved=await controller.current?.saveTask(task,fields)??null;if(saved)cellDrafts.confirm(saved);return saved;};
- const retry=async()=>{const saved=await controller.current?.retry()??null;if(saved)cellDrafts.confirm(saved);return saved;};
+ const save=async(task:TaskIdentity|null,fields:PersonalEditorFields)=>{if(!commandStorage.current)return null;const saved=await controller.current?.saveTask(task,fields)??null;if(saved){cellDrafts.confirm(saved);editor?.onSaved?.();}return saved;};
+ const retry=async()=>{const saved=await controller.current?.retry()??null;if(saved){cellDrafts.confirm(saved);editor?.onSaved?.();}return saved;};
  const getTaskFields=(task:TaskIdentity)=>{
   const host=controller.current,current=host?.getSnapshot();
   if(current?.saving||current?.uncertain)return null;
@@ -100,7 +107,7 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
  const editorContent=editor&&<TaskEditor
   key={selectedId??editor.target.mode}
   target={editor.target} entry={selectedEntry} spaceId={editor.binding.spaceId} concealed={concealed}
-  inPlaceDetail={editor.inPlaceDetail} LabelSuggestionAction={LabelSuggestionAction}
+  initialFields={editor.initialFields} inPlaceDetail={editor.inPlaceDetail} LabelSuggestionAction={LabelSuggestionAction}
   relations={concealed?{}:controller.current?.getRelationOptions()??{}}
   writable={snapshot.access.writable===true} saving={snapshot.saving} uncertain={snapshot.uncertain}
   error={snapshot.mutationError} onSave={save} onClose={close} onRetry={retry}

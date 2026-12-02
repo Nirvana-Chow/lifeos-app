@@ -8,3 +8,19 @@
 .repaymentFilters{width:min(100%,320px);min-width:0}
 .repaymentFilters label,.repaymentFilters select{width:100%;max-width:100%}
 .repaymentFilters select:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+
+.flowDates{width:auto;flex-wrap:wrap;margin:8px 0}
+.flowEdges,.flowAccounts{list-style:none;padding:0;margin:8px 0}
+.flowEdges{display:grid;gap:8px}
+.flowEdge{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:4px 8px;cursor:pointer;background:var(--card);border:1px solid var(--border);border-radius:var(--lo-radius-control);padding:8px}
+.flowEdge::-webkit-details-marker{display:none}
+.flowEdge:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+.flowNode{background:var(--muted);border:1px solid var(--border);border-radius:var(--lo-radius-control);padding:4px 8px;overflow-wrap:anywhere}
+.flowArrow{text-align:center;color:var(--lo-link)}
+.flowAmount{grid-column:1/-1;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.flowAmount::before{content:'▸';margin-inline-end:6px}
+.flowEdges details[open] .flowAmount::before{content:'▾'}
+.flowRecords{list-style:none;margin:4px 0;padding:0 8px}
+.flowRecord.flowRecord{display:block;width:100%;text-align:start;min-height:44px;height:auto;white-space:normal;overflow-wrap:anywhere}
+.flowAccounts{display:flex;flex-wrap:wrap;gap:6px}
+.flowAccounts li{max-width:100%}

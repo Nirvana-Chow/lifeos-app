@@ -8,8 +8,8 @@ import {RequirementMutationSession,fetchRequirementRead,makeRequirementCommand,r
 import {requirementDepartureAllowed} from '../requirements-candidate/navigation';
 import type {RequirementFields} from '../requirements-candidate/domain';
 import type {RequirementItem,RequirementsSnapshot} from '../requirements-candidate/service';
-import {deliveryLabels,formatDeliveryTime,isRequirementEvidenceTime,requirementDelivery,requirementIsComplete,type DeliveryState} from './requirements-delivery';
-import {savedProgressEntries,workflowProgressLabels} from './requirements-progress';
+import {deliveryLabels,formatDeliveryTime,isRequirementEvidenceTime,requirementDelivery,type DeliveryState} from './requirements-delivery';
+import {savedProgressEntries,savedRequirementWorkflow,workflowProgressLabels,workflowState} from './requirements-progress';
 import {requirementRowProgress} from './requirements-row-progress';
 import {Button} from './ui/button';
 import styles from './requirements-page.module.css';
@@ -139,34 +139,32 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
  },[concealed,mutation.phase,mutation.observed,mutation.savedMethod,reload]);
  const displayed=pool?.baseline??baseline,visible=useMemo(()=>({...displayed,requirements:pool?pool.items.map(item=>item.requirement):publicOnly?baseline.requirements:[]}),[displayed,pool,publicOnly]);
  const planning=useMemo(()=>new Map(pool?.items.map(item=>[item.id,item.fields])??[]),[pool]);
- const workflow=useMemo(()=>new Map(pool?.items.map(item=>[item.id,item.fields.workflow])??[]),[pool]);
+ const workflow=useMemo(()=>new Map(pool?.items.map(item=>[item.id,savedRequirementWorkflow(item)])??[]),[pool]);
  const observedAt=pool?.observedAt;
  const detailObservedAt=!concealed&&binding&&detailObservation&&
   binding.ownerId===detailObservation.ownerId&&binding.spaceId===detailObservation.spaceId&&
   (!scope||JSON.stringify([binding.ownerId,binding.spaceId])===scope)?detailObservation.at:null;
+ const detailWorkflow=detailObservedAt===null?undefined:savedRequirementWorkflow(editorItem??undefined);
  const detailDelivery=selected&&detailObservedAt!==null
-  ?requirementDelivery(selected,editorItem?.fields.workflow,editorItem?.fields.body,detailObservedAt)
+  ?requirementDelivery(selected,detailWorkflow,editorItem?.fields.body,detailObservedAt)
   :undefined;
  const delivery=useMemo(()=>new Map(visible.requirements.map(item=>[item.id,requirementDelivery(item,workflow.get(item.id),planning.get(item.id)?.body,observedAt)])),[visible,workflow,planning,observedAt]);
  const summary=useMemo(()=>{
   if(!pool)return null;
   const completed:RequirementItem[]=[],pending:RequirementItem[]=[];
   for(const item of pool.items){
-   const complete=requirementIsComplete(item.requirement,delivery.get(item.id),observedAt);
+   const complete=workflowState(item.id,workflow)==='done';
    (complete?completed:pending).push(item);
   }
   return {all:pool.items,completed,pending,observedAt:observedAt??''};
- },[pool,delivery,observedAt]);
- const workflowMatches=useMemo(()=>{
-  if(!pool||workflowFilter==='all')return null;
-  return new Set(pool.items.filter(item=>!item.baselineConflict&&item.fields.workflow?.state===workflowFilter).map(item=>item.id));
- },[pool,workflowFilter]);
+ },[pool,workflow,observedAt]);
  const rows=useMemo(()=>selectRequirements(visible,filters).filter(item=>{
   const evidence=delivery.get(item.id);
-  const withinRange=range==='all'||requirementIsComplete(item,evidence,observedAt)===(range==='completed');
+  const state=workflowState(item.id,workflow);
+  const withinRange=range==='all'||(state==='done')===(range==='completed');
   return withinRange&&(progressFilter==='all'||evidence?.state===progressFilter)&&
-   (workflowMatches===null||workflowMatches.has(item.id));
- }),[visible,filters,range,progressFilter,delivery,observedAt,workflowMatches]);
+   (publicOnly||workflowFilter==='all'||state===workflowFilter);
+ }),[visible,filters,range,progressFilter,delivery,workflow,workflowFilter,publicOnly]);
  const open=useCallback((item:Requirement,trigger:HTMLButtonElement)=>{
   if(!mayDepart())return;dirty.current=false;opener.current=trigger;setExpanded(false);setSelected(item);setCreating(false);setEditorItem(null);
   const epoch=++detailGeneration.current;
@@ -213,7 +211,7 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
    <div className={styles.filters} role="search" aria-label="筛选需求">
     <label htmlFor="requirements-search">搜索需求<input id="requirements-search" type="search" placeholder="标题、编号或来源" value={filters.query??''} onChange={event=>setFilter('query',event.target.value)}/></label>
     <label>显示范围<select aria-label="显示范围" value={range} onChange={event=>setRange(event.target.value as SummaryRange)}>
-     <option value="all">全部需求</option><option value="pending">待处理</option><option value="completed">已完成</option>
+     <option value="all">全部需求</option><option value="pending">未完成</option><option value="completed">已完成</option>
     </select></label>
     {!publicOnly&&<label className={styles.filterField}>推进状态
      <select aria-label="推进状态" value={workflowFilter} disabled={!pool} onChange={event=>setWorkflowFilter(event.target.value as WorkflowFilter)}>
@@ -251,7 +249,7 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
     {summary[summaryRange].length?<ul aria-label="需求清单">{summary[summaryRange].map(row=>{
      const item=row.requirement;
      const numberId=`${summaryId}-${item.id}`;
-     const {state,latest}=requirementRowProgress(row,delivery.get(item.id),summary.observedAt);
+     const {state,latest}=requirementRowProgress(row,summary.observedAt);
      return <li key={item.id}>
       <Button type="button" variant="ghost" aria-describedby={numberId} onClick={event=>open(item,event.currentTarget)}>{item.title}</Button>
       <p className={styles.summaryRowState}><span id={numberId} className={styles.summaryRowId}>{item.id}</span><strong>{state}</strong></p>
@@ -265,6 +263,6 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
    </div>}
   </div>
  </section>}
-  <RequirementDetail observedAt={detailObservedAt} concealed={concealed} editor={selected&&(creating||editorItem)?{editorId:creating?'new':editorItem!.id+':'+editorItem!.revision,savedAt:editorItem?.id===selected.id?editorItem.updatedAt:null,fields:mutation.phase==='uncertain'&&mutation.pending?mutation.pending.body.fields:creating?emptyFields():editorItem!.fields,phases,writable,busy:mutation.phase==='saving'||checkingSave,unknown:mutation.phase==='uncertain',error:mutation.error,conflict:editorItem?.baselineConflict??false,onSave:save,onDirty:value=>{dirty.current=value;},onRetry:()=>{void session?.retry();},onRefresh:()=>{if(selected&&opener.current)open(selected,opener.current);}}:undefined} loading={detailLoading} container={container} item={selected} delivery={detailDelivery} phaseTitle={phases.find(phase=>phase.id===selected?.roadmap?.phaseId)?.title??'未排阶段'} expanded={expanded} onExpandedChange={()=>setExpanded(value=>!value)} onClose={()=>{if(currentPhase.current==='saving')session?.cancel();if(currentPhase.current!=='uncertain'&&currentPhase.current!=='saving'&&!mayDepart())return;closeDetail();}} returnFocus={()=>{(opener.current?.isConnected?opener.current:viewButton.current)?.focus();}}/>
+  <RequirementDetail workflow={detailWorkflow} observedAt={detailObservedAt} concealed={concealed} editor={selected&&(creating||editorItem)?{editorId:creating?'new':editorItem!.id+':'+editorItem!.revision,savedAt:editorItem?.id===selected.id?editorItem.updatedAt:null,fields:mutation.phase==='uncertain'&&mutation.pending?mutation.pending.body.fields:creating?emptyFields():editorItem!.fields,phases,writable,busy:mutation.phase==='saving'||checkingSave,unknown:mutation.phase==='uncertain',error:mutation.error,conflict:editorItem?.baselineConflict??false,onSave:save,onDirty:value=>{dirty.current=value;},onRetry:()=>{void session?.retry();},onRefresh:()=>{if(selected&&opener.current)open(selected,opener.current);}}:undefined} loading={detailLoading} container={container} item={selected} delivery={detailDelivery} phaseTitle={phases.find(phase=>phase.id===selected?.roadmap?.phaseId)?.title??'未排阶段'} expanded={expanded} onExpandedChange={()=>setExpanded(value=>!value)} onClose={()=>{if(currentPhase.current==='saving')session?.cancel();if(currentPhase.current!=='uncertain'&&currentPhase.current!=='saving'&&!mayDepart())return;closeDetail();}} returnFocus={()=>{(opener.current?.isConnected?opener.current:viewButton.current)?.focus();}}/>
  </>;
 }
