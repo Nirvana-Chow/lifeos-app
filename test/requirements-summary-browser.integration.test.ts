@@ -139,6 +139,8 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
   const row=(title:string)=>list.getByRole('listitem').filter({has:page.getByRole('button',{name:'合成需求 '+title,exact:true})});
   await expect(row('开发完成待上线').getByText(items[0].id,{exact:true})).toBeVisible();
   await expect(row('待工程审查').getByText(privateRequirementId,{exact:true})).toBeVisible();
+  await expect(row('开发完成待上线').getByRole('button')).toHaveAccessibleDescription(items[0].id);
+  await expect(row('待工程审查').getByRole('button')).toHaveAccessibleDescription(privateRequirementId);
   await expect(row('开发完成待上线')).toContainText('待核实上线');
   await expect(row('待开发')).toContainText('暂无可核实的跟进');
   await expect(row('已上线待验收')).toContainText('已上线，待验收');
@@ -167,7 +169,8 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
   await expect(pool.getByRole('button',{name:'管理视图',exact:true})).toHaveCount(1);
   await counts.getByRole('button',{name:'已完成 1',exact:true}).click();
   await expect(list.getByRole('listitem')).toHaveCount(1);
-  await list.getByRole('button',{name:'合成需求 上线且已验收',exact:true}).click();
+  const completedAction=list.getByRole('button',{name:'合成需求 上线且已验收',exact:true});
+  await completedAction.press('Enter');
   const detail=page.getByRole('dialog');
   await expect(detail.getByText(items[3].id,{exact:true})).toBeVisible();
   await expect(detail.getByRole('textbox',{name:'需求标题',exact:true})).toHaveValue('合成需求 上线且已验收');
@@ -175,6 +178,7 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
   assert.ok(details.includes(items[3].id));
   await page.keyboard.press('Escape');
   await expect(detail).toHaveCount(0);
+  await expect(completedAction).toBeFocused();
   await counts.getByRole('button',{name:'未完成 5',exact:true}).click();
   await expect(list.getByRole('listitem')).toHaveCount(5);
   for(const title of ['开发完成待上线','已上线待验收','未标记']){
