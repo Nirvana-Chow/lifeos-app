@@ -67,10 +67,11 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
   await desktop.screenshot({path:join(folder,'cooking-desktop.png'),fullPage:true});
   await desktop.close();
  }
- await expect(page.getByRole('button',{name:'打开导航'})).toBeHidden();
- const menu=page.locator('aside').getByRole('navigation',{name:'主导航'});
+ await page.getByRole('button',{name:'打开导航'}).click();
+ const menu=page.getByRole('dialog',{name:'LifeOS'}).getByRole('navigation',{name:'主导航'});
  await expect(menu.getByRole('link',{name:'做饭',exact:true})).toHaveAttribute('href','/personal/cooking');
  await expect(menu.getByRole('link',{name:'做饭',exact:true})).toHaveAttribute('aria-current','page');
+ await page.getByRole('button',{name:'关闭导航'}).click();
  const picks=page.getByRole('region',{name:'今天做什么'});
  await expect(picks.getByRole('link')).toHaveCount(3);
  const first=await picks.getByRole('link').allTextContents();
@@ -198,6 +199,30 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
   const history=page.getByRole('region',{name:'做过的菜'});
   const saved=history.getByRole('button',{name:/西红柿炒鸡蛋.*2031-05-07/});
   await expect(saved).toBeVisible();
+  assert.ok(path);
+  const pin=getRecipe(path.split('/').at(-1) ?? '');
+  assert.ok(pin);
+  assert.deepEqual(JSON.parse(posts[0]!.body).fields.personal.recipe,{id:pin.id,sourceUrl:pin.sourceUrl});
+  const originalRecipe=history.getByRole('link',{name:'查看原菜谱：西红柿炒鸡蛋',exact:true});
+  await expect(originalRecipe).toHaveAttribute('href',pin.sourceUrl);
+  await saved.focus();
+  await page.keyboard.press('Tab');
+  await expect(originalRecipe).toBeFocused();
+  let sourceRequest:{url:string;referer:string|undefined}|undefined;
+  const context=page.context();
+  await context.route(pin.sourceUrl,async route=>{
+   sourceRequest={url:route.request().url(),referer:route.request().headers().referer};
+   await route.fulfill({contentType:'text/plain',body:'Synthetic recipe source'});
+  });
+  try{
+   const [sourcePage]=await Promise.all([page.waitForEvent('popup'),page.keyboard.press('Enter')]);
+   try{
+    await expect(sourcePage).toHaveURL(pin.sourceUrl);
+    await expect(sourcePage.locator('body')).toHaveText('Synthetic recipe source');
+    assert.deepEqual(sourceRequest,{url:pin.sourceUrl,referer:undefined});
+   }finally{await sourcePage.close();}
+  }finally{await context.unroute(pin.sourceUrl);}
+  assert.equal(posts.length,2,'following the saved source must not write a cooking record');
   await saved.click();
   await expect(page.getByLabel('做饭笔记（选填）')).toHaveValue('合成试做：下次少放盐。');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);

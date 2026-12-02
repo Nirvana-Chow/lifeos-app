@@ -331,14 +331,21 @@ function CookingLogWorkbench({ recipe, navigation }: {
           <h2 id="cooking-log-list-heading" ref={historyHeading} tabIndex={-1}>做过的菜</h2>
           {rows.length ? (
             <ul className={styles.rows}>
-              {rows.slice(page * pageSize, (page + 1) * pageSize).map(row => (
-                <li key={row.id}>
-                  <button type="button" className={styles.row} disabled={locked}
-                    onClick={() => void open(row)}>
-                    <strong>{row.fields.title}</strong><time dateTime={row.fields.occurredOn}>{row.fields.occurredOn}</time>
-                  </button>
-                </li>
-              ))}
+              {rows.slice(page * pageSize, (page + 1) * pageSize).map(row => {
+                const pin = row.fields.personal.recipe;
+                return (
+                  <li key={row.id}>
+                    <button type="button" className={styles.row} disabled={locked}
+                      onClick={() => void open(row)}>
+                      <strong>{row.fields.title}</strong><time dateTime={row.fields.occurredOn}>{row.fields.occurredOn}</time>
+                    </button>
+                    {pin && !locked && <a className={styles.link} href={pin.sourceUrl} target="_blank" rel="noreferrer"
+                      aria-label={`查看原菜谱：${row.fields.title}`}>
+                      查看原菜谱
+                    </a>}
+                  </li>
+                );
+              })}
             </ul>
           ) : <p>还没有做饭记录。</p>}
           {pageCount > 1 && <nav aria-label="做饭记录分页" className={styles.toolbar}>
