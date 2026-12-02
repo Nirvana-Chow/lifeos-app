@@ -28,7 +28,7 @@ test('authenticated public editor validates type and id before opening the works
 test('personal task actions open explicit local create/edit targets without document navigation',()=>{
  destinations.length=0;let target:any=null;const TaskEditor=()=>null;
  const access={authenticated:true,writable:true,allowedTypes:['todo']},state={status:'ready',data:{tasks:[]}};
- const localController={getSnapshot:()=>({state,access,saving:false,uncertain:false}),getEditorBinding:()=>({ownerId:'fixture-owner',spaceId:'fixture-space'}),getTaskEntry:()=>null,getRelationOptions:()=>({})};
+ const localController={getSnapshot:()=>({state,access,saving:false,uncertain:false}),getEditorBinding:()=>({ownerId:'fixture-owner',spaceId:'fixture-space'}),getTaskEntry:()=>null,getRelationOptions:()=>({}),hasPendingBatchStatus:()=>false};
  let refCursor=0;
  const hooks={...react,useRef:(initial:any)=>({current:[localController,true,initial][Math.min(refCursor++,2)]}),useState:(initial:any)=>initial?.state?[{...initial,state,access},()=>{}]:[target,(next:any)=>{target=next;} ]};
  const module=load('../src/personal-candidate/connected-workspace.tsx',{'react/jsx-runtime':jsx,'react-dom':{flushSync:(fn:()=>void)=>fn()},react:hooks,'./workspace-controller':{PersonalWorkspaceController:class {}},'./task-batch-editor': {TaskBatchEditor:()=>null}, './task-editor':{TaskEditor},'./task-editor.module.css':{default:{}},'./editor':{editorFromEntry},'./task-editor-state':{resolveTaskTarget},'./task-cell-draft':{TaskCellDraftMemory}});

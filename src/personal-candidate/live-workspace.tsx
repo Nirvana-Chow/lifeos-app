@@ -9,18 +9,19 @@ import {ClassificationReview} from './classification-review';
 import {TaskClassificationPreview} from './task-classification-preview';
 import {DeviceSessionsSettings} from '../session-duration/settings';
 import {PasswordPage} from './password-page';
+import {TaskStatusBatchContext} from './task-status-batch-context';
 type WorkspaceOptions={showApiKeys?:boolean;passwordEnabled?:boolean};
 type LiveOptions=WorkspaceOptions&{initialPage?:WorkspacePage;initialModal?:'settings'|'classification';initialSettingsPanel?:SettingsPanel;initialClassificationPlanId?:string;initialTaskId?:string;initialCreateTask?:boolean};
 
-export function PersonalWorkspaceView({showApiKeys=false,passwordEnabled=false,...props}:TaskShellFrame){
+export function PersonalWorkspaceView({showApiKeys=false,passwordEnabled=false,taskStatusBatch=null,...props}:TaskShellFrame){
  const classificationCloseGuard=useRef<(()=>boolean)|null>(null);
  const settingsCloseGuard=useRef<(()=>boolean)|null>(null);
- return <LifeOSWorkspace desktopNavigation flatTaskLabels {...props} renderTaskClassificationPreview={()=> <TaskClassificationPreview embedded/>} syncUrl
+ return <TaskStatusBatchContext.Provider value={taskStatusBatch}><LifeOSWorkspace desktopNavigation flatTaskLabels {...props} renderTaskClassificationPreview={()=> <TaskClassificationPreview embedded/>} syncUrl
   classificationCloseGuard={classificationCloseGuard}
   renderClassification={(planId,onClose,onPlanChange,container)=><ClassificationReview key={planId} {...{planId,onClose,onPlanChange,container}} closeGuard={classificationCloseGuard}/>} settingsCloseGuard={settingsCloseGuard}
   availableSettingsPanels={showApiKeys?['security','api-keys']:['security']}
   renderSettingsPanel={panel=>panel==='security'?<><h2>安全与密码</h2><PasswordPage enabled={passwordEnabled} changeOnly embedded closeGuard={settingsCloseGuard}/><DeviceSessionsSettings/></>:
-   panel==='api-keys'&&showApiKeys?<><h2>API 密钥</h2><AccountApiKeys embedded closeGuard={settingsCloseGuard}/></>:<p role="status">此设置尚未启用。</p>}/>;
+   panel==='api-keys'&&showApiKeys?<><h2>API 密钥</h2><AccountApiKeys embedded closeGuard={settingsCloseGuard}/></>:<p role="status">此设置尚未启用。</p>}/></TaskStatusBatchContext.Provider>;
 }
 
 function PublishTaskFrame({publish,frame}:{publish:(frame:TaskShellFrame|null)=>void;frame:TaskShellFrame}){

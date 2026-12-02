@@ -69,6 +69,7 @@ function harness(f: ReturnType<typeof fixture>, presentation:'grid'|'title'='gri
     './reui/data-grid-table-virtual': { DataGridTableVirtual: 'virtual' },
     './reui/data-grid-cell-selection': { DataGridCellSelection: 'selection' },
     './ui/button': { Button: 'button' },
+    './task-status-batch-controls': { useTaskStatusBatch: () => ({selection:null,controls:null}) },
     '../personal-candidate/project-detail-href': {projectDetailHref},
     './task-grid.module.css': { __esModule: true, default: new Proxy({}, { get: (_, key) => String(key) }) },
     '../personal-candidate/editor': {clonePersonalJSON: editorModule.clonePersonalJSON},
