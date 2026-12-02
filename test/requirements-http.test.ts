@@ -22,9 +22,9 @@ test('owner requirement create/read/edit/history uses current authorization and 
  const history=await send('/'+id+'/history?limit=1');assert.equal(history.status,200);assert.equal(history.body.items.length,1);assert.equal(history.body.truncated,true);
  assert.equal((await send('/snapshot')).body.total,requirements().requirements.length+1);
 });
-test('owner HTTP snapshot and detail share the saved timestamp with the browser parser',async()=>{
+test('owner HTTP snapshot and detail retain their default shape and negotiate saved timestamps',async()=>{
  const {send,repo,setOwner,setWritable,checks}=setup(),baselineId='LO-REQ-001';
- const baseline=await send('/'+baselineId);
+ const include='?include=updatedAt',baseline=await send('/'+baselineId+include);
  assert.equal(baseline.status,200);
  assert.equal(baseline.body.entry.updatedAt,null);
  const created=await send('','POST',{spaceId:config.spaceId,confirmed:true,fields});
@@ -33,7 +33,11 @@ test('owner HTTP snapshot and detail share the saved timestamp with the browser 
  const updatedAt='2026-12-01T09:00:00.000Z';
  repo.rows.get(id)!.updatedAt=updatedAt;
  const writeChecks=checks();setWritable(false);
- const detail=await send('/'+id),snapshot=await send('/snapshot');
+ const defaultDetail=await send('/'+id),defaultSnapshot=await send('/snapshot');
+ assert.equal(defaultDetail.status,200);assert.equal(defaultSnapshot.status,200);
+ assert.deepEqual(defaultDetail.body,{entry:created.body.entry});
+ assert.equal(defaultSnapshot.body.items.some((item:object)=>Object.hasOwn(item,'updatedAt')),false);
+ const detail=await send('/'+id+include),snapshot=await send('/snapshot'+include);
  assert.equal(detail.status,200);assert.equal(snapshot.status,200);
  assert.equal(checks(),writeChecks);
  const selected=readRequirementItem(detail.body.entry),pool=readRequirementsSnapshot(snapshot.body);
@@ -43,8 +47,17 @@ test('owner HTTP snapshot and detail share the saved timestamp with the browser 
  assert.equal(pool.items.find(item=>item.id===baselineId)?.updatedAt,null);
  assert.equal(Object.hasOwn(created.body.entry,'updatedAt'),false);
  setOwner('foreign-owner');
- const denied=await send('/'+id);
+ const denied=await send('/'+id+include);
  assert.equal(denied.status,403);assert.equal(JSON.stringify(denied.body).includes(updatedAt),false);
+});
+test('timestamp query is limited to snapshot and detail GET without extra parameters',async()=>{
+ const {send,repo,checks}=setup(),id='/LO-REQ-001',include='?include=updatedAt';
+ for(const [path,method] of [['/snapshot?include=invalid','GET'],[id+include+'&include=updatedAt','GET'],[id+include+'&limit=1','GET'],['/development-progress'+include,'GET'],[id+'/history'+include,'GET'],[id+include,'PATCH'],[include,'POST']]){
+  const response=await send(path,method);
+  assert.equal(response.status,400,method+' '+path);
+  assert.equal(response.body.error.code,'INVALID_QUERY');
+ }
+ assert.equal(checks(),0);assert.equal(repo.rows.size,0);
 });
 test('owner requirements deny foreign session, bearer, cross-origin, closed writes and oversized body; module closed by default',async()=>{
  const f=setup(),body={spaceId:config.spaceId,confirmed:true,fields};

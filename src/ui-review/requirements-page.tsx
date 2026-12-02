@@ -4,7 +4,7 @@ import {useCallback,useEffect,useId,useMemo,useRef,useState,useSyncExternalStore
 import {requirements,selectRequirements,type Requirement,type RequirementFilters} from '../platform/requirements';
 import {RequirementsTable,RequirementsBoard,RequirementsGantt,implementationLabels,acceptanceLabels,type RequirementView,type RequirementGrouping} from './requirements-views';
 import {RequirementDetail} from './requirements-detail';
-import {RequirementMutationSession,makeRequirementCommand,readRequirementItem,readRequirementsSnapshot,type RequirementBinding,type RequirementMutationState} from '../requirements-candidate/client';
+import {RequirementMutationSession,fetchRequirementRead,makeRequirementCommand,readRequirementItem,readRequirementsSnapshot,type RequirementBinding,type RequirementMutationState} from '../requirements-candidate/client';
 import {requirementDepartureAllowed} from '../requirements-candidate/navigation';
 import type {RequirementFields} from '../requirements-candidate/domain';
 import type {RequirementItem,RequirementsSnapshot} from '../requirements-candidate/service';
@@ -92,7 +92,7 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
    const observation=pendingObservation.current;
    let snapshot=bound&&afterSave&&observation&&!observation.created?updateVerifiedSnapshot(previous,observation.entry):null;
    if(!snapshot){
-    const result=await fetch('/api/platform/personal/requirements/snapshot',{credentials:'same-origin',cache:'no-store'});
+    const result=await fetchRequirementRead('snapshot');
     if(epoch!==generation.current)return;
     if(result.status===401||result.status===403||result.status===404){closePrivate(false,'当前账号不能读取本人需求，请恢复本人登录。');return;}
     if(!result.ok)throw Error();
@@ -173,7 +173,7 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
   if(!activeBinding.current)return;
   const before=verifiedSnapshot.current?.items.find(row=>row.id===item.id);
   setDetailLoading(true);
-  void fetch('/api/platform/personal/requirements/'+item.id,{credentials:'same-origin',cache:'no-store'}).then(async response=>{
+  void fetchRequirementRead(item.id).then(async response=>{
    if(epoch!==detailGeneration.current)return;
    if(response.status===401||response.status===403){closePrivate(false,'当前账号不能读取本人需求，请恢复本人登录。');return;}
    if(response.status===404){closeDetail();return;}

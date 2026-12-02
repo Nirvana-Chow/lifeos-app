@@ -20,6 +20,15 @@ function checked(value:unknown,binding:RequirementBinding):RequirementCommand{
  return freeze({ownerId:binding.ownerId,spaceId:binding.spaceId,id:v.id as string|null,key:v.key as string,method:v.method as 'POST'|'PATCH',body});
 }
 export function makeRequirementCommand(binding:RequirementBinding,id:string|null,fields:RequirementFields,key:string,expectedRevision?:number,baselineBinding?:BaselineBinding|null):RequirementCommand{return checked({...binding,id,key,method:id?'PATCH':'POST',body:{spaceId:binding.spaceId,confirmed:true,fields,...(id?{expectedRevision,baselineBinding}:{})}},binding);}
+export async function fetchRequirementRead(id:string,fetcher:Fetch=fetch,signal?:AbortSignal):Promise<Response>{
+ const path='/api/platform/personal/requirements/'+encodeURIComponent(id);
+ const options={method:'GET',credentials:'same-origin',cache:'no-store',signal} as const;
+ const response=await fetcher(path+'?include=updatedAt',options);
+ if(response.status!==400)return response;
+ const payload=await response.clone().json().catch(()=>null);
+ // An already open page can outlive a rollback to a server that rejects the query.
+ return payload?.error?.code==='INVALID_QUERY'&&!signal?.aborted?fetcher(path,options):response;
+}
 export function readRequirementItem(value:unknown):RequirementItem{
  const v=object(value,['id','revision','sourceId','updatedAt','fields','baselineBinding','baselineConflict','requirement']);requirementId(v.id);if(v.revision!==0)validateRevision(v.revision);if(v.sourceId!==null)validateId(v.sourceId);
  const binding=validateBaselineBinding(v.baselineBinding);validateRequirementFields(v.fields);
@@ -70,7 +79,7 @@ export class RequirementMutationSession{
    if(!(response.status===200||command.method==='POST'&&response.status===201)||typeof value?.duplicate!=='boolean')throw Error();
    const receipt=readRequirementItem(value.entry),expected=command.id?command.body.expectedRevision!+1:1;
    if(receipt.revision!==expected||command.id&&receipt.id!==command.id||!receiptMatches(receipt.fields,command)||canonical(receipt.baselineBinding)!==canonical(command.body.baselineBinding??null))throw Error();
-   const read=await this.fetcher('/api/platform/personal/requirements/'+receipt.id,{method:'GET',credentials:'same-origin',cache:'no-store',signal:controller.signal});
+   const read=await fetchRequirementRead(receipt.id,this.fetcher,controller.signal);
    if(!current())return;const observed=readRequirementItem((await read.json()).entry);
    if(!current())return;if(!this.active()||controller.signal.aborted||read.status!==200||observed.id!==receipt.id||observed.sourceId!==receipt.sourceId||observed.revision<receipt.revision||observed.revision===receipt.revision&&canonical(observed.fields)!==canonical(receipt.fields))throw Error();
    this.clear(command);this.update({phase:'saved',pending:null,saved:receipt,observed,savedMethod:command.method,error:observed.revision>receipt.revision?'保存已确认；记录之后又有更新，现显示最新版本。':''});

@@ -139,6 +139,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
   }
   const apiRequest=()=>new Request(url,{method:request.method(),headers:{...request.headers(),host:url.host},body:request.postData()??undefined});
   if(path.endsWith('/requirements/snapshot')){
+   assert.equal(url.search,'?include=updatedAt');
    reads++;
    if(holdSnapshot)await snapshotGate.promise;
    if(mode==='denied')return route.fulfill({status:403,json:{}});
@@ -153,7 +154,10 @@ test('owner overview shows daily snippets without loading requirements, and Sett
     truncated:mode==='truncated',observedAt:'2026-11-25T00:00:00Z',baseline}});
   }
   const fixtureItem=items.find(item=>path.endsWith('/requirements/'+item.id));
-  if(fixtureItem)return route.fulfill({json:{entry:{...fixtureItem,...(fixtureItem.id===items[6].id?{updatedAt:'2026-11-24T16:22:00.000Z'}:{})}}});
+  if(fixtureItem){
+   assert.equal(url.search,'?include=updatedAt');
+   return route.fulfill({json:{entry:{...fixtureItem,...(fixtureItem.id===items[6].id?{updatedAt:'2026-11-24T16:22:00.000Z'}:{})}}});
+  }
   if(mode==='denied'&&path.endsWith('/journal/recent-memos'))return route.fulfill({status:403,json:{}});
   if(readsDisabled&&(path.includes('/calendar')||path.endsWith('/journal/recent-memos')))return route.fulfill({status:503,json:{}});
   if(recentMemosGate&&path.endsWith('/journal/recent-memos'))await recentMemosGate;
@@ -246,7 +250,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  await expect(counts.getByRole('button',{name:'总需求 7',exact:true})).toBeVisible();
  await expect(counts.getByRole('button',{name:'未完成 6',exact:true})).toBeVisible();
  holdSnapshot=true;
- const refreshing=page.waitForRequest(request=>request.url().endsWith('/requirements/snapshot'));
+ const refreshing=page.waitForRequest(request=>new URL(request.url()).pathname.endsWith('/requirements/snapshot'));
  try{
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await refreshing;
