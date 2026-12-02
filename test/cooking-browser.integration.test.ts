@@ -208,6 +208,7 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
   assert.equal(legacy.status,201);
   await page.reload();
   const history=page.getByRole('region',{name:'做过的菜'});
+  const historyAlert=page.getByRole('main').getByRole('alert');
   const saved=history.getByRole('button',{name:/西红柿炒鸡蛋.*2031-05-07/});
   await expect(saved).toBeVisible();
   assert.ok(path);
@@ -282,7 +283,7 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
     legacyRow.getByRole('button').click(),
    ]);
    assert.equal(Object.hasOwn(await denied.json(),'entry'),false);
-   await expect(page.getByRole('alert')).toHaveText(match);
+   await expect(historyAlert).toHaveText(match);
    await expect(history).toHaveCount(0);
    await expect(editor).toHaveCount(0);
    assert.equal(repository.reads,reads,'denial must stop before the cooking repository is read');
@@ -301,7 +302,7 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
   await expect(history).toHaveCount(0);
   await expect(page.getByLabel('菜名',{exact:true})).toHaveCount(0);
   assert.equal(repository.historyRows.length,2);
-  await expect(page.getByRole('alert')).toHaveText(/请重新登录/);
+  await expect(historyAlert).toHaveText(/请重新登录/);
   assert.deepEqual(errors,[]);
   assert.deepEqual(remote,[]);
 
