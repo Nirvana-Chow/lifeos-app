@@ -33,9 +33,9 @@ test('OPT-IN authoritative storage route in the personal workspace preserves she
  const compiler=JSON.parse(await readFile(join(source,'tsconfig.json'),'utf8'));
  await writeFile(join(root,'tsconfig.json'),JSON.stringify({...compiler,include:['app/**/*','next-env.d.ts']}));
  await writeFile(join(root,'src/platform/runtime.ts'),`
- export const readPlatformLoginCapability=async()=>({sessionDuration:true});
+ export const readPlatformLoginCapability=async()=>({mode:'personal' as const,enabled:true,sessionDuration:true,ownerAlias:'owner' as const});
  export const readPlatformPasswordCapability=async()=>false;
- export const readPlatformPagePrincipal=async(headers:Headers)=>headers.get('cookie')?.includes('storage-fixture=1')?{userId:'storage-synthetic-owner'}:null;
+ export const readPlatformPagePrincipal=async(headers:Headers,_options?:{distinguishUnavailable?:boolean})=>headers.get('cookie')?.includes('storage-fixture=1')?{userId:'storage-synthetic-owner'}:null;
  `);
  const next=join(source,'node_modules/next/dist/bin/next');
  // Compile the disposable server so the real script CSP applies to every browser visit.
