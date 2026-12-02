@@ -2,7 +2,7 @@ import type {AgentScope} from './scopes.ts';
 
 export const personalRecordTypes=['journal','calendar','health','person','finance','media','career','portfolio','cooking','article'] as const;
 export type AgentRecordType=typeof personalRecordTypes[number];
-export type BusinessScope=`${AgentRecordType|'feedback'|'storage-review'|'file-handoff'|'learning'}:${'read'|'write'}`;
+export type BusinessScope=`${AgentRecordType|'feedback'|'storage-review'|'file-handoff'|'learning'|'recipe-selection'}:${'read'|'write'}`;
 export type OperationScope=AgentScope|BusinessScope;
 const title=(type:string)=>type[0].toUpperCase()+type.slice(1);
 /** Only reviewed server code supplies these IDs, scopes and paths. */
@@ -35,4 +35,17 @@ export const learningOperations=[
 
 export function requiresExplicitLearningPermission(id:string|undefined,scopes:readonly string[]):boolean{
  return scopes.some(scope=>scope.startsWith('learning:'))||learningOperations.some(op=>op.id===id);
+}
+
+export const recipeSelectionOperations=[
+ {id:'snapshotRecipeSelections',method:'GET',path:'/v1/recipe-selections',description:'List personal recipe selections, including removed entries, with fixed original attribution and current revisions.'},
+ {id:'getRecipeSelection',method:'GET',path:'/v1/recipe-selections/{recipeId}',description:'Read a personal recipe selection and its fixed original attribution by exact catalog recipe ID.'},
+ {id:'getRecipeSelectionHistory',method:'GET',path:'/v1/recipe-selections/{recipeId}/history',description:'Read recent revisions of a personal recipe selection by exact catalog recipe ID; inspect the truncation marker.'},
+ {id:'saveRecipeSelection',method:'PATCH',path:'/v1/recipe-selections/{recipeId}',description:'Save or reselect one confirmed catalog recipe with expectedRevision and an idempotency key. This does not log cooking.'},
+ {id:'removeRecipeSelection',method:'POST',path:'/v1/recipe-selections/{recipeId}/remove',description:'Reversibly remove one confirmed recipe from the current collection using expectedRevision and an idempotency key.'},
+].map(op=>({...op,module:'recipeSelection' as const,policyClass:'explicit-recipe-selection',mcpExposure:'native' as const,
+ requiredScopes:(op.method==='GET'?['recipe-selection:read']:['recipe-selection:read','recipe-selection:write']) as readonly OperationScope[]}));
+
+export function requiresExplicitRecipeSelectionPermission(id:string|undefined,scopes:readonly string[]):boolean{
+ return scopes.some(scope=>scope.startsWith('recipe-selection:'))||recipeSelectionOperations.some(op=>op.id===id);
 }

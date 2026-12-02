@@ -1,3 +1,4 @@
+import {recipeSelectionFenceReady,recipeSelectionGrantScopes} from '../cooking/recipe-selection-permission.ts';
 import {assertLearningWriteFence,learningFenceReady,learningGrantScopes} from '../personal-learning/agent-permission.ts';
 import {PostgresLearningRepository,verifyLearningPostgres} from '../personal-learning/postgres.ts';
 import {LearningService} from '../personal-learning/service.ts';
@@ -46,7 +47,7 @@ function failure(status: 403 | 404 | 503, code: string): Response {
 
 type GrantLookupPool = {query:(sql:string,values:string[])=>Promise<{rows:unknown[]}>};
 /** Read only current non-secret grant fields; never invoke the quota-counting verifier. */
-export async function readCurrentAgentGrant(pool:GrantLookupPool, id:string, policyOptions?:()=>Promise<Omit<PolicyResolutionOptions,'now'>>,filesEnabled=false,articlesEnabled=false,learningEnabled=false) {
+export async function readCurrentAgentGrant(pool:GrantLookupPool, id:string, policyOptions?:()=>Promise<Omit<PolicyResolutionOptions,'now'>>,filesEnabled=false,articlesEnabled=false,learningEnabled=false,recipeSelectionEnabled=false) {
   const {rows} = await pool.query('SELECT id, "referenceId", metadata, permissions, enabled, "expiresAt" FROM lifeos_agent.apikey WHERE id = $1', [id]);
   if (rows.length !== 1 || !rows[0] || typeof rows[0] !== 'object') return null;
   const row = rows[0] as Record<string,unknown>;
@@ -55,7 +56,8 @@ export async function readCurrentAgentGrant(pool:GrantLookupPool, id:string, pol
     const permissions = typeof row.permissions === 'string' ? JSON.parse(row.permissions) : row.permissions;
     const article = !!metadata&&typeof metadata==='object'&&Object.hasOwn(metadata,'articleAccess');
     const learning = !!metadata&&typeof metadata==='object'&&Object.hasOwn(metadata,'learningAccess');
-    const scopes = learning ? learningEnabled&&row.enabled===true&&row.expiresAt!==null&&learningGrantScopes(metadata,permissions) : article ? articlesEnabled&&row.enabled===true&&row.expiresAt!==null&&articleGrantScopes(metadata,permissions) : decodeAgentPermissions(permissions);
+    const recipeSelection=!!metadata&&typeof metadata==='object'&&Object.hasOwn(metadata,'recipeSelectionAccess');
+    const scopes = recipeSelection?recipeSelectionEnabled&&row.enabled===true&&row.expiresAt!==null&&recipeSelectionGrantScopes(metadata,permissions):learning ? learningEnabled&&row.enabled===true&&row.expiresAt!==null&&learningGrantScopes(metadata,permissions) : article ? articlesEnabled&&row.enabled===true&&row.expiresAt!==null&&articleGrantScopes(metadata,permissions) : decodeAgentPermissions(permissions);
     const expires = row.expiresAt === null ? null : new Date(row.expiresAt as string|Date).valueOf();
     if (row.id !== id || typeof row.referenceId !== 'string' || !row.referenceId || !metadata || typeof metadata !== 'object' ||
         typeof metadata.spaceId !== 'string' || !metadata.spaceId || row.enabled !== true && row.enabled !== null ||
@@ -68,7 +70,7 @@ export async function readCurrentAgentGrant(pool:GrantLookupPool, id:string, pol
     }
     const policy=policyGrant?.businessDataPolicy?{businessDataPolicy:policyGrant.businessDataPolicy,allowedOperationIds:policyGrant.allowedOperationIds}:{};
     const base={grantId:id,ownerId:row.referenceId,spaceId:metadata.spaceId as string,scopes:(policyGrant?.scopes??scopes) as readonly OperationScope[],...policy,authorizationRevision:classificationDigest({version:'classification-producer-v1',id,ownerId:row.referenceId,spaceId:metadata.spaceId,permissions,enabled:row.enabled,expiresAt:expires===null?null:new Date(expires).toISOString(),...(policyGrant?.businessDataPolicy?{businessDataPolicy:policyGrant.businessDataPolicy,operationIds:policyGrant.allowedOperationIds}:{})})};
-    if(!filesEnabled||article||learning)return base;
+    if(!filesEnabled||article||learning||recipeSelection)return base;
     const permission=(await pool.query('SELECT lifeos_agent.read_file_handoff_permission($1,$2,$3) AS value',[id,row.referenceId,metadata.spaceId])).rows[0] as {value?:unknown}|undefined;
     return extendFileGrant(base,permission?.value,true);
   } catch {return null;}
@@ -77,6 +79,7 @@ export async function readCurrentAgentGrant(pool:GrantLookupPool, id:string, pol
 /** Read-only readiness uses the same live business permit as the write guard. */
 export function agentOperationAvailable(id:string, personal:PersonalConfig, fenceReady:boolean, modules:AgentModules={organization:false,classification:false}):boolean {
   const operation = agentCapabilityOperations.find(entry => entry.id === id);
+  if(operation?.module==='recipeSelection'&&(!modules.recipeSelection||!personal.cookingEnabled||!personal.recipeSelectionEnabled||!fenceReady))return false;
   if(operation?.module==='learning'&&(!modules.learning||!fenceReady))return false;
   if(operation?.module==='fileHandoff'&&(!modules.fileHandoff||!fenceReady))return false;
   if((isRequirementEventOperation(id)||id==='streamRequirementEvents')&&!modules.requirementEvents)return false;
@@ -222,13 +225,14 @@ async function initialize(platform: PlatformConfig, personal: PersonalConfig, co
     const eventReady=async()=>{await verifyRequirementEventReadiness(business);};
     const openEventNotifications=singleRequirementNotifications(async()=>{await eventReady();notifications??=new Pool({...limits,max:1,connectionString:platform.databaseURL,options:'-c search_path=pg_catalog,lifeos_platform'});return openRequirementNotifications(notifications as SqlPool);});
     const eventService=modules.requirementEvents?new RequirementEventService(new PostgresRequirementEventStore(business as SqlPool,true)):undefined;
-    const repository=new PostgresPlatformRepository(business as SqlPool,true,true,modules,modules.requirementEvents===true);
+    const repository=new PostgresPlatformRepository(business as SqlPool,true,true,modules,modules.requirementEvents===true,personal.recipeSelectionEnabled===true&&modules.recipeSelection===true);
     let fileHandoff:FileHandoffRuntime|undefined;
     if(modules.fileHandoff)try{const fileConfig=readFileHandoffConfig(process.env);if(fileConfig)fileHandoff=await createFileHandoffRuntime(business as SqlPool,personal,fileConfig,modules.businessDataPolicy,async()=>requirePersonalBusinessWrite(personal,process.env.LIFEOS_REVIEW_GIT_SHA??''));}catch{/* Optional file readiness never substitutes for legacy business authority. */}
     const classificationReady=async()=>{await verifyAgentBusinessReadiness(business);await verifyClassificationPool(business as SqlPool);};
     const policyOptions=modules.businessDataPolicy?async()=>{
       const catalog=await readBusinessPolicyCatalog(verifier);
       const readiness=await Promise.all(agentCapabilityOperations.map(async operation=>{
+        if(operation.module==='recipeSelection')return false;
         if(!agentOperationAvailable(operation.id,personal,fenceReady,modules))return false;
         if(operation.module==='requirements')await verifyAgentRequirementsReadiness(business);
         if(isRequirementEventOperation(operation.id)||operation.id==='streamRequirementEvents')try{await eventReady();}catch{return false;}
@@ -248,6 +252,7 @@ async function initialize(platform: PlatformConfig, personal: PersonalConfig, co
         new LearningService(new PostgresLearningRepository(business as SqlPool,(client,binding)=>
           assertLearningWriteFence(client,binding,grant.grantId,operation,scopes)))}}:{}),
       ...(eventService?{requirementEvents:{service:eventService,ready:async()=>{try{await eventReady();return true;}catch{return false;}},openNotifications:openEventNotifications}}:{}),
+      ...(modules.recipeSelection?{recipeSelectionReady:()=>recipeSelectionFenceReady(business)}:{}),
       modules,
       fenceWrites: true,
       mountPath: '/api/platform/agent',
@@ -261,9 +266,9 @@ async function initialize(platform: PlatformConfig, personal: PersonalConfig, co
         const key = result.key;
         const spaceId = key?.metadata?.spaceId;
         if (!result.valid || !key || typeof spaceId !== 'string') return null;
-        return readCurrentAgentGrant(verifier,key.id,policyOptions,!!fileHandoff,modules.article===true,modules.learning===true);
+        return readCurrentAgentGrant(verifier,key.id,policyOptions,!!fileHandoff,modules.article===true,modules.learning===true,modules.recipeSelection===true);
       },
-      readCurrentGrant: (id,oauthFence) => oauthFence?readCurrentBusinessOAuthGrant(id,oauthFence,key=>readCurrentAgentGrant(verifier,key,policyOptions,!!fileHandoff)):readCurrentAgentGrant(verifier,id,policyOptions,!!fileHandoff,modules.article===true,modules.learning===true),
+      readCurrentGrant: (id,oauthFence) => oauthFence?readCurrentBusinessOAuthGrant(id,oauthFence,key=>readCurrentAgentGrant(verifier,key,policyOptions,!!fileHandoff)):readCurrentAgentGrant(verifier,id,policyOptions,!!fileHandoff,modules.article===true,modules.learning===true,modules.recipeSelection===true),
       operationAvailable: async id => {
         if(!agentOperationAvailable(id,personal,fenceReady,modules))return false;
         if(agentCapabilityOperations.find(op=>op.id===id)?.module==='fileHandoff')return !!fileHandoff&&await fileHandoff.ready();
