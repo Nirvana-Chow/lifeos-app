@@ -10,6 +10,7 @@ import type {RequirementEventService} from '../requirement-events/service.ts';
 import {RequirementAdmissionService} from '../requirement-events/admission.ts';
 import {handleStorageReviewAgent} from '../storage-review/agent.ts';
 import {PersonalFinanceService} from '../personal-finance/service.ts';
+import {mediaKinds} from '../personal-media/domain.ts';
 import {financeKeys} from '../platform/domain.ts';
 import type {OperationScope,AgentRecordType} from './personal-operation-registry.ts';
 import {isRecordModule,personalRecordModuleEnabled,completeRecordFields,personalRecordDetail,personalRecordSnapshot,fencedRecordRepository} from './personal-records.ts';
@@ -131,7 +132,15 @@ export function createAgentHandler(options: Options) {
       if (operation.id === 'discoverV2') {
         const permitted = agentOperations.filter(entry => entry.requiredScopes.every(scope => actor.scopes.includes(scope)) && (!actor.businessDataPolicy&&!actor.oauthFence || entry.module==='catalog' || actor.allowedOperationIds?.includes(entry.id)));
         const readiness = await Promise.all(permitted.map(entry => available(entry.id)));
-        return respond(200, {apiVersion:'2', ...(actor.businessDataPolicy?{authorization:{businessDataPolicy:actor.businessDataPolicy,scopes:actor.scopes}}:{}), operations:permitted.filter((_, index) => readiness[index]),eventTransports:(await Promise.all(agentEventTransports.map(async transport=>transport.requiredScopes.every(scope=>actor.scopes.includes(scope))&&(!actor.businessDataPolicy&&!actor.oauthFence||actor.allowedOperationIds?.includes(transport.id))&&await available(transport.id)?transport:null))).filter(transport=>transport!==null)});
+        const operations = permitted.filter((_, index) => readiness[index]);
+        const mediaWrites = operations.filter(({id}) => id === 'createMedia' || id === 'updateMedia');
+        return respond(200, {
+          apiVersion:'2',
+          ...(actor.businessDataPolicy?{authorization:{businessDataPolicy:actor.businessDataPolicy,scopes:actor.scopes}}:{}),
+          operations,
+          ...(mediaWrites.length?{mediaWriteKinds:Object.fromEntries(mediaWrites.map(({id}) => [id,mediaKinds]))}:{}),
+          eventTransports:(await Promise.all(agentEventTransports.map(async transport=>transport.requiredScopes.every(scope=>actor.scopes.includes(scope))&&(!actor.businessDataPolicy&&!actor.oauthFence||actor.allowedOperationIds?.includes(transport.id))&&await available(transport.id)?transport:null))).filter(transport=>transport!==null),
+        });
       }
       if (operation.id === 'discover') {
         return respond(200, {apiVersion: agentApiVersion,

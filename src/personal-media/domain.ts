@@ -1,6 +1,5 @@
 import {object,PlatformError,validateId,validateRevision} from '../platform/domain.ts';
 import {validateCalendarDate} from '../calendar-candidate/domain.ts';
-import type {PublicEntry} from '../platform/contracts.ts';
 
 export const legacyMediaKinds=['book','film','series'] as const;
 export const mediaKinds=[...legacyMediaKinds,'music','photography'] as const;
@@ -9,14 +8,10 @@ export const mediaProviders=['manual','openlibrary','tmdb','imdb','douban'] as c
 export type MediaKind=typeof mediaKinds[number];
 export type MediaState=typeof mediaStates[number];
 export const isManualOnlyMediaKind=(kind:unknown)=>kind==='music'||kind==='photography';
-export function isExtendedMediaPersonal(value:unknown):boolean {
- return !!value&&typeof value==='object'&&'mediaKind' in value&&isManualOnlyMediaKind(value.mediaKind);
+export function extendedMediaKind(value:unknown):'music'|'photography'|null {
+ return value&&typeof value==='object'&&'mediaKind' in value&&isManualOnlyMediaKind(value.mediaKind)?value.mediaKind:null;
 }
-export function isMediaEntryReadOnly(entry:Pick<PublicEntry,'draft'|'source'>):boolean {
- const current='personal' in entry.draft?entry.draft.personal:undefined;
- const original=entry.source.original as {input?:{fields?:{personal?:unknown}}}|null;
- return isExtendedMediaPersonal(current)||isExtendedMediaPersonal(original?.input?.fields?.personal);
-}
+export const isExtendedMediaPersonal=(value:unknown)=>extendedMediaKind(value)!==null;
 export type MediaReference={id:string;sourceId:string;revision:number};
 export type MediaLinks={project:MediaReference|null;domain:MediaReference|null;topics:MediaReference[]};
 export type MediaPersonal={

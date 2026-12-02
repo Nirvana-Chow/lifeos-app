@@ -56,9 +56,10 @@ function PersistentFrame({path,store,location,push,children}:Options&{
   initialPage={location.page} initialModal={location.page==='settings'?'settings':location.modal}
   initialSettingsPanel={location.panel} initialClassificationPlanId={location.planId}
   unifiedRoute={{path,push}}
+  onBeforeNavigate={()=>route?.activeContentGuard.current?.()!==false&&
+   (isContentRoute||task?.onBeforeNavigate?.()!==false)}
   {...(isContentRoute?{
    contentPage:{wide:true,title:isBusinessRecordWorkspaceRoute(path)?businessRecordWorkspaceTitles[path]:path==='/personal/storage-review'?'存储审核':path==='/personal/finance'?'财务':'记录',content:children},
-   onBeforeNavigate:()=>route?.activeContentGuard.current?.()!==false,
   }:{})}
  />;
 }

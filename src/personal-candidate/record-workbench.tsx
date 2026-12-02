@@ -27,7 +27,7 @@ import {CompactHealthRow,compactHealthVirtualizerOptions,exerciseHistoryRecord,p
 import {projectHealthTrend,type HealthMetric} from '../personal-health/projection';
 import {TrainingCalendar} from '../personal-health/xunji-log/calendar';
 import {HealthTrendView} from '../personal-health/trend';
-import {emptyMediaPersonal,isManualOnlyMediaKind,isMediaEntryReadOnly,type MediaPersonalFields,type MediaPersonal} from '../personal-media/domain';
+import {emptyMediaPersonal,isExtendedMediaPersonal,type MediaPersonalFields,type MediaPersonal} from '../personal-media/domain';
 import {MediaFields} from '../personal-media/MediaFields';
 import {MediaBoard} from '../personal-media/MediaBoard';
 import {MediaGallery} from '../personal-media/gallery';
@@ -58,8 +58,8 @@ const journalAutosaveDelayMs=1200;
 class PersonalReadError extends Error{
  constructor(readonly status:number,message:string){super(message);}
 }
-async function json(path:string){
- const response=await fetch('/api/platform/personal/'+path,{credentials:'same-origin',cache:'no-store'});
+async function json(path:string,signal?:AbortSignal){
+ const response=await fetch('/api/platform/personal/'+path,{credentials:'same-origin',cache:'no-store',signal});
  const value=await response.json().catch(error=>{if(response.ok)throw error;return null;});
  if(!response.ok)throw new PersonalReadError(response.status,value?.error?.message||'读取未完成，请重试。');
  return value;
@@ -79,15 +79,15 @@ function existingThoughtTopics(entries:PublicEntry[],spaceId:string){
  });
 }
 const thoughtTopicKey=(pin:PersonalReference)=>JSON.stringify([pin.id,pin.sourceId,pin.revision]);
-async function readThoughtTopicSnapshot(spaceId:string):Promise<PublicEntry[]>{
- const snapshot=await json('topic/snapshot');
+async function readThoughtTopicSnapshot(spaceId:string,read=json):Promise<PublicEntry[]>{
+ const snapshot=await read('topic/snapshot');
  if(snapshot.scope!=='full-current-snapshot'||snapshot.truncated!==false||!Array.isArray(snapshot.items)||
   snapshot.total!==snapshot.items.length||snapshot.items.length>10000)throw Error();
  const topics=snapshot.items.map((entry:unknown)=>ownerRecord(entry,'topic',spaceId));
  if(new Set(topics.map((entry:PublicEntry)=>entry.id)).size!==topics.length)throw Error();
  return topics;
 }
-export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDuringRefresh=false,linkedPersonId,careerSection,writeJournal,journalDay,onJournalSaved,composeThought=false,onThoughtLaunch}:{type:RecordModule;allowNavigationDuringRefresh?:boolean;linkedPersonId?:string;careerSection?:CareerSection;writeJournal?:boolean;journalDay?:string;onJournalSaved?:()=>void;composeThought?:boolean;onThoughtLaunch?:()=>void;navigationGuard?:{current:(()=>boolean)|null}}){
+export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDuringRefresh=false,linkedPersonId,careerSection,writeJournal,journalDay,onJournalSaved,composeThought=false,onThoughtLaunch,thoughtPopup}:{type:RecordModule;allowNavigationDuringRefresh?:boolean;linkedPersonId?:string;careerSection?:CareerSection;writeJournal?:boolean;journalDay?:string;onJournalSaved?:()=>void;composeThought?:boolean;onThoughtLaunch?:()=>void;thoughtPopup?:{scope:string;onDismiss:()=>void};navigationGuard?:{current:(()=>boolean)|null}}){
  const title=labels[careerSection??type];
  const awaitingJournalDay=writeJournal===true&&!journalDay;
  const verified=useOwnerPageVerification(),hasPrivacyBoundary=verified!==null;
@@ -150,6 +150,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  },[blocked,editor,verified]);
  // Hosted traversal may cancel a passive refresh. Detail reads and mutations still own the guard.
  const refreshing=useRef(false);
+ const refreshRequest=useRef<AbortController|null>(null);
  function leave(allowRefresh=false){
   const draft=currentDraft();
   const allowed=(!busyRef.current||allowRefresh&&refreshing.current)&&!['saving','uncertain'].includes(session.current?.getSnapshot().phase??'')&&(!draft||JSON.stringify(draft.fields)===draft.initial||window.confirm('放弃尚未保存的修改？'));
@@ -160,30 +161,44 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  useEffect(()=>{const warn=(event:BeforeUnloadEvent)=>{if(dirty||blocked){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',warn);return()=>window.removeEventListener('beforeunload',warn);},[dirty,blocked]);
  async function refresh(){
   const token=++generation.current;
+  refreshRequest.current?.abort();
+  const controller=new AbortController();
+  refreshRequest.current=controller;
+  const isCurrent=()=>token===generation.current&&!controller.signal.aborted;
+  async function read(path:string){
+   if(isCurrent()){
+    const result=await json(path,controller.signal);
+    if(isCurrent())return result;
+   }
+   throw new DOMException('Background read cancelled','AbortError');
+  }
   refreshing.current=true;setBusy(true);setError('');
   try{
-   const next=readStatus(await json('status'));
+   const next=readStatus(await read('status'));
    if(!recordModuleEnabled(type,next))throw Error('此模块尚未开放。');
-   const data=await json(type+'/snapshot');
+   if(thoughtPopup&&keyOf(next)!==thoughtPopup.scope)throw Error('本人空间已变化，请重新核对。');
+   if(thoughtPopup&&!canWriteThought(next))throw Error('当前没有新增思考权限。');
+   const data=thoughtPopup?{items:[],truncated:false,total:0}:await read(type+'/snapshot');
    if(!Array.isArray(data.items)||data.truncated!==false||data.total!==data.items.length)throw Error('完整记录未读取完成。');
    const rows=data.items.map((entry:unknown)=>ownerRecord(entry,type,next.spaceId));
-   const references=await json('overview?today='+new Date().toISOString().slice(0,10));
-   let after=readStatus(await json('status'));
+   const references=thoughtPopup?{items:await readThoughtTopicSnapshot(next.spaceId,read)}:
+    await read('overview?today='+new Date().toISOString().slice(0,10));
+   let after=readStatus(await read('status'));
    if(!recordModuleEnabled(type,after))throw Error('此模块尚未开放。');
-   if(token!==generation.current)return;
+   if(!isCurrent())return;
    const scope=keyOf(after);
    if(keyOf(next)!==scope){
     if(type==='journal'){discardJournalDraft();hide();setError('本人空间已变化，请重新核对。');}
     return;
    }
+   if(thoughtPopup&&!canWriteThought(after))throw Error('当前没有新增思考权限。');
    if(type==='journal'&&draftCache.current?.scope!==scope)draftCache.current=null;
    let recoveredTopics:PublicEntry[]|undefined;
-   if(draftCache.current?.editor.thoughtNeedsAuthorization){
+   if(!thoughtPopup&&draftCache.current?.editor.thoughtNeedsAuthorization){
     if(!canWriteThought(after))throw Error('本人身份或写入权限须重新核对。');
-    recoveredTopics=await readThoughtTopicSnapshot(after.spaceId);
-    if(token!==generation.current)return;
-    after=readStatus(await json('status'));
-    if(token!==generation.current)return;
+    recoveredTopics=await readThoughtTopicSnapshot(after.spaceId,read);
+    after=readStatus(await read('status'));
+    if(!isCurrent())return;
     if(keyOf(after)!==scope){discardJournalDraft();throw Error('本人空间已变化，请重新核对。');}
     if(!canWriteThought(after))throw Error('本人身份或写入权限须重新核对。');
    }
@@ -218,12 +233,15 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     setMutation(nextSession.getSnapshot());
    }
   }catch(e){
-   if(token!==generation.current)return;
+   if(!isCurrent())return;
    const retained=draftCache.current;
    hide();
    if(type!=='journal')draftCache.current=retained;
    setError(e instanceof Error?e.message:'读取未完成。');
-  }finally{if(token===generation.current){refreshing.current=false;setBusy(false);}}
+  }finally{
+   if(refreshRequest.current===controller)refreshRequest.current=null;
+   if(isCurrent()){refreshing.current=false;setBusy(false);}
+  }
  }
  function recheckJournalAuthorization(){
   hide();
@@ -247,7 +265,10 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     return false;
    }
    current.current=access;setStatus(access);
-   if(!canWriteThought(access))setError('当前没有新增思考权限。');
+   if(!canWriteThought(access)){
+    if(thoughtPopup)hide();
+    setError('当前没有新增思考权限。');
+   }
    return canWriteThought(access);
   }
   try{
@@ -276,7 +297,9 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  function hide(){
   if(type==='journal')resetJournalAutosave();
   if(current.current&&editorRef.current)draftCache.current={scope:keyOf(current.current),editor:editorRef.current,history:[]};
-  generation.current++;refreshing.current=false;current.current=null;setStatus(null);setEntries([]);setRelatedJournals(null);setResumeId('');setEditor(null);setHistory([]);setOptions(emptyOptions());session.current?.invalidateBinding();session.current=null;setMutation(null);setBusy(false);
+  generation.current++;
+  refreshRequest.current?.abort();refreshRequest.current=null;
+  refreshing.current=false;current.current=null;setStatus(null);setEntries([]);setRelatedJournals(null);setResumeId('');setEditor(null);setHistory([]);setOptions(emptyOptions());session.current?.invalidateBinding();session.current=null;setMutation(null);setBusy(false);
  }
  useEffect(()=>{
   setView(initialRecordView(type,careerSection));
@@ -303,6 +326,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   }
   if(!leave())return;
   if(type==='health')editorRef.current=null;
+  if(thoughtPopup){discardJournalDraft();thoughtPopup.onDismiss();return;}
   setEditor(null);
  }
  async function open(entry:PublicEntry,exerciseMode?:'push'|'restore'){
@@ -370,7 +394,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   cancelAutosaveTimer();
   const active=session.current,token=generation.current;
   if(!editor||status?.writable!==true||!active||blocked||verified===false||novelTopicRequired||
-   (editor.thought&&!thoughtSaveReady)||readOnlyMediaEditor)return;
+   (editor.thought&&!thoughtSaveReady))return;
   const autosave=mode==='autosave';
   if(autosave&&(!editor.entry||verifiedRef.current!==true||!current.current?.writable||
    editorRef.current!==editor||document.visibilityState!=='visible'||busyRef.current||
@@ -384,7 +408,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    const fields=normalizePersonalFields(type,editor.fields);
    const routine=type==='journal'?readJournalRoutine(editor.fields.text):null;
    if(routine&&!Object.values(routine).some(Boolean))throw Error('请至少填写一段日记内容。');
-   const command=makePersonalCommand({ownerId:status.ownerId,spaceId:status.spaceId},type,editor.entry?.id??null,fields,'record-'+crypto.randomUUID(),true,editor.entry?.revision);
+   const command=makePersonalCommand({ownerId:status.ownerId,spaceId:status.spaceId},type,editor.entry?.id??null,fields,(thoughtPopup?'thought-':'record-')+crypto.randomUUID(),true,editor.entry?.revision);
    await active.submit(command,type==='journal');
    if(active!==session.current||(!autosave&&token!==generation.current))return;
    const result=active.getSnapshot();
@@ -413,7 +437,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    if(type==='health')closeExerciseHistory();
    setNotice(newer?'本次保存已确认；记录随后有更新，列表显示最新版本。':'已保存');
    if(type==='journal')onJournalSaved?.();
-   await refresh();
+   if(!thoughtPopup)await refresh();
   }catch(e){
    if(autosave)resetJournalAutosave();
    setError(e instanceof Error?e.message:'请核对输入。');
@@ -434,7 +458,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   return cancelAutosaveTimer;
  },[writeJournal,type,journalAutosave,journalComposing,editor,verified,status,blocked,journalRevisionChanged,mutation?.phase]);
  function create(kind?:PortfolioKind,trigger?:HTMLButtonElement){
-  if(blocked||awaitingJournalDay||!status?.writable||readOnlyMediaShelf||!leave())return;
+  if(blocked||awaitingJournalDay||!status?.writable||!leave())return;
   const fields=type==='health'?emptyHealthFields(health.kind,zone()):careerSection==='resume'?emptyRecordFields('career',zone(),'resume'):fresh(type,kind);
   if(type==='journal'&&writeJournal&&journalDay)fields.occurredOn=journalDay;
   if(type==='media'){
@@ -457,9 +481,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   if(!active||!bound||!bound.writable||busyRef.current||editorRef.current||['saving','uncertain'].includes(active.getSnapshot().phase))return;
   busyRef.current=true;setBusy(true);setError('');setNotice('');
   try{const data=await json(type+'/'+id);if(token!==generation.current||active!==session.current||!current.current||keyOf(bound)!==keyOf(current.current))return;
-   const entry=ownerRecord(data.entry,type,bound.spaceId);
-   if(type==='media'&&isMediaEntryReadOnly(entry))return;
-   const fields=recordStageFields(type,recordFields(entry,type),state);
+   const entry=ownerRecord(data.entry,type,bound.spaceId),fields=recordStageFields(type,recordFields(entry,type),state);
    await active.submit(makePersonalCommand({ownerId:bound.ownerId,spaceId:bound.spaceId},type,entry.id,fields,'record-'+crypto.randomUUID(),true,entry.revision));
    if(token!==generation.current||active!==session.current)return;
    if(active.getSnapshot().phase==='saved'){setNotice('已更新状态');await refresh();}
@@ -468,15 +490,19 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  }
  async function retry(){
   const active=session.current,pending=mutation?.pending,token=generation.current;
-  if(!active||!pending||!mayRetry(pending.type))return;
+  if(!active||!pending||!mayRetry(pending))return;
   await active.retry(pending.type==='journal');
   if(active!==session.current||token!==generation.current||active.getSnapshot().phase!=='saved')return;
   discardJournalDraft();setHistory([]);setNotice('上次的'+recordLabels[pending.type]+'已保存');
   if(pending.type==='journal')onJournalSaved?.();
-  await refresh();
+  if(!thoughtPopup)await refresh();
  }
- function mayRetry(pendingType:PersonalType){
-  return status?.writable===true&&verified!==false&&!busy&&(pendingType!=='journal'||status.allowedTypes.includes('journal'));
+ function popupOwnsRequest(pending:NonNullable<PersonalState['pending']>){
+  return pending.type==='journal'&&pending.id===null&&pending.key.startsWith('thought-');
+ }
+ function mayRetry(pending:NonNullable<PersonalState['pending']>){
+  if(thoughtPopup&&(!popupOwnsRequest(pending)||!thoughtAllowed))return false;
+  return status?.writable===true&&verified!==false&&!busy&&(pending.type!=='journal'||status.allowedTypes.includes('journal'));
  }
  const sectionEntries=useMemo(()=>careerSection?entries.filter(entry=>{
   const record=recordFields(entry,'career').personal;
@@ -510,7 +536,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   const visibleIds=new Set(rows.map(row=>row.id));
   return allPeople.filter(person=>visibleIds.has(person.id)&&(!linkedProfile||person.id===linkedProfile));
  },[allPeople,rows,linkedProfile]);
- const mediaEntries=useMemo(()=>type==='media'?tableRows.map(entry=>({id:entry.id,revision:entry.revision,fields:recordFields(entry,type) as MediaPersonalFields,readOnly:isMediaEntryReadOnly(entry)})):[],[tableRows,type]);
+ const mediaEntries=useMemo(()=>type==='media'?tableRows.map(entry=>({id:entry.id,revision:entry.revision,fields:recordFields(entry,type) as MediaPersonalFields})):[],[tableRows,type]);
  const mediaBoardKind=mediaKind==='reading'||mediaKind==='novel'?'book':mediaKind;
  const careerEntries=useMemo(()=>type==='career'?entries.map(entry=>({id:entry.id,sourceId:entry.source.id,revision:entry.revision,fields:recordFields(entry,type) as CareerPersonalFields})):[],[entries,type]);
  const resumes=careerEntries.filter(row=>row.fields.personal.careerKind==='resume'&&rows.some(entry=>entry.id===row.id)),selectedResume=resumes.find(row=>row.id===resumeId)??resumes[0]??null;
@@ -534,8 +560,8 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  const careerRecord=type==='career'&&editor?.entry?{id:editor.entry.id,sourceId:editor.entry.source.id,revision:editor.entry.revision,fields:recordFields(editor.entry,'career') as CareerPersonalFields}:null;
  const fields=editor?.fields,links=fields?.personal?.type==='journal'?fields.personal.links:emptyLinks();
  const media=fields?.personal;
- const readOnlyMediaShelf=type==='media'&&isManualOnlyMediaKind(mediaKind);
- const readOnlyMediaEditor=type==='media'&&!!editor?.entry&&isMediaEntryReadOnly(editor.entry);
+ const savedMediaDraft=type==='media'?editor?.entry?.draft:null;
+ const lockMediaKind=!!savedMediaDraft&&'personal' in savedMediaDraft&&isExtendedMediaPersonal(savedMediaDraft.personal);
  const novelTopicRequired=editor?.fromNovelShelf===true&&
   (media?.type!=='media'||!matchesMediaBrowse(media,'novel',options.topic));
  const setFields=(fields:RecordFields)=>{
@@ -567,9 +593,11 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    <Button variant="outline" disabled={blocked||dirty} onClick={()=>void refresh()}>刷新</Button>
    {type==='person'
     ?status?.writable===true&&verified!==false&&<Button type="button" disabled={blocked} onClick={event=>create(undefined,event.currentTarget)}>新增人物</Button>
-    :!readOnlyMediaShelf&&<Button disabled={!status?.writable||blocked||awaitingJournalDay} onClick={event=>create(undefined,event.currentTarget)}>新增{type==='health'?healthKindLabels[health.kind]:title}</Button>}</div>;
+    :<Button disabled={!status?.writable||blocked||awaitingJournalDay} onClick={event=>create(undefined,event.currentTarget)}>新增{type==='health'?healthKindLabels[health.kind]:title}</Button>}</div>;
  const recovery=mutation?.phase==='uncertain'&&<div className={s.recovery}>
-  {mutation.pending?<Button type="button" variant="outline" disabled={!mayRetry(mutation.pending.type)}
+  {mutation.pending?
+   thoughtPopup&&!popupOwnsRequest(mutation.pending)?<p>另有待确认的保存，请回原入口核对。</p>:
+   <Button type="button" variant="outline" disabled={!mayRetry(mutation.pending)}
    onClick={()=>void retry()}>继续上次保存（{recordLabels[mutation.pending.type]}）</Button>:<p>保留的请求无法核对，请保留当前页面。</p>}
  </div>;
  const feedback=<>
@@ -578,7 +606,6 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   {!(type==='journal'&&editor)&&<>{mutation?.error&&<p role="alert">{mutation.error}</p>}{recovery}</>}
  </>;
  const records=<>
-  {status&&readOnlyMediaShelf&&<p className={s.description}>音乐与摄影记录当前只读。</p>}
   {status&&type==='media'&&mediaKind==='novel'&&<p className={s.description}>此处显示已关联「网文」或「小说」主题的书籍。</p>}
   {status&&type==='health'&&health.view!=='training'&&<HealthSourceNote showNutrition={health.section==='body'}/>}
   {status&&view==='overview'&&type==='person'?<div className={s.contentView}><PeopleOverview people={people} allPeople={allPeople} onOpen={openById} journals={relatedJournals} journalEnabled={status.allowedTypes.includes('journal')} onBeforeNavigate={leave}/></div>
@@ -594,13 +621,21 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  return <div ref={root} className={s.workbench} data-personal-record-module={type}>
   {status&&type==='health'&&<HealthSectionNav section={health.section} onSection={health.setSection}/>}
   {status&&type==='health'&&health.section==='exercise'&&<ExerciseRecordFilters category={health.category} status={health.status} inTable={health.view==='table'} onCategory={health.setCategory} onStatus={health.setStatus}/>}
-  {writeJournal?<><div className={s.toolbar}>
+  {thoughtPopup?<>{feedback}{!editor&&verified!==false&&<div className={s.toolbar}>
+   {busy&&<p role="status">正在核对思考编辑权限…</p>}
+   {error&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void refresh()}>重新核对思考编辑权限</Button>}
+   {(!mutation?.pending||!popupOwnsRequest(mutation.pending))&&
+    <Button type="button" variant="ghost" disabled={busy} onClick={()=>{
+     if(mutation?.phase==='uncertain'&&(!mutation.pending||!popupOwnsRequest(mutation.pending)))thoughtPopup.onDismiss();
+     else closeEditor();
+    }}>关闭思考编辑</Button>}
+  </div>}</>:writeJournal?<><div className={s.toolbar}>
    {status?.writable===true&&verified!==false&&<Button type="button" disabled={blocked||awaitingJournalDay} onClick={()=>create()}>写日记</Button>}
    {!status&&error&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void refresh()}>重新读取日记编辑器</Button>}
    {thoughtRequested&&status&&!blocked&&!thoughtLaunched.current&&!thoughtAllowed&&
     <p role="status">当前没有新增思考权限。</p>}
   </div>{feedback}<details className={s.personActions}><summary>管理日记</summary>{toolbar}{records}</details></>:<>{toolbar}{feedback}{records}</>}
-  <Dialog open={!!editor&&verified!==false} onOpenChange={open=>{if(!open)closeEditor();}}><DialogContent container={root.current} className={s.dialog} showCloseButton={!blocked} onCloseAutoFocus={event=>{
+  <Dialog open={!!editor&&verified!==false} onOpenChange={open=>{if(!open)closeEditor();}}><DialogContent container={thoughtPopup?undefined:root.current} className={s.dialog} showCloseButton={!blocked} onCloseAutoFocus={event=>{
    if(type==='person'||type==='media'){
     const trigger=editorTrigger.current;
     editorTrigger.current=null;
@@ -618,7 +653,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     if(editorRef.current)return;
     root.current?.querySelector<HTMLElement>('[data-exercise-record="'+CSS.escape(id)+'"]')?.focus({preventScroll:true});
    });
-  }}><DialogTitle>{readOnlyMediaEditor?'查看':editor?.entry?'编辑':'新增'}{editor?.thought?'思考':title}</DialogTitle><DialogDescription className={s.description}>{readOnlyMediaEditor?'这条记录当前只读。':editor?.thought?'保存后可在最近思考和记录中查看。':careerSection==='resume'?'引用已保存的职业经历与项目成果，整理和预览简历版本。':recordModuleDescriptions[type]}</DialogDescription>{fields&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!status?.writable||readOnlyMediaEditor} className={s.form}><label>{type==='person'?'姓名':'标题'}<Input required maxLength={240} value={fields.title} onChange={event=>setFields({...fields,title:event.target.value})}/></label>{writeJournal&&type==='journal'&&!editor?.thought&&<Button type="button" variant="outline" size="sm" disabled={fields.text.length>0}
+  }}><DialogTitle>{editor?.entry?'编辑':'新增'}{editor?.thought?'思考':title}</DialogTitle><DialogDescription className={s.description}>{editor?.thought?'保存后可在最近思考和记录中查看。':careerSection==='resume'?'引用已保存的职业经历与项目成果，整理和预览简历版本。':recordModuleDescriptions[type]}</DialogDescription>{fields&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!status?.writable} className={s.form}><label>{type==='person'?'姓名':'标题'}<Input required maxLength={240} value={fields.title} onChange={event=>setFields({...fields,title:event.target.value})}/></label>{writeJournal&&type==='journal'&&!editor?.thought&&<Button type="button" variant="outline" size="sm" disabled={fields.text.length>0}
    onClick={()=>{
     if(fields.text.length>0)return;
     setFields({...fields,text:journalRoutineTemplate});
@@ -641,7 +676,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     ?<>请先<Link className="underline underline-offset-2" href="/personal/edit?type=topic" prefetch={false}
       onNavigate={navigationGuard?undefined:event=>{if(!leave())event.preventDefault();}}>打开主题录入</Link>核对或登记已确认的主题，再返回书架新增。</>
     :'标签可用后，请刷新书架再新增。'}</>}</p>}
-  {type==='media'&&<MediaFields value={fields.personal as MediaPersonal} options={options} onChange={personal=>setFields({...fields,personal})}/>}
+  {type==='media'&&<MediaFields value={fields.personal as MediaPersonal} options={options} lockKind={lockMediaKind} onChange={personal=>setFields({...fields,personal})}/>}
   {type==='career'&&<CareerFields value={fields.personal as CareerPersonal} options={options} kinds={careerSection==='career'?careerKinds.filter(kind=>kind!=='resume'):undefined} lockKind={!!editor?.entry||careerSection==='resume'} onChange={personal=>setFields({...fields,personal})}/>}
   {type==='portfolio'&&<><label>持有类别<select aria-label="持有类别" disabled={!!editor?.entry} value={(fields.personal as PersonalPortfolio).portfolioKind} onChange={event=>setFields({...fields,personal:emptyPortfolioPersonal(event.target.value as PortfolioKind)})}>{portfolioKinds.map(kind=><option key={kind} value={kind}>{portfolioKindLabels[kind]}</option>)}</select></label><PortfolioFields value={fields.personal as PersonalPortfolio} options={options} onChange={personal=>setFields({...fields,personal})}/></>}
   {type==='journal'&&!editor?.thought&&<div className={s.relations}><RelationFields value={links} options={options} onChange={next=>setFields({...fields,personal:{type:'journal',links:{...next,people:links.people}} as JournalPersonal})}/>{peoplePins(links.people)}</div>}
@@ -661,7 +696,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    {!thoughtTopics.length&&thoughtAllowed&&<p className={s.description}>你可以先填写内容。<Link href="/personal/edit?type=topic" target="_blank" rel="noopener" prefetch={false}>打开标签录入</Link>，新建名为「思考」的标签，返回后重新核对。</p>}
    <Button type="button" variant="outline" onClick={()=>void recheckThoughtTopics()}>重新核对标签</Button>
   </div>}
-  {!readOnlyMediaEditor&&<div className={s.actions}><Button type="button" variant="outline" onClick={closeEditor}>取消</Button><Button type="submit" disabled={novelTopicRequired||(editor?.thought&&!thoughtSaveReady)}>保存</Button></div>}</fieldset></form>}
+  <div className={s.actions}><Button type="button" variant="outline" onClick={closeEditor}>取消</Button><Button type="submit" disabled={novelTopicRequired||(editor?.thought&&!thoughtSaveReady)}>保存</Button></div></fieldset></form>}
   {type==='journal'&&<>
    {journalSaveNotice&&<p role="status">{journalSaveNotice}</p>}
    {error&&<p role="alert" className={s.error}>{error}</p>}

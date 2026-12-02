@@ -162,13 +162,13 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    await expect(card('novel')).toBeVisible();
    await expect(card('book')).toHaveCount(0);
    await filter.selectOption('music');
-   await expect(page.getByRole('button',{name:'新增书影音',exact:true})).toHaveCount(0);
+   await expect(page.getByRole('button',{name:'新增书影音',exact:true})).toBeEnabled();
    await expect(board.getByRole('status')).toContainText('当前显示 1 部作品');
-   await expect(board.getByRole('combobox',{name:'Synthetic manual music的状态',exact:true})).toBeDisabled();
+   await expect(board.getByRole('combobox',{name:'Synthetic manual music的状态',exact:true})).toBeEnabled();
    await filter.selectOption('photography');
-   await expect(page.getByRole('button',{name:'新增书影音',exact:true})).toHaveCount(0);
+   await expect(page.getByRole('button',{name:'新增书影音',exact:true})).toBeEnabled();
    await expect(board.getByRole('status')).toContainText('当前显示 1 部作品');
-   await expect(board.getByRole('combobox',{name:'Synthetic manual photography的状态',exact:true})).toBeDisabled();
+   await expect(board.getByRole('combobox',{name:'Synthetic manual photography的状态',exact:true})).toBeEnabled();
    await filter.selectOption('screen');
    await expect(card('book')).toHaveCount(0);
    await expect(card('film')).toBeVisible();
@@ -182,7 +182,7 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    await page.getByRole('button',{name:'新增书影音',exact:true}).click();
    const workType=page.getByRole('combobox',{name:'作品类型',exact:true});
    await expect(workType).toHaveValue('film');
-   await expect(workType.getByRole('option')).toHaveCount(3);
+   await expect(workType.getByRole('option')).toHaveCount(5);
    await workType.selectOption('series');
    await expect(workType).toHaveValue('series');
    await page.getByRole('button',{name:'关闭',exact:true}).click();
@@ -203,16 +203,17 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    for(const kind of ['music','photography'] as const){
     const name='Synthetic manual '+kind;
     await filter.selectOption(kind);
-    await expect(page.getByRole('button',{name:'新增书影音',exact:true})).toHaveCount(0);
     const record=gallery.getByRole('button',{name:'打开作品：'+name,exact:true});
     const sourceLink=gallery.getByRole('link',{name:'查看来源：'+name+'（在新标签页打开）',exact:true});
     await expect(sourceLink).toHaveAttribute('href','https://example.invalid/source');
     await record.click();
-    const viewer=page.getByRole('dialog',{name:'查看书影音',exact:true});
+    const viewer=page.getByRole('dialog',{name:'编辑书影音',exact:true});
     await expect(viewer.getByLabel('标题',{exact:true})).toHaveValue(name);
-    await expect(viewer.getByLabel('标题',{exact:true})).toBeDisabled();
-    await expect(viewer.getByRole('combobox',{name:'作品类型',exact:true})).toHaveValue(kind);
-    await expect(viewer.getByRole('button',{name:'保存',exact:true})).toHaveCount(0);
+    await expect(viewer.getByLabel('标题',{exact:true})).toBeEditable();
+    const lockedKind=viewer.getByRole('combobox',{name:'作品类型',exact:true});
+    await expect(lockedKind).toHaveValue(kind);
+    await expect(lockedKind).toBeDisabled();
+    await expect(viewer.getByRole('button',{name:'保存',exact:true})).toBeEnabled();
     const stored=[...repo.rows.values()].find(entry=>'title'in entry.draft&&entry.draft.title===name);
     assert.ok(stored&&reads.includes('/api/platform/personal/media/'+stored.id));
     assert.equal(stored.revision,2);
@@ -220,6 +221,29 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
     await expect(record).toBeFocused();
    }
    assert.deepEqual(writes,[]);
+   for(const kind of ['music','photography'] as const){
+    const name='Synthetic created '+kind;
+    await filter.selectOption(kind);
+    await page.getByRole('button',{name:'新增书影音',exact:true}).click();
+    const editor=page.getByRole('dialog',{name:'新增书影音',exact:true});
+    const newKind=editor.getByRole('combobox',{name:'作品类型',exact:true});
+    await expect(newKind).toHaveValue(kind);
+    await expect(newKind).toBeEnabled();
+    await editor.getByLabel('标题',{exact:true}).fill(name);
+    await editor.getByRole('button',{name:'保存',exact:true}).click();
+    await expect(page.locator('[data-record-notice]')).toHaveText('已保存');
+    const created=[...repo.rows.values()].find(entry=>'title'in entry.draft&&entry.draft.title===name);
+    assert.ok(created&&reads.includes('/api/platform/personal/media/'+created.id));
+    await gallery.getByRole('button',{name:'打开作品：'+name,exact:true}).click();
+    const edit=page.getByRole('dialog',{name:'编辑书影音',exact:true});
+    const savedKind=edit.getByRole('combobox',{name:'作品类型',exact:true});
+    await expect(savedKind).toHaveValue(kind);
+    await expect(savedKind).toBeDisabled();
+    await edit.getByLabel('标题',{exact:true}).fill(name+' edited');
+    await edit.getByRole('button',{name:'保存',exact:true}).click();
+    await expect(gallery.getByRole('button',{name:'打开作品：'+name+' edited',exact:true})).toBeVisible();
+    assert.equal(repo.rows.get(created.id)?.revision,2);
+   }
    await page.getByRole('button',{name:'表格',exact:true}).click();
    await filter.selectOption('all');
   }
@@ -296,8 +320,8 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    await expect(body).toHaveAttribute('aria-current','location');
   }
   await page.getByRole('button',{name:'Unsent synthetic '+type,exact:true}).click();const dialog=page.getByRole('dialog');assert.ok(await dialog.evaluate(element=>element.scrollWidth<=element.clientWidth+1));await page.getByRole('button',{name:'关闭',exact:true}).click();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);assert.deepEqual(errors,[]);
-  const expectedWrites=type==='health'?['POST','POST','PATCH']:
-   type==='career'||type==='media'?['POST','PATCH','PATCH']:['POST','PATCH'];
+  const expectedWrites=type==='media'?['POST','PATCH','POST','PATCH','POST','PATCH','PATCH']:
+   type==='health'?['POST','POST','PATCH']:type==='career'?['POST','PATCH','PATCH']:['POST','PATCH'];
   assert.deepEqual(writes,expectedWrites);
   assert.equal(repo.rows.get(id)!.revision,type==='career'||type==='media'?3:2);if(type==='media'||type==='career'||type==='portfolio')await page.getByRole('button',{name:type==='portfolio'?'概览':type==='career'?'求职看板':'看板',exact:true}).click();
   if(type==='person'){
@@ -457,7 +481,10 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
       expect(posts).toHaveLength(0);
       assert.deepEqual(await savedRows(),[]);
       page.once('dialog',dialog=>dialog.accept());
-      await manageTopics.click();
+      await Promise.all([
+       page.waitForURL(url=>url.pathname==='/personal/edit'&&url.searchParams.get('type')==='topic',{timeout:30_000}),
+       manageTopics.click(),
+      ]);
       await expect(page.getByRole('heading',{name:'新建主题',exact:true})).toBeVisible();
       assert.deepEqual(writes,[]);
       return;
