@@ -37,9 +37,6 @@ function assertSameBinding(before:SearchBinding,after:SearchBinding,signal?:Abor
  if(before.ownerId!==after.ownerId||before.spaceId!==after.spaceId)throw auth();
  if(signal?.aborted)throw new DOMException('Aborted','AbortError');
 }
-export async function verifyPersonalSearchBinding(binding:SearchBinding,signal:AbortSignal,fetcher:Fetcher=fetch){
- assertSameBinding(binding,await searchReader(fetcher,signal).identity(),signal);
-}
 export async function loadPersonalSearchOriginal(results:PersonalSearchData,row:SearchRow,signal:AbortSignal,fetcher:Fetcher=fetch){
  const selection=readSearchSelection(row.type,row.id)!;
  const {identity,original}=searchReader(fetcher,signal);
@@ -48,14 +45,16 @@ export async function loadPersonalSearchOriginal(results:PersonalSearchData,row:
  assertSameBinding(results.binding,await identity(),signal);
  return {...results,detail,detailUnavailable:detail===null};
 }
-export async function loadPersonalSearch(query:string,selection:SearchSelection|null,signal?:AbortSignal,fetcher:Fetcher=fetch,dates:PersonalSearchDateRange={},page=1):Promise<PersonalSearchData>{
+export async function loadPersonalSearch(query:string,selection:SearchSelection|null,signal?:AbortSignal,fetcher:Fetcher=fetch,dates:PersonalSearchDateRange={},page=1,expectedBinding?:SearchBinding):Promise<PersonalSearchData>{
  if(selection)selection=readSearchSelection(selection.type,selection.id);
  const range=readPersonalSearchDateRange(dates.from,dates.to,dates.monthDay);
  if(query.length>240)throw new PersonalSearchError('unavailable','搜索内容最多240字。');
  const {read,identity,original}=searchReader(fetcher,signal);
  readPersonalSearchPage(page===1?undefined:String(page),range.monthDay);
  const paged=range.monthDay!==undefined;
- const before=await identity(),value=await read('search?'+searchParams(query,range,page));
+ const before=await identity();
+ if(expectedBinding)assertSameBinding(expectedBinding,before,signal);
+ const value=await read('search?'+searchParams(query,range,page));
  if(value?.scope!==(paged?'filtered-current-page':'full-current-snapshot')||value.query!==query||value.from!==range.from||value.to!==range.to||value.monthDay!==range.monthDay||value.page!==(paged?page:undefined)||!Array.isArray(value.items)||value.items.length>10000)throw unavailable();
  const c=value.coverage;if(!c||!Array.isArray(c.types)||c.types.some((type:unknown)=>!personalTypes.includes(type as never))||new Set(c.types).size!==c.types.length||!Number.isInteger(c.scanned)||c.scanned<value.items.length||c.scanned>10000||!Number.isInteger(c.matched)||c.matched<0||c.matched>c.scanned)throw unavailable();
  const count=paged?Math.max(0,Math.min(personalMonthDayPageSize,c.matched-(page-1)*personalMonthDayPageSize)):c.matched;

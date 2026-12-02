@@ -27,7 +27,7 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
  const origin=await new Promise<string>((accept,reject)=>{const timer=setTimeout(()=>reject(Error('Synthetic Next fixture failed to start')),30000);server.once('exit',()=>{clearTimeout(timer);reject(Error(log));});server.stdout.on('data',chunk=>{log+=String(chunk);const match=log.match(/http:\/\/127\.0\.0\.1:\d+/);if(match){clearTimeout(timer);accept(match[0]);}});});
  const browser=await chromium.launch({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});t.after(()=>browser.close());
  for(const[width,theme]of[[1365,'light'],[390,'dark'],[430,'light']]as const){
-  const page=await browser.newPage({viewport:{width,height:900},colorScheme:theme,timezoneId:'Asia/Shanghai'}),errors:string[]=[],writes:string[]=[],outside:string[]=[],reads:string[]=[];page.on('pageerror',error=>errors.push(error.message));let expired=false,broken=false,brokenOriginal=false;
+  const page=await browser.newPage({viewport:{width,height:900},colorScheme:theme,timezoneId:'Asia/Shanghai'}),errors:string[]=[],writes:string[]=[],outside:string[]=[],reads:string[]=[],searchRequests:string[]=[];page.on('pageerror',error=>errors.push(error.message));let expired=false,broken=false,brokenOriginal=false,journalRevoked=false;
   const discardPrompts:string[]=[];
   page.on('dialog',async dialog=>{
    if(dialog.type()==='beforeunload'){await dialog.accept();return;}
@@ -59,18 +59,22 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
    title:'Synthetic archive unknown date',text:'Archive month-day prose',occurredOn:null,
   }},'browser-month-day-unknown');
   const snapshot=JSON.stringify([...repo.rows.values()]);
-  const handler=createPersonalPlatformHandler({repository:repo,config,storageVerified:true,sessions:{read:async()=>({userId:config.ownerId,email:config.ownerEmail})},assertWritable:async()=>{}});
+  const options={repository:repo,config,storageVerified:true,sessions:{read:async()=>({userId:config.ownerId,email:config.ownerEmail})},assertWritable:async()=>{}};
+  const handler=createPersonalPlatformHandler(options);
+  const withoutJournal={...config,allowedTypes:config.allowedTypes.filter(type=>type!=='journal')};
+  const narrowedHandler=createPersonalPlatformHandler({...options,config:withoutJournal});
   await page.route('**/*',async route=>{const request=route.request(),url=new URL(request.url());if(url.origin!==origin){outside.push(url.origin);return route.abort();}if(!url.pathname.startsWith('/api/'))return route.continue();if(request.method()!=='GET'){
     writes.push(request.method()+' '+url.pathname);
     return route.fulfill({status:405,json:{error:{code:'NO_SYNTHETIC_WRITES'}}});
    }
    if(url.pathname==='/api/platform/personal/todo/workspace-snapshot')assert.equal(url.searchParams.get('include'),'access');
    reads.push(url.pathname);
+   if(url.pathname==='/api/platform/personal/search')searchRequests.push(url.search);
    if(expired)return route.fulfill({status:401,json:{error:{code:'AUTH_REQUIRED'}}});
-   if(url.pathname==='/api/platform/personal/status'||url.pathname==='/api/platform/status')return route.fulfill({status:200,json:{...config,scope:'personal-manual-candidate',storageVerified:true,writable:true}});
+   if(url.pathname==='/api/platform/personal/status'||url.pathname==='/api/platform/status')return route.fulfill({status:200,json:{...(journalRevoked?withoutJournal:config),scope:'personal-manual-candidate',storageVerified:true,writable:true}});
    if(url.pathname.endsWith('/search')&&broken)return route.fulfill({status:503,json:{error:{code:'UNAVAILABLE'}}});
    if(brokenOriginal&&url.pathname==='/api/platform/personal/journal/'+archiveIds[0])return route.fulfill({status:503,json:{error:{code:'UNAVAILABLE'}}});
-   const headers=new Headers(request.headers());headers.set('host',url.host);try{const response=await handler(new Request(url,{headers}));if(!response)return route.fulfill({status:404,json:{error:{code:'NOT_FOUND'}}});assert.equal(response.headers.get('cache-control'),'private, no-store');return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});}catch(error:any){return route.fulfill({status:error.status??503,json:{error:{code:error.code??'UNAVAILABLE'}}});}
+   const headers=new Headers(request.headers());headers.set('host',url.host);try{const response=await (journalRevoked?narrowedHandler:handler)(new Request(url,{headers}));if(!response)return route.fulfill({status:404,json:{error:{code:'NOT_FOUND'}}});assert.equal(response.headers.get('cache-control'),'private, no-store');return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});}catch(error:any){return route.fulfill({status:error.status??503,json:{error:{code:error.code??'UNAVAILABLE'}}});}
   });
   const taskUrl=origin+'/personal?page=tasks', searchUrl=origin+'/personal/search';
   const searchReads=()=>reads.filter(path=>path==='/api/platform/personal/search').length;
@@ -110,14 +114,15 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
    assert.ok(reads.includes('/api/platform/personal/journal/'+entry.id));
    await popup.getByRole('button',{name:'返回搜索结果',exact:true}).click();
    await expect(journal).toBeFocused();
-   assert.equal(searchReads(),submitted,'Returning from detail rechecks the owner without rescanning');
+   const returned=searchReads();
+   assert.equal(returned,submitted+1,'Returning from detail reads the current authorized results once');
    const filters=popup.getByText('筛选',{exact:true});
    const startFilter=popup.getByLabel('开始日期',{exact:true});
    await expect(startFilter).toBeHidden();
    await filters.focus();
    await page.keyboard.press('Enter');
    await expect(startFilter).toBeVisible();
-   assert.equal(searchReads(),submitted,'Opening date filters does not read the search snapshot');
+   assert.equal(searchReads(),returned,'Opening date filters does not read the search snapshot');
    await startFilter.fill('2025-12-31');
    await popup.getByLabel('结束日期',{exact:true}).fill('2025-12-31');
    await field.press('Enter');
@@ -276,7 +281,7 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
    await returnFromError.press('Enter');
    await expect(dialogOldest).toBeFocused();
    await expect(dialog.getByRole('navigation',{name:'搜索结果分页'})).toContainText('第 2 页，共 2 页');
-   assert.equal(searchReads(),beforeFailure,'Returning from a failed detail verifies the owner without rescanning');
+   assert.equal(searchReads(),beforeFailure+1,'Returning from a failed detail reads the current authorized results once');
 
    await dialogOldest.press('Enter');
    await expect(dialogError).toContainText('无法核对完整搜索结果');
@@ -292,10 +297,45 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
    expired=true;
    await returnFromError.press('Enter');
    await expect(dialogError).toContainText('本人会话已失效');
+   await expect(dialogError.getByRole('link',{name:'重新登录',exact:true})).toBeVisible();
    await expect(dialogOldest).toHaveCount(0);
    await expect(returnFromError).toHaveCount(0);
    brokenOriginal=false;
    expired=false;
+   await page.keyboard.press('Escape');
+   await expect(dialog).toHaveCount(0);
+
+   // A module can be revoked while the owner, space, and all stored records stay the same.
+   await page.locator('header').getByRole('button',{name:'搜索本人记录',exact:true}).click();
+   const dialogKeyword=dialog.getByRole('searchbox',{name:'搜索标题与正文',exact:true});
+   const dialogStart=dialog.getByLabel('开始日期',{exact:true});
+   const dialogEnd=dialog.getByLabel('结束日期',{exact:true});
+   const dialogMonthDay=dialog.getByLabel('同月同日',{exact:true});
+   await dialogStart.fill('2000-01-01');
+   await dialogEnd.fill('2024-12-31');
+   await dialogKeyword.press('Enter');
+   await next.press('Enter');
+   await expect(dialogOldest).toBeFocused();
+   brokenOriginal=true;
+   await dialogOldest.press('Enter');
+   await expect(dialogError).toContainText('无法核对完整搜索结果');
+   await expect(dialogError.getByRole('link',{name:'重新登录',exact:true})).toHaveCount(0);
+   brokenOriginal=false;
+   journalRevoked=true;
+   const beforeRevocationReturn=searchRequests.length;
+   await returnFromError.press('Enter');
+   await expect(dialog.getByRole('status')).toContainText('没有匹配“Archive month-day”的记录。');
+   await expect(dialogOldest).toHaveCount(0);
+   await expect(dialog.getByText('Archive month-day prose',{exact:true})).toHaveCount(0);
+   await expect(dialogKeyword).toBeFocused();
+   await expect(dialogKeyword).toHaveValue('Archive month-day');
+   await expect(dialogStart).toHaveValue('2000-01-01');
+   await expect(dialogEnd).toHaveValue('2024-12-31');
+   await expect(dialogMonthDay).toHaveValue('02-29');
+   const preservedQuery='?q=Archive+month-day&from=2000-01-01&to=2024-12-31&monthDay=02-29&searchPage=2';
+   assert.deepEqual(searchRequests.slice(beforeRevocationReturn),[preservedQuery]);
+   await expect(dialog.getByRole('link',{name:'在独立页面打开'})).toHaveAttribute('href','/personal/search'+preservedQuery);
+   journalRevoked=false;
    await page.keyboard.press('Escape');
    await expect(dialog).toHaveCount(0);
   }

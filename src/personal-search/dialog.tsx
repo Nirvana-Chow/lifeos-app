@@ -3,7 +3,7 @@ import {useEffect,useId,useRef,useState,type ComponentPropsWithRef} from 'react'
 import {useOwnerPageVerification} from '../personal-candidate/privacy';
 import {readPersonalSearchDateRange} from '../personal-candidate/search-dates.ts';
 import {Dialog,DialogContent,DialogDescription,DialogTitle,DialogTrigger} from '../ui-review/ui/dialog';
-import {loadPersonalSearch,loadPersonalSearchOriginal,PersonalSearchError,verifyPersonalSearchBinding,type PersonalSearchData} from './client.ts';
+import {loadPersonalSearch,loadPersonalSearchOriginal,PersonalSearchError,type PersonalSearchData} from './client.ts';
 import {searchHref,type SearchRow} from './model.ts';
 import {PersonalSearchView,type SearchDraft,type SearchViewState} from './view';
 import s from './styles.module.css';
@@ -27,7 +27,8 @@ function SearchDialogBody({href,draft,onChange}:{href:string;draft:SearchDraft;o
   }else if(resultFocus.current){
    const row=resultFocus.current;
    resultFocus.current=null;
-   content.current?.querySelector<HTMLButtonElement>('[data-search-result="'+row+'"] button')?.focus();
+   const target=content.current?.querySelector<HTMLButtonElement>('[data-search-result="'+row+'"] button');
+   (target??content.current?.querySelector<HTMLInputElement>('input[type="search"]'))?.focus();
   }else if(pageFocus.current){
    pageFocus.current=false;
    content.current?.querySelector<HTMLButtonElement>('[data-search-result] button')?.focus();
@@ -81,11 +82,8 @@ function SearchDialogBody({href,draft,onChange}:{href:string;draft:SearchDraft;o
  }
  function back(){
   if(!context.selected)return;
-  const {results}=context.selected;
-  read({...context,selected:null},async signal=>{
-   await verifyPersonalSearchBinding(results.binding,signal);
-   return results;
-  });
+  const {criteria,page,selected:{results}}=context;
+  read({...context,selected:null},signal=>loadPersonalSearch(criteria.query,null,signal,fetch,criteria.range,page,results.binding));
  }
 
  const {criteria,selected,page}=context;
