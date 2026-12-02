@@ -481,7 +481,10 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
       expect(posts).toHaveLength(0);
       assert.deepEqual(await savedRows(),[]);
       page.once('dialog',dialog=>dialog.accept());
-      await manageTopics.click();
+      await Promise.all([
+       page.waitForURL(url=>url.pathname==='/personal/edit'&&url.searchParams.get('type')==='topic',{timeout:30_000}),
+       manageTopics.click(),
+      ]);
       await expect(page.getByRole('heading',{name:'新建主题',exact:true})).toBeVisible();
       assert.deepEqual(writes,[]);
       return;
