@@ -29,6 +29,21 @@
 .navigationGroup { display:grid; gap:3px; min-width:0; }
 .navigationLabel { padding:0 12px 5px; color:var(--muted-foreground); font-size:12px; font-weight:550; line-height:1.5; }
 .shell:global(.lo-is-collapsed) :global(.lo-sidebar) .navigationLabel { display:none; }
+.adaptiveLayout .navigationGroup[aria-label="日常"] > :is(button,a) {
+ min-inline-size:0;
+ min-block-size:var(--lo-control-height);
+ padding-block:0;
+ column-gap:var(--lo-space-3);
+}
+.adaptiveLayout .navigationGroup[aria-label="日常"] > a { border:1px solid transparent; }
+.adaptiveLayout .navigationGroup[aria-label="日常"] > :is(button,a) > svg { flex:none; inline-size:19px; block-size:19px; }
+.adaptiveLayout .navigationGroup[aria-label="日常"] > :is(button,a) > span {
+ min-inline-size:0;
+ overflow:hidden;
+ text-overflow:ellipsis;
+}
+.adaptiveLayout :global(.lo-mobile-sidebar) .navigationGroup[aria-label="日常"] { --lo-control-height:44px; }
+.adaptiveLayout :global(.lo-mobile-sidebar) .navigationGroup[aria-label="日常"] > :is(button,a) { font-size:inherit; }
 .domainOverview {
  min-width:0;
  margin-bottom:18px;

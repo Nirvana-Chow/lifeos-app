@@ -4,12 +4,12 @@ import {useCallback,useEffect,useId,useMemo,useRef,useState,useSyncExternalStore
 import {requirements,selectRequirements,type Requirement,type RequirementFilters} from '../platform/requirements';
 import {RequirementsTable,RequirementsBoard,RequirementsGantt,implementationLabels,acceptanceLabels,type RequirementView,type RequirementGrouping} from './requirements-views';
 import {RequirementDetail} from './requirements-detail';
-import {RequirementMutationSession,makeRequirementCommand,readRequirementItem,readRequirementsSnapshot,type RequirementBinding,type RequirementMutationState} from '../requirements-candidate/client';
+import {RequirementMutationSession,fetchRequirementRead,makeRequirementCommand,readRequirementItem,readRequirementsSnapshot,type RequirementBinding,type RequirementMutationState} from '../requirements-candidate/client';
 import {requirementDepartureAllowed} from '../requirements-candidate/navigation';
 import type {RequirementFields} from '../requirements-candidate/domain';
 import type {RequirementItem,RequirementsSnapshot} from '../requirements-candidate/service';
 import {deliveryLabels,formatDeliveryTime,isRequirementEvidenceTime,requirementDelivery,requirementIsComplete,type DeliveryState} from './requirements-delivery';
-import {savedProgressEntries} from './requirements-progress';
+import {savedProgressEntries,workflowProgressLabels} from './requirements-progress';
 import {requirementRowProgress} from './requirements-row-progress';
 import {Button} from './ui/button';
 import styles from './requirements-page.module.css';
@@ -21,8 +21,9 @@ const noSubscribe=()=>()=>{};
 const emptyFields=():RequirementFields=>({title:'',body:'',phaseId:phases[0]?.id??'foundation',priority:'P2',plannedStartOn:null,plannedEndOn:null});
 const createPreview=(fields:RequirementFields):Requirement=>({id:'new-requirement',version:1,title:'新增需求',description:fields.body,status:'not_started',delivery:'backlog',sourceRefs:[],acceptanceCriteria:[],evidence:[],blockedBy:[]});
 const viewLabels:Record<RequirementView,string>={table:'表格',board:'看板',gantt:'甘特'};
-type PoolRange='pending'|'completed';
-type SummaryRange='all'|PoolRange;
+type SummaryRange='all'|'pending'|'completed';
+const workflowFilterStates=['planned','in_progress','awaiting_review','blocked','done'] as const;
+type WorkflowFilter='all'|typeof workflowFilterStates[number];
 const summaryLabels:Record<SummaryRange,string>={all:'总需求',completed:'已完成',pending:'未完成'};
 const readError='需求读取暂不可用，当前内容尚未刷新。';
 
@@ -42,11 +43,12 @@ function updateVerifiedSnapshot(snapshot:RequirementsSnapshot|null,entry:Require
 export function RequirementsPage({container,navigationGuard,scope,concealed=false}:{container?:HTMLElement|null;navigationGuard?:{current:(()=>boolean)|null};scope?:string;concealed?:boolean}={}){
  const summaryId=useId();
  const [filters,setFilters]=useState<RequirementFilters>({});
- const [range,setRange]=useState<PoolRange>('pending');
+ const [range,setRange]=useState<SummaryRange>('pending');
  const [summaryRange,setSummaryRange]=useState<SummaryRange>('all');
  const [management,setManagement]=useState(false);
  const [view,setView]=useState<RequirementView>('table');
  const [progressFilter,setProgressFilter]=useState<DeliveryState|'all'>('all');
+ const [workflowFilter,setWorkflowFilter]=useState<WorkflowFilter>('all');
  const [grouping,setGrouping]=useState<RequirementGrouping>('none');
  const filterDisclosure=useRef<HTMLDetailsElement>(null);
  const chooseView=(next:RequirementView)=>{if(filterDisclosure.current)filterDisclosure.current.open=false;setView(next);};
@@ -90,7 +92,7 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
    const observation=pendingObservation.current;
    let snapshot=bound&&afterSave&&observation&&!observation.created?updateVerifiedSnapshot(previous,observation.entry):null;
    if(!snapshot){
-    const result=await fetch('/api/platform/personal/requirements/snapshot',{credentials:'same-origin',cache:'no-store'});
+    const result=await fetchRequirementRead('snapshot');
     if(epoch!==generation.current)return;
     if(result.status===401||result.status===403||result.status===404){closePrivate(false,'当前账号不能读取本人需求，请恢复本人登录。');return;}
     if(!result.ok)throw Error();
@@ -108,7 +110,7 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
     pendingObservation.current=null;
     setCheckingSave(false);
     const latest=bound&&entry.requirement.id===entry.id&&snapshot.items.find(item=>item.id===entry.id&&item.sourceId===entry.sourceId&&item.revision>=entry.revision);
-    if(latest&&created){setRange('pending');setSummaryRange('all');setFilters({});setProgressFilter('all');}
+    if(latest&&created){setRange('pending');setSummaryRange('all');setFilters({});setProgressFilter('all');setWorkflowFilter('all');}
     if(detail===detailGeneration.current){
      if(latest){
       detailGeneration.current++;dirty.current=false;setDetailLoading(false);setCreating(false);setEditorItem(latest);setSelected(latest.requirement);
@@ -155,17 +157,23 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
   }
   return {all:pool.items,completed,pending,observedAt:observedAt??''};
  },[pool,delivery,observedAt]);
+ const workflowMatches=useMemo(()=>{
+  if(!pool||workflowFilter==='all')return null;
+  return new Set(pool.items.filter(item=>!item.baselineConflict&&item.fields.workflow?.state===workflowFilter).map(item=>item.id));
+ },[pool,workflowFilter]);
  const rows=useMemo(()=>selectRequirements(visible,filters).filter(item=>{
   const evidence=delivery.get(item.id);
-  return requirementIsComplete(item,evidence,observedAt)===(range==='completed')&&(progressFilter==='all'||evidence?.state===progressFilter);
- }),[visible,filters,range,progressFilter,delivery,observedAt]);
+  const withinRange=range==='all'||requirementIsComplete(item,evidence,observedAt)===(range==='completed');
+  return withinRange&&(progressFilter==='all'||evidence?.state===progressFilter)&&
+   (workflowMatches===null||workflowMatches.has(item.id));
+ }),[visible,filters,range,progressFilter,delivery,observedAt,workflowMatches]);
  const open=useCallback((item:Requirement,trigger:HTMLButtonElement)=>{
   if(!mayDepart())return;dirty.current=false;opener.current=trigger;setExpanded(false);setSelected(item);setCreating(false);setEditorItem(null);
   const epoch=++detailGeneration.current;
   if(!activeBinding.current)return;
   const before=verifiedSnapshot.current?.items.find(row=>row.id===item.id);
   setDetailLoading(true);
-  void fetch('/api/platform/personal/requirements/'+item.id,{credentials:'same-origin',cache:'no-store'}).then(async response=>{
+  void fetchRequirementRead(item.id).then(async response=>{
    if(epoch!==detailGeneration.current)return;
    if(response.status===401||response.status===403){closePrivate(false,'当前账号不能读取本人需求，请恢复本人登录。');return;}
    if(response.status===404){closeDetail();return;}
@@ -204,9 +212,15 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
   {showManagement?<div className={styles.controls}>
    <div className={styles.filters} role="search" aria-label="筛选需求">
     <label htmlFor="requirements-search">搜索需求<input id="requirements-search" type="search" placeholder="标题、编号或来源" value={filters.query??''} onChange={event=>setFilter('query',event.target.value)}/></label>
-    <label>显示范围<select aria-label="显示范围" value={range} onChange={event=>setRange(event.target.value as PoolRange)}>
-     <option value="pending">待处理</option><option value="completed">已完成</option>
+    <label>显示范围<select aria-label="显示范围" value={range} onChange={event=>setRange(event.target.value as SummaryRange)}>
+     <option value="all">全部需求</option><option value="pending">待处理</option><option value="completed">已完成</option>
     </select></label>
+    {!publicOnly&&<label className={styles.filterField}>推进状态
+     <select aria-label="推进状态" value={workflowFilter} disabled={!pool} onChange={event=>setWorkflowFilter(event.target.value as WorkflowFilter)}>
+      <option value="all">全部</option>
+      {workflowFilterStates.map(state=><option key={state} value={state}>{workflowProgressLabels[state]}</option>)}
+     </select>
+    </label>}
     <label className={styles.filterField}>交付状态
      <select aria-label="交付状态" value={progressFilter} onChange={event=>setProgressFilter(event.target.value as DeliveryState|'all')}>
       <option value="all">全部</option>
@@ -251,6 +265,6 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
    </div>}
   </div>
  </section>}
-  <RequirementDetail observedAt={detailObservedAt} concealed={concealed} editor={selected&&(creating||editorItem)?{editorId:creating?'new':editorItem!.id+':'+editorItem!.revision,fields:mutation.phase==='uncertain'&&mutation.pending?mutation.pending.body.fields:creating?emptyFields():editorItem!.fields,phases,writable,busy:mutation.phase==='saving'||checkingSave,unknown:mutation.phase==='uncertain',error:mutation.error,conflict:editorItem?.baselineConflict??false,onSave:save,onDirty:value=>{dirty.current=value;},onRetry:()=>{void session?.retry();},onRefresh:()=>{if(selected&&opener.current)open(selected,opener.current);}}:undefined} loading={detailLoading} container={container} item={selected} delivery={detailDelivery} phaseTitle={phases.find(phase=>phase.id===selected?.roadmap?.phaseId)?.title??'未排阶段'} expanded={expanded} onExpandedChange={()=>setExpanded(value=>!value)} onClose={()=>{if(currentPhase.current==='saving')session?.cancel();if(currentPhase.current!=='uncertain'&&currentPhase.current!=='saving'&&!mayDepart())return;closeDetail();}} returnFocus={()=>{(opener.current?.isConnected?opener.current:viewButton.current)?.focus();}}/>
+  <RequirementDetail observedAt={detailObservedAt} concealed={concealed} editor={selected&&(creating||editorItem)?{editorId:creating?'new':editorItem!.id+':'+editorItem!.revision,savedAt:editorItem?.id===selected.id?editorItem.updatedAt:null,fields:mutation.phase==='uncertain'&&mutation.pending?mutation.pending.body.fields:creating?emptyFields():editorItem!.fields,phases,writable,busy:mutation.phase==='saving'||checkingSave,unknown:mutation.phase==='uncertain',error:mutation.error,conflict:editorItem?.baselineConflict??false,onSave:save,onDirty:value=>{dirty.current=value;},onRetry:()=>{void session?.retry();},onRefresh:()=>{if(selected&&opener.current)open(selected,opener.current);}}:undefined} loading={detailLoading} container={container} item={selected} delivery={detailDelivery} phaseTitle={phases.find(phase=>phase.id===selected?.roadmap?.phaseId)?.title??'未排阶段'} expanded={expanded} onExpandedChange={()=>setExpanded(value=>!value)} onClose={()=>{if(currentPhase.current==='saving')session?.cancel();if(currentPhase.current!=='uncertain'&&currentPhase.current!=='saving'&&!mayDepart())return;closeDetail();}} returnFocus={()=>{(opener.current?.isConnected?opener.current:viewButton.current)?.focus();}}/>
  </>;
 }

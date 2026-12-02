@@ -58,7 +58,7 @@ test('calendar and record mapping only resolve actual completed records, includi
   assert.deepEqual(adapter.trainingDayRecordIds(data,'2026-11-05'),['frisbee','run']);
   assert.deepEqual(adapter.trainingDayRecordIds(data,'2026-11-06'),[]);
   assert.deepEqual(adapter.trainingDayRecordIds(data,'2026-11-04'),[]);
-  assert.equal(adapter.trainingCalendarClickDate({data:{value:['2026-11-05',2,null]}}),'2026-11-05');
-  assert.equal(adapter.trainingCalendarClickDate({data:['2026-11-05',2,60]}),'2026-11-05');
-  assert.equal(adapter.trainingCalendarClickDate({data:{value:['not-a-date',2]}}),null);
+  assert.deepEqual(adapter.trainingCalendarCells(data.daily,'sessions')[0],{
+    date:'2026-11-05',value:2,titles:['飞盘投掷与对抗','内部合成运动 run'],
+  });
 });

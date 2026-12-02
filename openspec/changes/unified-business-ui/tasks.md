@@ -1,5 +1,7 @@
 # Tasks
 
+2026-12-02 · ReUI component language (LO-UI-001 / #30, existing 1.2/3.1/3.2). Adopt the pinned free ReUI components across the visible workbench. The first slice covers the authenticated health trend route and the existing review record-status chart. Use the ReUI chart container with original UTC dates, units and discrete health points, and adapt the upstream record-status donut using the same filtered task statistics. Qualify the training heatmap and remaining charts before dropping ECharts. Check actual routes, keyboard, light/dark and narrow layout; record separately what is built, deployed and accepted.
+
 Whole-site UI milestone (LO-UI-001 / #30; existing 1.2, 3.1 and 3.2). Apply the shared workbench hierarchy first, then verify every visible business route, including settings and the journal, interests and people surfaces below. Check desktop and phone with the existing themes, readable headings, predictable navigation, a bounded primary scroll area, and the original access and draft recovery behavior. Back and Forward precede the breadcrumb trail. The subsequent chat and business work remain in their original requirement records.
 
 2026-12-01 · Living records (LO-UI-001, LO-JOURNAL-001 and LO-PEOPLE-001; issues #30, #6 and #32; existing 1.2/3.1/3.2). Make the authorized journal, interests and people routes follow the approved interaction draft. Provide a journal history and reading area, shared right-hand record editing, gallery and list browsing for interests, and direct person creation with source-linked history. Interests include manual music and photography records through the same scoped Media API and discovery contract. Source links remain links, and gallery artwork derives from the record or its type. Preserve permissions, stable IDs, original save/readback and draft recovery, and responsive keyboard/scroll behavior. Verify the affected product routes and report fixed-source checks, the running deployment and owner experience separately.
@@ -221,6 +223,8 @@ The owner clarified that manual entry and conversation intake coexist. Verify a 
 For the existing owner workspace read flow, verify neutral page recovery and a read-only historical task link when the confirmed owner cannot load the full snapshot. Require an independently validated response before showing details, preserve failed-list and missing-record states, and leave authenticated production incident attribution and rollout pending independent evidence.
 
 With the flat Todo table and its previous candidate integrated, keep existing status filtering, single-entry creation and project relationships. Finish the compact Todo timeline and make the Kanban title open the existing in-place detail; verify the independent plan and deadline scales, keyboard editing and receipt-driven moves.
+
+Continue [#232](https://github.com/Nirvana-Chow/lifeos-app/pull/232) through the same checkpoint. When both foreground reads fail temporarily, a successful explicit owner recheck should resume the current Todo snapshot once. Verify the complete records and original detail after a fresh read, keep old content concealed through denial or a different binding, and confirm recovery sends only reads.
 
 ### LO-TASK-001 flat task list and in-place detail (2026-11-26)
 

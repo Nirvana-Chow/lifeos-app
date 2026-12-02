@@ -794,7 +794,7 @@ test('OPT-IN confirmed header logout clears already loaded private requirements'
  await page.route(origin+'/api/platform/personal/status',route=>route.fulfill({json:{scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:'synthetic-space',storageVerified:true,writable:true,allowedTypes:['todo','journal'],requirementsEnabled:true}}));
  const baseline=requirements(),example=baseline.requirements.find(item=>item.roadmap)!;
  const title='合成退出后应清除的私有需求';
- await page.route(origin+'/api/platform/personal/requirements/snapshot',route=>route.fulfill({json:{scope:'full-current-requirements-snapshot',total:1,truncated:false,observedAt:'2030-11-02T00:00:00Z',baseline,items:[{
+ await page.route(origin+'/api/platform/personal/requirements/snapshot?include=updatedAt',route=>route.fulfill({json:{scope:'full-current-requirements-snapshot',total:1,truncated:false,observedAt:'2030-11-02T00:00:00Z',baseline,items:[{
   id:example.id,revision:1,sourceId:'11111111-1111-4111-8111-111111111111',baselineBinding:requirementBinding(baseline,example.id),baselineConflict:false,
   requirement:{...example,title},fields:{title,body:'合成需求正文',phaseId:example.roadmap!.phaseId,priority:example.roadmap!.priority,plannedStartOn:null,plannedEndOn:null},
  }]}}));
@@ -823,7 +823,7 @@ test('OPT-IN requirements draft survives only same-owner tab revalidation',{
  const baseline=requirements();
  let ownerId='synthetic-owner';
  await page.route(origin+'/api/platform/personal/status',route=>route.fulfill({json:{scope:'personal-manual-candidate',ownerId,spaceId:'synthetic-space',storageVerified:true,writable:true,allowedTypes:['todo','journal'],requirementsEnabled:true}}));
- await page.route(origin+'/api/platform/personal/requirements/snapshot',route=>route.fulfill({json:{scope:'full-current-requirements-snapshot',total:0,truncated:false,observedAt:'2030-11-02T00:00:00Z',baseline,items:[]}}));
+ await page.route(origin+'/api/platform/personal/requirements/snapshot?include=updatedAt',route=>route.fulfill({json:{scope:'full-current-requirements-snapshot',total:0,truncated:false,observedAt:'2030-11-02T00:00:00Z',baseline,items:[]}}));
  await page.goto(origin+'/personal?page=requirements');
  const add=page.getByRole('button',{name:'新增需求',exact:true});
  const draft=page.getByLabel('需求标题',{exact:true});

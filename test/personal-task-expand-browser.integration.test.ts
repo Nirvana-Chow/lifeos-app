@@ -16,6 +16,8 @@ test('OPT-IN mobile Expand survives missing native clone and recovers after a st
  const heldSnapshot=new Promise<void>(resolve=>releaseSnapshot=resolve);
  try{
   await mkdir(join(root,'app/personal'),{recursive:true});
+  await mkdir(join(root,'app/login'),{recursive:true});
+  await writeFile(join(root,'app/login/page.tsx'),'export default function Page(){return <h1>Synthetic login</h1>}');
   await Promise.all([
    cp(join(source,'src'),join(root,'src'),{recursive:true}),
    ...['layout.tsx','globals.css','theme.css','personal/page.tsx','personal/layout.tsx','personal/error.tsx'].map(file=>cp(join(source,'app',file),join(root,'app',file))),
@@ -67,11 +69,13 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    }},
   };
   let heldReads=0,workspaceReads=0,wideReads=0,earlyStandaloneStatus=0;
+  let ownerStatus=200,snapshotStatus=200,snapshotSpaceId=spaceId,snapshotTask=task;
   await page.route('**/*',async route=>{
    const request=route.request(),url=new URL(request.url()),path=url.pathname;
    if(url.origin!==origin)return route.abort();
    if(!path.startsWith('/api/'))return route.continue();
    if(request.method()!=='GET'){writes.push(request.method());return route.fulfill({status:405});}
+   if(path==='/api/platform/status')return route.fulfill({status:ownerStatus,json:{}});
    if(path.endsWith('/personal/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
    if(path.endsWith('/personal/status')){
     if(workspaceReads===0)earlyStandaloneStatus++;
@@ -82,17 +86,23 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
     workspaceReads++;
     assert.equal(url.searchParams.get('include'),'access');
     if(holdSnapshot){heldReads++;await heldSnapshot;if(page.isClosed())return;}
-    return route.fulfill({json:{scope:'task-workspace-current-snapshot',access:{scope:'personal-manual-candidate',ownerId,spaceId,storageVerified:true,writable:true,allowedTypes:['todo']},truncated:false,total:2,items:[task,reminder],today:url.searchParams.get('today'),observedAt:at}});
+    if(snapshotStatus!==200)return route.fulfill({status:snapshotStatus,json:{error:{code:snapshotStatus===503?'TASK_WORKSPACE_SNAPSHOT_UNAVAILABLE':'DENIED'}}});
+    const items=snapshotSpaceId===spaceId?[snapshotTask,reminder]:[];
+    return route.fulfill({json:{scope:'task-workspace-current-snapshot',access:{scope:'personal-manual-candidate',ownerId,spaceId:snapshotSpaceId,storageVerified:true,writable:true,allowedTypes:['todo']},truncated:false,total:items.length,items,today:url.searchParams.get('today'),observedAt:at}});
    }
    return route.fulfill({status:404,json:{error:{code:'NOT_FOUND'}}});
   });
-  await page.goto(origin+'/personal',{waitUntil:'domcontentloaded',timeout:60_000});
+  const taskUrl=origin+'/personal?page=tasks';
+  await page.goto(taskUrl,{waitUntil:'domcontentloaded',timeout:60_000});
   const workspace=page.locator('[data-workspace-state]');
   const expand=page.getByRole('button',{name:'展开详情：'+title,exact:true});
   const details=page.getByRole('dialog',{name:'待办详情',exact:true});
   const boundary=page.getByRole('heading',{name:'本人工作台暂不可用',exact:true});
+  const taskFilter=page.getByRole('textbox',{name:'搜索待办',exact:true});
+  const appleTask=page.getByRole('button',{name:'展开详情：'+reminderTitle,exact:true});
   assert.equal(await page.evaluate(()=>typeof window.structuredClone),'undefined');
   await expect(workspace).toHaveAttribute('data-workspace-state','ready');
+  await page.getByRole('button',{name:'列表',exact:true}).tap();
   const initialReads=workspaceReads;
   assert.equal(initialReads,1,'cold entry reads the narrow workspace once');
   assert.equal(earlyStandaloneStatus,0,'the task workspace does not wait for a separate status request');
@@ -102,7 +112,7 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    await page.keyboard.press('Escape');
    await expect(details).toHaveCount(0);
   }
-  await page.getByRole('button',{name:'展开详情：'+reminderTitle,exact:true}).tap();
+  await appleTask.tap();
   await expect(details.getByLabel('标题',{exact:true})).toHaveValue(reminderTitle);
   await page.keyboard.press('Escape');
   await expect(details).toHaveCount(0);
@@ -116,6 +126,8 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
   await returnToForeground();
   await expect.poll(()=>workspaceReads).toBe(initialReads+1);
   await expect(workspace).toHaveAttribute('data-workspace-state','ready');
+  await taskFilter.fill(title);
+  await expect(appleTask).toHaveCount(0);
   await expand.tap();
   holdSnapshot=true;
   await returnToForeground();
@@ -131,11 +143,107 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
   assert.equal(workspaceReads,attempts);
   await workspace.getByRole('button',{name:'重新读取',exact:true}).tap();
   await expect(workspace).toHaveAttribute('data-workspace-state','ready');
+  await expect(taskFilter).toHaveValue(title);
+  await expect(page).toHaveURL(taskUrl);
+  await expect(appleTask).toHaveCount(0);
   await expand.tap();
   await expect(details.getByLabel('标题',{exact:true})).toHaveValue(title);
   await expect(boundary).toHaveCount(0);
   assert.equal(wideReads,0);
   assert.equal(workspaceReads,attempts+1,'explicit retry requests one snapshot');
+  const ownerRetry=page.getByRole('button',{name:'重新核对',exact:true});
+  const historyLength=await page.evaluate(()=>{
+   document.body.dataset.syntheticTaskDocument='original';
+   return history.length;
+  });
+  async function failBothReads(){
+   ownerStatus=snapshotStatus=503;
+   const previousReads=workspaceReads;
+   await returnToForeground();
+   await expect(ownerRetry).toBeVisible();
+   await expect(workspace).toHaveAttribute('data-workspace-state','error');
+   await expect(expand).toBeHidden();
+   await expect(details).toHaveCount(0);
+   assert.equal(workspaceReads,previousReads+1);
+  }
+  await failBothReads();
+  const failedReads=workspaceReads;
+  await ownerRetry.tap();
+  await expect(ownerRetry).toBeVisible();
+  assert.equal(workspaceReads,failedReads,'a failed owner recheck cannot request another snapshot');
+  const recoveredNotes='Synthetic latest complete snapshot';
+  snapshotTask={...task,revision:2,draft:{...fields,notes:recoveredNotes}};
+  ownerStatus=snapshotStatus=200;
+  await ownerRetry.tap();
+  await expect(workspace).toHaveAttribute('data-workspace-state','ready');
+  await expect(details.getByLabel('标题',{exact:true})).toHaveValue(title);
+  await expect(details.locator('textarea')).toHaveValue(recoveredNotes);
+  await page.keyboard.press('Escape');
+  await expect(details).toHaveCount(0);
+  await expect(taskFilter).toHaveValue(title);
+  await expect(expand).toBeVisible();
+  await expect(appleTask).toHaveCount(0);
+  await taskFilter.fill('');
+  await expect(expand).toBeVisible();
+  await expect(appleTask).toBeVisible();
+  await expect(page).toHaveURL(taskUrl);
+  await expect(page.locator('body')).toHaveAttribute('data-synthetic-task-document','original');
+  assert.equal(await page.evaluate(()=>history.length),historyLength);
+  assert.equal(workspaceReads,failedReads+1,'a successful owner recheck requests exactly one fresh snapshot');
+
+  await taskFilter.fill(title);
+  await failBothReads();
+  ownerStatus=snapshotStatus=200;
+  snapshotSpaceId='synthetic-recovered-other-space';
+  await ownerRetry.tap();
+  await expect(workspace).toHaveAttribute('data-workspace-state','ready');
+  await expect(expand).toHaveCount(0);
+  await expect(appleTask).toHaveCount(0);
+  await expect(details).toHaveCount(0);
+
+  await expect(taskFilter).toHaveValue('');
+  for(const denied of [401,403]){
+   ownerStatus=snapshotStatus=200;
+   snapshotSpaceId=spaceId;
+   const readsBeforeRestore=workspaceReads;
+   await returnToForeground();
+   await expect.poll(()=>workspaceReads,{message:'foreground read before snapshot '+denied}).toBe(readsBeforeRestore+1);
+   await expect(workspace,'complete snapshot before denial '+denied).toHaveAttribute('data-workspace-state','ready');
+   await expect(page).toHaveURL(taskUrl);
+   if(denied===403){
+    // The same verified binding restores the detail concealed by the previous denial.
+    await expect(details.getByLabel('标题',{exact:true})).toHaveValue(title);
+    await page.keyboard.press('Escape');
+    await expect(details).toHaveCount(0);
+   }
+   await expect(page.getByRole('button',{name:'列表',exact:true})).toHaveAttribute('aria-pressed','true');
+   await expect(taskFilter).toHaveValue('');
+   await expect(expand,'original record before denial '+denied).toBeVisible();
+   await expect(appleTask).toBeVisible();
+   await taskFilter.fill(title);
+   await expand.tap();
+   await expect(details.getByLabel('标题',{exact:true})).toHaveValue(title);
+   await failBothReads();
+   ownerStatus=200;
+   snapshotStatus=denied;
+   await ownerRetry.tap();
+   await expect(workspace).toHaveAttribute('data-workspace-state','forbidden');
+   await expect(taskFilter).toHaveValue('');
+   await expect(page.getByText(title,{exact:true})).toHaveCount(0);
+   await expect(page.getByText(reminderTitle,{exact:true})).toHaveCount(0);
+   await expect(expand).toHaveCount(0);
+   await expect(appleTask).toHaveCount(0);
+   await expect(details).toHaveCount(0);
+  }
+  await failBothReads();
+  ownerStatus=401;
+  snapshotStatus=200;
+  const deniedReads=workspaceReads;
+  await ownerRetry.tap();
+  await expect(page).toHaveURL(origin+'/login');
+  await expect(expand).toHaveCount(0);
+  assert.equal(workspaceReads,deniedReads);
+  assert.equal(wideReads,0);
   assert.deepEqual(errors,[]);
   assert.deepEqual(writes,[]);
  }finally{

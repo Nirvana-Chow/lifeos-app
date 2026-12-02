@@ -483,8 +483,10 @@ async function writeServer(method,body,match,command) {
     remote = fresh;
     uncertain = false;
     sessionDenied = false;
-    const agrees = fresh && match(fresh);
     const confirmed = pending?.outcome === 'confirmed';
+    const notePending = command && command.url===REVIEW_API+'/notes';
+    // A matching note may have been saved by another command while this receipt was missing.
+    const agrees = fresh && (!notePending || confirmed) && match(fresh);
     syncStatus = agrees || confirmed ? 'saved' : 'error';
     if (agrees || confirmed) { if (pending) pending.outcome='confirmed'; clearPendingDecision(); }
     if (fresh && (synced || agrees)) useReview(fresh.checklist,fresh,false);
@@ -718,10 +720,12 @@ async function retryDecision() {
   const pending = pendingDecision;
   const item = review.items.find(item=>item.id===pending.id && (pending.command.url===REVIEW_API+'/notes' || item.status==='pending'));
   if (pending.command.method!=='POST' && !item) return;
-  if (decisionMatches(remote,pending) || pending.outcome === 'confirmed') {
+  const notePending = pending.command.url===REVIEW_API+'/notes';
+  const agrees = decisionMatches(remote,pending);
+  if (pending.outcome === 'confirmed' || !notePending && agrees) {
     pending.outcome = 'confirmed';
     clearPendingDecision(); syncStatus = 'saved'; render();
-    announce(decisionMatches(remote,pending) ? '读回的决定已与本次输入一致。' : '原请求已确认；最新服务器决定已有变化，已显示最新状态。可另行选择新的决定。');
+    announce(agrees ? (notePending ? '备注已保存，并已读回 LifeOS。' : '读回的决定已与本次输入一致。') : '原请求已确认；最新服务器决定已有变化，已显示最新状态。可另行选择新的决定。');
     return;
   }
   if (pending.outcome === 'rejected') {
