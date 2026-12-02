@@ -1,9 +1,11 @@
+import {validateAssistantProposals, type AssistantProposal, type AssistantProposalKind} from '../personal-candidate/assistant-proposals.ts';
 import type {PersonalBinding} from '../personal-candidate/client';
 
 type ModelMode = 'approved-live' | 'synthetic-sdk-test';
-export type AssistantStatus = {binding: PersonalBinding; canDraftTodo: boolean; mode: ModelMode | null};
+export type AssistantStatus = {binding: PersonalBinding; canDraftTodo: boolean; proposalKinds: AssistantProposalKind[] | null; mode: ModelMode | null};
 export type AssistantPreview = {title: string; body: string; date: string | null};
 
+const kinds = ['todo', 'calendar', 'memo'] as const;
 const basePath = '/api/platform/personal/assistant';
 
 function object(value: unknown): Record<string, unknown> | null {
@@ -24,7 +26,10 @@ export function readAssistantStatus(value: unknown, ownerId: string): AssistantS
   if (!binding || !model || !Array.isArray(entry.allowedKinds) || typeof model.configured !== 'boolean') return null;
   const mode = model.mode === 'approved-live' && model.configured ? model.mode
     : model.mode === 'synthetic-sdk-test' ? model.mode : null;
-  return {binding, canDraftTodo: entry.allowedKinds.includes('todo'), mode};
+  const offered = entry.proposalKinds;
+  if (offered !== undefined && !Array.isArray(offered)) return null;
+  return {binding, canDraftTodo: entry.allowedKinds.includes('todo'),
+    proposalKinds: offered === undefined ? null : kinds.filter(kind => offered.includes(kind)), mode};
 }
 
 export function readAssistantPreview(value: unknown, expected: PersonalBinding): AssistantPreview | null {
@@ -53,4 +58,21 @@ export async function previewAssistantTodo(text: string, binding: PersonalBindin
     body: JSON.stringify({text, kind: 'todo', timeZone, confirmSend: true}),
   }, signal, 'preview');
   return readAssistantPreview(response, binding);
+}
+
+export async function previewAssistantProposals(text: string, kinds: AssistantProposalKind[], binding: PersonalBinding, signal: AbortSignal) {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const entry = object(await readResponse({
+    method: 'POST', headers: {'content-type': 'application/json'},
+    body: JSON.stringify({text, kinds, timeZone, confirmSend: true}),
+  }, signal, 'preview'));
+  if (!entry || readBinding(entry.binding, binding.ownerId)?.spaceId !== binding.spaceId) return null;
+  const preview = object(entry.preview);
+  if (preview?.version !== 'proposal-set-v1') return null;
+  try {
+    const proposals: AssistantProposal[] = validateAssistantProposals({items: preview.items}, kinds);
+    return proposals;
+  } catch {
+    return null;
+  }
 }

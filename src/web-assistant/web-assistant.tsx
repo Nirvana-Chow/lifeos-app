@@ -1,14 +1,16 @@
 'use client';
 
 import {MessageSquareText} from 'lucide-react';
+import dynamic from 'next/dynamic';
 import {usePathname} from 'next/navigation';
 import {createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode} from 'react';
 import type {PersonalBinding} from '../personal-candidate/client';
+import type {AssistantProposal, AssistantProposalKind} from '../personal-candidate/assistant-proposals';
 import type {PersonalEditorFields} from '../personal-candidate/editor';
 import {useDeviceSessionActive} from '../session-duration/guard';
 import {Button} from '../ui-review/ui/button';
 import {Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle} from '../ui-review/ui/dialog';
-import {getAssistantStatus, previewAssistantTodo, type AssistantPreview, type AssistantStatus} from './client';
+import {getAssistantStatus, previewAssistantProposals, previewAssistantTodo, type AssistantPreview, type AssistantStatus} from './client';
 import styles from './web-assistant.module.css';
 
 type ReviewTodo = (fields: PersonalEditorFields, binding: PersonalBinding, trigger: HTMLElement | null, onSaved: () => void) => boolean;
@@ -41,7 +43,19 @@ function AssistantButton({position}: {position: 'header' | 'floating'}) {
   </Button>;
 }
 
+const CalendarEditor = dynamic(() => import('../calendar-candidate/personal-workbench').then(module => module.PersonalCalendarWorkbench), {ssr: false});
+const MemoEditor = dynamic(() => import('../personal-candidate/record-workbench').then(module => module.PersonalRecordWorkbench), {ssr: false});
+const labels: Record<AssistantProposalKind, string> = {todo: '待办', calendar: '日程', memo: '随手记'};
+
 type Draft = {spaceId: string; text: string};
+type ProposalDraft = {id: number; fields: AssistantProposal};
+type Prepared = {draft: Draft; fields: AssistantPreview; proposals?: never} | {draft: Draft; fields?: never; proposals: ProposalDraft[]};
+type NativeReview = {
+  fields: Exclude<AssistantProposal, {kind: 'todo'}>;
+  binding: PersonalBinding;
+  key: string;
+  onSaved: () => void;
+};
 type Lookup = {kind: 'loading' | 'unavailable'} | {kind: 'ready'; value: AssistantStatus};
 const empty = {kind: 'loading'} as const;
 
@@ -53,7 +67,8 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   const [hidden, setHidden] = useState(false);
   const [status, setStatus] = useState<Lookup>(empty);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [prepared, setPrepared] = useState<{draft: Draft; fields: AssistantPreview} | null>(null);
+  const [prepared, setPrepared] = useState<Prepared | null>(null);
+  const [native, setNative] = useState<NativeReview | null>(null);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   const dialogId = useId();
@@ -66,6 +81,12 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   const current = status.kind === 'ready' ? status.value : null;
   const text = current && draft?.spaceId === current.binding.spaceId ? draft.text : '';
   const preview = current?.canDraftTodo && text && prepared?.draft === draft ? prepared.fields : null;
+  const proposals = text && prepared?.draft === draft ? prepared.proposals : null;
+  const proposalKinds = current?.proposalKinds;
+  const canPrepare = !!current?.mode && (proposalKinds ? proposalKinds.length > 0 : current.canDraftTodo);
+  const nativeActive = allowedPath && sessionActive && !hidden;
+  const nativeActiveRef = useRef(nativeActive);
+  useLayoutEffect(() => { nativeActiveRef.current = nativeActive; }, [nativeActive]);
   const canUseTodoEditor = path === '/personal' && current?.canDraftTodo === true;
   const [registerTodoReview] = useState(() => (review: ReviewTodo) => {
     reviewTodo.current = review;
@@ -140,18 +161,22 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   }
 
   async function prepare() {
-    if (!current?.mode || !current.canDraftTodo || !draft || !text.trim() || previewCall.current) return;
+    if (!current || !canPrepare || !draft || !text.trim() || previewCall.current) return;
     const controller = new AbortController();
     previewCall.current = controller;
     setWorking(true);
     setError('');
     setPrepared(null);
     try {
-      const result = await previewAssistantTodo(text, current.binding,
-        AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]));
-      if (controller.signal.aborted) return;
-      if (result) setPrepared({draft, fields: result});
-      else setError('暂时无法生成草稿。原文已保留。');
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]);
+      const binding = current.binding;
+      const result = proposalKinds
+        ? await previewAssistantProposals(text, proposalKinds, binding, signal)
+        : await previewAssistantTodo(text, binding, signal);
+      if (signal.aborted) return;
+      if (!result) setError('暂时无法生成草稿。原文已保留。');
+      else if (Array.isArray(result)) setPrepared({draft, proposals: result.map((fields, id) => ({id, fields}))});
+      else setPrepared({draft, fields: result});
     } catch {
       if (!controller.signal.aborted) setError('暂时无法生成草稿。原文已保留。');
     } finally {
@@ -162,27 +187,58 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
     }
   }
 
-  function review() {
-    if (!current || !canUseTodoEditor || !text.trim() || working) return;
-    const fields: PersonalEditorFields = preview
-      ? {title: preview.title, text: preview.body, date: preview.date ?? '', status: 'open'}
-      : {title: text.split(/\r?\n/).find(line => line.trim())?.trim().slice(0, 240) ?? '', text, date: '', status: 'open'};
+  function updateProposal(id: number, fields: AssistantProposal) {
+    setPrepared(previous => previous?.proposals && previous.draft === draft
+      ? {...previous, proposals: previous.proposals.map(value => value.id === id ? {id, fields} : value)}
+      : previous);
+  }
+
+  function review(item?: ProposalDraft) {
+    if (!current || !text.trim() || working) return;
+    const proposal = item?.fields;
+    if (proposal && !proposalKinds?.includes(proposal.kind)) return;
     const from = draft;
-    const accepted = reviewTodo.current?.(fields, current.binding, trigger.current, () => {
-      setDraft(previous => previous === from ? null : previous);
-      setPrepared(previous => previous?.draft === from ? null : previous);
-    });
-    if (!accepted) {
-      setError('待办表单暂不可用。原文已保留。');
-      return;
+    function saved() {
+      if (item) {
+        setPrepared(previous => previous?.draft === from && previous.proposals
+          ? {...previous, proposals: previous.proposals.filter(value => value.id !== item.id)} : previous);
+      } else {
+        setDraft(previous => previous === from ? null : previous);
+        setPrepared(previous => previous?.draft === from ? null : previous);
+      }
+    }
+    if (proposal && proposal.kind !== 'todo') {
+      setNative({fields: proposal, binding: current.binding, onSaved: saved, key: crypto.randomUUID()});
+    } else {
+      if (!canUseTodoEditor) return;
+      const todo = proposal ?? preview;
+      const fields: PersonalEditorFields = todo
+        ? {title: todo.title, text: todo.body, date: todo.date ?? '', status: 'open'}
+        : {title: text.split(/\r?\n/).find(line => line.trim())?.trim().slice(0, 240) ?? '', text, date: '', status: 'open'};
+      if (!reviewTodo.current?.(fields, current.binding, trigger.current, saved)) {
+        setError('待办表单暂不可用。原文已保留。');
+        return;
+      }
     }
     handoff.current = true;
     close();
   }
 
+  function dismissNative() {
+    setNative(null);
+    requestAnimationFrame(() => {
+      if (nativeActiveRef.current && document.visibilityState !== 'hidden' && trigger.current?.isConnected) trigger.current.focus({preventScroll: true});
+    });
+  }
+  function nativeSaved() {
+    native?.onSaved();
+    dismissNative();
+  }
+
   if (!allowedPath) return children;
   return <AssistantContext.Provider value={{dialogId, expanded: shown, registerTodoReview,
     open: button => {
+      if (native) return;
       trigger.current = button;
       handoff.current = false;
       setRequested(true);
@@ -190,6 +246,11 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   }}>
     {children}
     <AssistantButton position="floating"/>
+    {native?.fields.kind === 'calendar' && <CalendarEditor compose={{...native, fields: native.fields, active: nativeActive, onDismiss: dismissNative, onSaved: nativeSaved}}/>}
+    {native?.fields.kind === 'memo' && <MemoEditor type="journal" writeJournal composeThought
+      thoughtPopup={{scope: JSON.stringify([native.binding.ownerId, native.binding.spaceId]), onDismiss: dismissNative,
+        assistant: {active: nativeActive, fields: native.fields, key: native.key}}}
+      onJournalSaved={nativeSaved}/>}
     <Dialog open={shown} onOpenChange={open => {if (!open) close();}}>
       <DialogContent id={dialogId} className={styles.dialog} data-lifeos-surface="personal" showCloseButton={false}
         onCloseAutoFocus={event => {
@@ -200,7 +261,7 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
           <DialogTitle>网页助手</DialogTitle>
           <DialogDescription>{status.kind === 'loading' ? '核对当前空间…'
             : status.kind === 'unavailable' ? '暂时无法核对当前空间。关闭后可重试。'
-            : current?.mode === 'approved-live' ? '发送本次输入以生成待办草稿。'
+            : current?.mode === 'approved-live' ? (proposalKinds ? '确认发送本次输入，生成可编辑的记录建议。' : '发送本次输入以生成待办草稿。')
             : current?.mode === 'synthetic-sdk-test' ? '当前使用测试模型。'
             : 'AI 尚未连接。可以先记下文字。'}</DialogDescription>
         </DialogHeader>
@@ -222,12 +283,38 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
           {preview.body && <p>{preview.body}</p>}
           {preview.date && <time dateTime={preview.date}>{preview.date}</time>}
         </section>}
+        {proposals && <section className={styles.proposals} aria-label="记录建议">
+          {proposals.length === 0 && <p role="status">当前没有待核对的建议。原文仍可编辑。</p>}
+          {proposals.map(item => {
+            const fields = item.fields;
+            const {kind, title, body} = fields;
+            const enabled = proposalKinds?.includes(kind);
+            return <div key={item.id} role="group" aria-label={labels[kind]} className={styles.proposal}>
+              <h3>{labels[kind]}</h3>
+              {enabled ? <>
+                <label className={styles.field}>标题<input value={title} maxLength={240}
+                  onChange={event => updateProposal(item.id, {...fields, title: event.target.value})}/></label>
+                <label className={styles.field}>正文<textarea rows={2} value={body} maxLength={16384}
+                  onChange={event => updateProposal(item.id, {...fields, body: event.target.value})}/></label>
+                {kind === 'calendar' ? <p>{fields.schedule?.kind === 'all-day'
+                  ? `${fields.schedule.startDate} 至 ${fields.schedule.endDate}（结束日不含）`
+                  : fields.schedule ? `${fields.schedule.startAt} → ${fields.schedule.endAt} · ${fields.schedule.timeZone}` : '未排期'}</p>
+                  : <label className={styles.field}>{kind === 'todo' ? '到期日' : '记录日期'}
+                    <input type="date" value={fields.date ?? ''} onChange={event =>
+                      updateProposal(item.id, {...fields, date: event.target.value || null})}/></label>}
+                {kind === 'todo' && !canUseTodoEditor
+                  ? <p>在事项页面重新打开助手即可继续核对。</p>
+                  : <Button type="button" variant="outline" onClick={() => review(item)}>核对{labels[kind]}</Button>}
+              </> : <p>当前无权核对此建议。</p>}
+            </div>;
+          })}
+        </section>}
         {working && <p role="status">正在准备草稿…</p>}
         {error && <p role="alert">{error}</p>}
         <footer className={styles.actions}>
           <DialogClose asChild><Button type="button" variant="outline">关闭</Button></DialogClose>
-          {current?.mode && current.canDraftTodo && !preview && <Button type="button" onClick={() => void prepare()} disabled={!text.trim() || working}>发送并生成草稿</Button>}
-          {canUseTodoEditor && <Button type="button" variant={current?.mode && !preview ? 'ghost' : 'default'} onClick={review} disabled={!text.trim() || working}>核对待办</Button>}
+          {canPrepare && !preview && !proposals && <Button type="button" onClick={() => void prepare()} disabled={!text.trim() || working}>{proposalKinds ? '发送并生成建议' : '发送并生成草稿'}</Button>}
+          {canUseTodoEditor && !proposals && <Button type="button" variant={current?.mode && !preview ? 'ghost' : 'default'} onClick={() => review()} disabled={!text.trim() || working}>核对待办</Button>}
         </footer>
       </DialogContent>
     </Dialog>

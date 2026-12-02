@@ -25,7 +25,7 @@ import {bodySectionSummary,emptyHealthFields,healthSummary,healthKindLabels,type
 import {ExerciseRecordFilters} from '../personal-health/record-filters';
 import {matchesExerciseRecord} from '../personal-health/record-filter';
 import {BodyOriginalsLink,BodySectionNav,bodySectionHref,closeHealthHistoryRecord,CompactHealthRow,compactHealthVirtualizerOptions,followHealthLink,healthHistoryRecord,pushHealthHistoryRecord,HealthMetricOptions,HealthSectionNav,HealthSourceNote,HealthViewControls,useHealthBrowse} from '../personal-health/sections';
-import {projectHealthTrend,type HealthMetric} from '../personal-health/projection';
+import {projectHealthTrend,selectCircumferenceTrend,type HealthMetric} from '../personal-health/projection';
 import {TrainingCalendar} from '../personal-health/xunji-log/calendar';
 import {HealthTrendView} from '../personal-health/trend';
 import {emptyMediaPersonal,isExtendedMediaPersonal,type MediaPersonalFields,type MediaPersonal} from '../personal-media/domain';
@@ -91,10 +91,12 @@ async function readThoughtTopicSnapshot(spaceId:string,read=json):Promise<Public
  if(new Set(topics.map((entry:PublicEntry)=>entry.id)).size!==topics.length)throw Error();
  return topics;
 }
-export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDuringRefresh=false,linkedPersonId,careerSection,writeJournal,journalDay,onJournalSaved,composeThought=false,onThoughtLaunch,thoughtPopup}:{type:RecordModule;allowNavigationDuringRefresh?:boolean;linkedPersonId?:string;careerSection?:CareerSection;writeJournal?:boolean;journalDay?:string;onJournalSaved?:()=>void;composeThought?:boolean;onThoughtLaunch?:()=>void;thoughtPopup?:{scope:string;onDismiss:()=>void};navigationGuard?:{current:(()=>boolean)|null}}){
+export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDuringRefresh=false,linkedPersonId,careerSection,writeJournal,journalDay,onJournalSaved,composeThought=false,onThoughtLaunch,thoughtPopup}:{type:RecordModule;allowNavigationDuringRefresh?:boolean;linkedPersonId?:string;careerSection?:CareerSection;writeJournal?:boolean;journalDay?:string;onJournalSaved?:()=>void;composeThought?:boolean;onThoughtLaunch?:()=>void;thoughtPopup?:{scope:string;onDismiss:()=>void;assistant?:{active:boolean;fields:{title:string;body:string;date:string|null};key:string}};navigationGuard?:{current:(()=>boolean)|null}}){
  const title=labels[careerSection??type];
  const awaitingJournalDay=writeJournal===true&&!journalDay;
- const verified=useOwnerPageVerification(),hasPrivacyBoundary=verified!==null;
+ const pageVerified=useOwnerPageVerification();
+ const assistant=thoughtPopup?.assistant;
+ const verified=assistant?.active===false?false:pageVerified,hasPrivacyBoundary=pageVerified!==null;
  const [status,setStatus]=useState<Status|null>(null),[entries,setEntries]=useState<PublicEntry[]>([]),[options,setOptions]=useState<Record<string,PublicEntry[]>>(emptyOptions),[search,setSearch]=useState(''),[view,setView]=useState<RecordView>(()=>initialRecordView(type,careerSection)),[resumeId,setResumeId]=useState('');
  const [relatedJournals,setRelatedJournals]=useState<RelatedJournals|null>(null),[linkedProfile,setLinkedProfile]=useState(linkedPersonId);
  const [mediaKind,setMediaKind]=useState<MediaBrowseFilter>('all');
@@ -152,6 +154,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  const autosaveTimer=useRef<number|undefined>(undefined),verifiedRef=useRef(verified);
  const journalSelection=useRef<{field:HTMLTextAreaElement;entryId:string;start:number;end:number;direction:'forward'|'backward'|'none'}|null>(null);
  verifiedRef.current=verified;
+ const assistantIsActive=()=>!assistant||verifiedRef.current!==false&&document.visibilityState!=='hidden';
  const journalRevisionChanged=type==='journal'&&!!editor?.entry&&
   entries.some(row=>row.id===editor.entry?.id&&row.revision>(editor.entry?.revision??0));
  function cancelAutosaveTimer(){window.clearTimeout(autosaveTimer.current);autosaveTimer.current=undefined;}
@@ -171,15 +174,15 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  const thoughtSaveReady=thoughtAllowed&&!editor?.thoughtNeedsReview&&thoughtTopics.some(item=>thoughtTopicKey(item.pin)===thoughtSelection);
  useEffect(()=>{
   if(!thoughtRequested){thoughtLaunched.current=false;return;}
-  if(thoughtLaunched.current||blocked||verified===false||!journalDay||!thoughtAllowed||editorRef.current)return;
+  if(thoughtLaunched.current||blocked||verified===false||(!assistant&&!journalDay)||!thoughtAllowed||editorRef.current)return;
   thoughtLaunched.current=true;
-  const fields:RecordFields={title:'',text:'',occurredOn:journalDay,personal:{type:'journal',
+  const fields:RecordFields={title:assistant?.fields.title??'',text:assistant?.fields.body??'',occurredOn:assistant?.fields.date??journalDay??null,personal:{type:'journal',
    links:{...emptyLinks(),topics:initialThoughtTopic?[initialThoughtTopic.pin]:[]}}};
   setEditor({entry:null,fields,initial:JSON.stringify(fields),thought:true});
   setHistory([]);
   setNotice('');
   onThoughtLaunch?.();
- },[thoughtRequested,blocked,verified,journalDay,thoughtAllowed,initialThoughtTopic,onThoughtLaunch]);
+ },[thoughtRequested,blocked,verified,journalDay,thoughtAllowed,initialThoughtTopic,onThoughtLaunch,assistant?.fields]);
  useLayoutEffect(()=>{
   const selection=journalSelection.current;
   if(!selection||blocked)return;
@@ -205,11 +208,12 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  useEffect(()=>{if(navigationGuard)navigationGuard.current=()=>leave(allowNavigationDuringRefresh);return()=>{if(navigationGuard)navigationGuard.current=null;};});
  useEffect(()=>{const warn=(event:BeforeUnloadEvent)=>{if(dirty||blocked){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',warn);return()=>window.removeEventListener('beforeunload',warn);},[dirty,blocked]);
  async function refresh(){
+  if(!assistantIsActive())return;
   const token=++generation.current;
   refreshRequest.current?.abort();
   const controller=new AbortController();
   refreshRequest.current=controller;
-  const isCurrent=()=>token===generation.current&&!controller.signal.aborted;
+  const isCurrent=()=>token===generation.current&&!controller.signal.aborted&&assistantIsActive();
   async function read(path:string){
    if(isCurrent()){
     const result=await json(path,controller.signal);
@@ -287,7 +291,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
       return response;
      }:undefined,
      onAuthorizationLost:type==='journal'?recheckJournalAuthorization:undefined,
-     assertBinding:()=>!!current.current&&keyOf(current.current)===scope,
+     assertBinding:()=>!!current.current&&keyOf(current.current)===scope&&assistantIsActive(),
     });
     session.current=nextSession;
     nextSession.subscribe(()=>{if(session.current===nextSession)setMutation(nextSession.getSnapshot());});
@@ -330,12 +334,13 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  }
  async function recheckThoughtTopics(){
   const bound=current.current;
-  if(!bound||!editorRef.current?.thought||busyRef.current||blocked||verified===false)return;
+  if(!bound||!editorRef.current?.thought||busyRef.current||blocked||verified===false||!assistantIsActive())return;
   const scope=keyOf(bound),token=++generation.current;
   busyRef.current=true;setBusy(true);setError('');
   async function confirmAuthority(){
+   if(!assistantIsActive())return false;
    const access=readStatus(await json('status'));
-   if(token!==generation.current)return false;
+   if(token!==generation.current||!assistantIsActive())return false;
    if(keyOf(access)!==scope){
     discardJournalDraft();hide();setError('本人空间已变化，请重新核对。');
     return false;
@@ -531,7 +536,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    const fields=normalizePersonalFields(type,editor.fields);
    const routine=type==='journal'?readJournalRoutine(editor.fields.text):null;
    if(routine&&!Object.values(routine).some(Boolean))throw Error('请至少填写一段日记内容。');
-   const command=makePersonalCommand({ownerId:status.ownerId,spaceId:status.spaceId},type,editor.entry?.id??null,fields,(thoughtPopup?'thought-':'record-')+crypto.randomUUID(),true,editor.entry?.revision);
+   const command=makePersonalCommand({ownerId:status.ownerId,spaceId:status.spaceId},type,editor.entry?.id??null,fields,(thoughtPopup?'thought-':'record-')+(assistant?.key??crypto.randomUUID()),true,editor.entry?.revision);
    await active.submit(command,type==='journal');
    if(active!==session.current||(!autosave&&token!==generation.current))return;
    const result=active.getSnapshot();
@@ -621,7 +626,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   if(!thoughtPopup)await refresh();
  }
  function popupOwnsRequest(pending:NonNullable<PersonalState['pending']>){
-  return pending.type==='journal'&&pending.id===null&&pending.key.startsWith('thought-');
+  return pending.type==='journal'&&pending.id===null&&(assistant?pending.key==='thought-'+assistant.key:pending.key.startsWith('thought-'));
  }
  function mayRetry(pending:NonNullable<PersonalState['pending']>){
   if(thoughtPopup&&(!popupOwnsRequest(pending)||!thoughtAllowed))return false;
@@ -753,6 +758,9 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   {error&&!(type==='journal'&&editor)&&<p role="alert" className={s.error}>{error}</p>}{notice&&<p role="status" data-record-notice>{notice}</p>}
   {!(type==='journal'&&editor)&&<>{mutation?.error&&<p role="alert">{mutation.error}</p>}{recovery}</>}
  </>;
+ const trendSelection=health.bodySection==='circumference'&&health.view==='trend'
+  ? selectCircumferenceTrend(healthEntries,health.metric)
+  : {metrics:health.metrics,metric:health.metric??health.metrics[0]};
  const records=<>
   {status&&type==='media'&&mediaKind==='novel'&&<p className={s.description}>此处显示已关联「网文」或「小说」主题的书籍。</p>}
   {status&&type==='health'&&health.view!=='training'&&<HealthSourceNote showNutrition={health.section==='body'}/>}
@@ -761,8 +769,9 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    :status&&view==='board'&&type==='media'?<div className={s.contentView}><MediaBoard showSearch={false} filterKind={mediaBoardKind} records={mediaEntries} onOpenRecord={openById} onMoveRecord={(id,state)=>void move(id,state)} disabled={blocked||!!editor||!status.writable}/></div>
    :status&&view==='board'&&type==='career'?<div className={s.contentView}><CareerBoard records={careerEntries.filter(row=>rows.some(entry=>entry.id===row.id))} onOpenRecord={row=>openById(row.id)} onMoveRecord={(row,state)=>move(row.id,state)} disabled={blocked||!!editor||!status.writable}/></div>:status&&view==='resume'&&type==='career'?<div className={s.contentView}><label className={s.metric}>简历版本<select aria-label="简历版本" value={selectedResume?.id??''} disabled={!resumes.length} onChange={event=>setResumeId(event.target.value)}>{!selectedResume&&<option value="">暂无可预览版本</option>}{resumes.map(row=><option key={row.id} value={row.id}>{row.fields.title} · 版本 {row.revision}</option>)}</select></label><ResumePreview records={careerEntries} selected={selectedResume}/></div>:status&&view==='overview'&&type==='portfolio'?<div className={s.contentView}><PortfolioOverview records={portfolioEntries} onOpenRecord={row=>openById(row.id)} onCreateKind={status.writable&&!blocked?kind=>create(kind):undefined}/></div>:status&&type==='health'&&health.view==='training'?<TrainingCalendar records={healthEntries} onOpenRecord={openById}/>
    :status&&type==='health'&&health.view==='trend'?<>
-     <label className={s.metric}>查看指标<select value={health.metric} onChange={event=>health.setMetric(event.target.value as HealthMetric)}><HealthMetricOptions metrics={health.metrics}/></select></label>
-     <HealthTrendView trend={projectHealthTrend(healthEntries,health.metric)}/>
+     {trendSelection.metric&&<label className={s.metric}>查看指标<select value={trendSelection.metric} onChange={event=>health.setMetric(event.target.value as HealthMetric)}><HealthMetricOptions metrics={trendSelection.metrics}/></select></label>}
+     <HealthTrendView trend={projectHealthTrend(healthEntries,trendSelection.metric??'waist')}
+       emptyMessage={trendSelection.metric===null?'当前筛选没有围度记录。':undefined}/>
    </>:status&&<div className={s.grid} style={healthGridStyle} ref={bodySection?bodyGrid:undefined} onScrollCapture={bodySection?event=>{
       const viewport=event.target;
       if(restoringBodyScroll.current||!(viewport instanceof HTMLElement)||viewport.dataset.slot!=='data-grid-table-viewport')return;
@@ -802,6 +811,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     trigger.focus({preventScroll:true});
     return;
    }
+   if(thoughtPopup?.assistant){event.preventDefault();return;}
    if(type!=='health')return;
    const id=healthTrigger.current,trigger=editorTrigger.current;
    if(!id&&!trigger)return;
