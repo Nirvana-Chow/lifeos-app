@@ -10,7 +10,7 @@ const workbench = file.statements.find((node): node is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(node) && node.name?.text === 'PersonalRecordWorkbench',
 )!;
 const functions = new Set(['json','readStatus','canWriteThought','readThoughtTopicSnapshot','refresh','hide']);
-const values = new Set(['keyOf','refreshing','refreshRequest']);
+const values = new Set(['keyOf','refreshing','refreshRequest','assistantIsActive']);
 const selected = [...file.statements,...workbench.body!.statements].filter(node =>
   ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name &&
     (functions.has(node.name.text) || node.name.text === 'PersonalReadError')) ||
@@ -24,8 +24,8 @@ const ref = <T>(current:T) => ({current});
 const scope = {ownerId:'synthetic-owner',spaceId:'synthetic-space'};
 const ready = {...scope,storageVerified:true,writable:true,mediaEnabled:true,allowedTypes:['journal','topic']};
 
-function fixture({holdAt,denyAt,thoughtPopup=false}:{
-  holdAt?:number;denyAt?:number;thoughtPopup?:boolean;
+function fixture({holdAt,denyAt,thoughtPopup=false,assistantPopup=false}:{
+  holdAt?:number;denyAt?:number;thoughtPopup?:boolean;assistantPopup?:boolean;
 } = {}) {
   const reads:{path:string;signal:AbortSignal|undefined}[] = [];
   const status:(typeof ready|null)[] = [];
@@ -33,9 +33,11 @@ function fixture({holdAt,denyAt,thoughtPopup=false}:{
   const held = Promise.withResolvers<Response>();
   const reached = Promise.withResolvers<void>();
   const untracked = () => {};
+  const verifiedRef = ref(true);
   const context = {
-    type:thoughtPopup?'journal':'media',
-    thoughtPopup:thoughtPopup?{scope:JSON.stringify([scope.ownerId,scope.spaceId])}:undefined,
+    type:thoughtPopup||assistantPopup?'journal':'media',
+    thoughtPopup:thoughtPopup||assistantPopup?{scope:JSON.stringify([scope.ownerId,scope.spaceId])}:undefined,
+    assistant:assistantPopup?{}:undefined,verifiedRef,document:{visibilityState:'visible'},
     generation:ref(0),current:ref(null),draftCache:ref(null),editorRef:ref(null),session:ref(null),useRef:ref,
     healthDetail:ref(null),healthTrigger:ref(null),
     fetch:async (url:string,init:RequestInit)=>{
@@ -63,6 +65,7 @@ function fixture({holdAt,denyAt,thoughtPopup=false}:{
     'const {'+Object.keys(context).join(',')+'}=context;\n'+runtime+'\nreturn {refresh,hide};',
   )(context) as {refresh:()=>Promise<void>;hide:()=>void};
   return {...workbench,reads,status,errors,reached:reached.promise,
+    lock:()=>{verifiedRef.current=false;},
     release:(path:string)=>held.resolve(Response.json(path==='status'?ready:{
       scope:'full-current-snapshot',items:[],truncated:false,total:0,
     })),
@@ -121,5 +124,18 @@ test('hiding the homepage thought editor also stops its narrow topic read',async
   assert.deepEqual(view.reads.map(read=>read.path),['status','topic/snapshot']);
   assert.ok(view.reads[1].signal?.aborted);
   assert.deepEqual(view.status,[null]);
+  assert.deepEqual(view.errors,[]);
+});
+
+test('locking the assistant thought editor stops refresh and ignores an in-flight topic read',async()=>{
+  const view=fixture({holdAt:2,assistantPopup:true});
+  const active=view.refresh();
+  await view.reached;
+  view.lock();
+  view.release('topic/snapshot');
+  await active;
+  await view.refresh();
+  assert.deepEqual(view.reads.map(read=>read.path),['status','topic/snapshot']);
+  assert.deepEqual(view.status,[]);
   assert.deepEqual(view.errors,[]);
 });
