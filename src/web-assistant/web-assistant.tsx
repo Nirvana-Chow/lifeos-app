@@ -10,7 +10,7 @@ import type {PersonalEditorFields} from '../personal-candidate/editor';
 import {useDeviceSessionActive} from '../session-duration/guard';
 import {Button} from '../ui-review/ui/button';
 import {Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle} from '../ui-review/ui/dialog';
-import {getAssistantStatus, previewAssistantProposals, previewAssistantTodo, type AssistantPreview, type AssistantStatus} from './client';
+import {AssistantConfigurationChanged, getAssistantStatus, previewAssistantProposals, previewAssistantTodo, type AssistantPreview, type AssistantStatus} from './client';
 import styles from './web-assistant.module.css';
 
 type ReviewTodo = (fields: PersonalEditorFields, binding: PersonalBinding, trigger: HTMLElement | null, onSaved: () => void) => boolean;
@@ -61,12 +61,12 @@ type NativeReview = {
   key: string;
   onSaved: () => void;
 };
-type Lookup = {kind: 'loading' | 'unavailable'} | {kind: 'ready'; value: AssistantStatus};
+type Lookup = {kind: 'loading' | 'unavailable'} | {kind: 'ready' | 'stale'; value: AssistantStatus};
 const empty = {kind: 'loading'} as const;
 
 function previewPolicy(status: AssistantStatus) {
   const {ownerId, spaceId} = status.binding;
-  return status.mode ? JSON.stringify([ownerId, spaceId, status.mode, status.canDraftTodo, status.proposalKinds]) : null;
+  return status.mode ? JSON.stringify([ownerId, spaceId, status.mode, status.canDraftTodo, status.proposalKinds, status.configurationRevision]) : null;
 }
 
 function retainManualEdits(prepared: Prepared, policy: string | null): Prepared | null {
@@ -101,20 +101,21 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   const previewCall = useRef<AbortController | null>(null);
   const handoff = useRef(false);
   const shown = allowedPath && sessionActive && requested && !hidden;
-  const current = status.kind === 'ready' ? status.value : null;
+  const current = 'value' in status ? status.value : null;
+  const stale = status.kind === 'stale';
   const text = current && draft?.spaceId === current.binding.spaceId ? draft.text : '';
-  const policy = current ? previewPolicy(current) : null;
+  const policy = !stale && current ? previewPolicy(current) : null;
   const matchingDraft = text && prepared?.draft === draft ? prepared : null;
   const activePreview = policy && matchingDraft?.policy === policy ? matchingDraft : null;
   const preview = current?.canDraftTodo ? activePreview?.fields : null;
   const proposals = activePreview?.proposals;
   const retainedEdits = matchingDraft?.retainedEdits ?? [];
   const proposalKinds = current?.proposalKinds;
-  const canPrepare = !!current?.mode && (proposalKinds ? proposalKinds.length > 0 : current.canDraftTodo);
+  const canPrepare = !!policy && (proposalKinds ? proposalKinds.length > 0 : current?.canDraftTodo === true);
   const nativeActive = allowedPath && sessionActive && !hidden;
   const nativeActiveRef = useRef(nativeActive);
   useLayoutEffect(() => { nativeActiveRef.current = nativeActive; }, [nativeActive]);
-  const canUseTodoEditor = path === '/personal' && current?.canDraftTodo === true;
+  const canUseTodoEditor = !stale && path === '/personal' && current?.canDraftTodo === true;
   const [registerTodoReview] = useState(() => (review: ReviewTodo) => {
     reviewTodo.current = review;
     return () => {
@@ -168,7 +169,7 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
     void getAssistantStatus(ownerId, signal).then(result => {
       if (controller.signal.aborted) return;
       if (result) {
-        const nextPolicy = previewPolicy(result);
+        const nextPolicy = result.configurationRevision ? previewPolicy(result) : null;
         setDraft(previous => previous?.spaceId === result.binding.spaceId ? previous : null);
         setPrepared(previous => previous?.draft.spaceId === result.binding.spaceId
           ? retainManualEdits(previous, nextPolicy) : null);
@@ -189,6 +190,12 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
     resetRequest();
   }
 
+  function invalidatePreview(value: AssistantStatus) {
+    setPrepared(previous => previous?.draft === draft ? retainManualEdits(previous, null) : previous);
+    setStatus({kind: 'stale', value});
+    setError('模型配置已变化。原文已保留，请关闭后重新打开助手。');
+  }
+
   async function prepare() {
     if (!current || !policy || !canPrepare || !draft || !text.trim() || previewCall.current) return;
     const controller = new AbortController();
@@ -197,10 +204,9 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
     setError('');
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]);
-      const binding = current.binding;
       const result = proposalKinds
-        ? await previewAssistantProposals(text, proposalKinds, binding, signal)
-        : await previewAssistantTodo(text, binding, signal);
+        ? await previewAssistantProposals(text, proposalKinds, current, signal)
+        : await previewAssistantTodo(text, current, signal);
       if (signal.aborted) return;
       if (!result) setError('暂时无法生成草稿。原文已保留。');
       else setPrepared(previous => {
@@ -209,8 +215,10 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
           ? {draft, policy, retainedEdits, proposals: result.map((fields, id) => ({id, fields, initial: fields}))}
           : {draft, policy, retainedEdits, fields: result};
       });
-    } catch {
-      if (!controller.signal.aborted) setError('暂时无法生成草稿。原文已保留。');
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof AssistantConfigurationChanged) invalidatePreview(current);
+      else setError('暂时无法生成草稿。原文已保留。');
     } finally {
       if (previewCall.current === controller) {
         previewCall.current = null;
@@ -225,10 +233,41 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
       : previous);
   }
 
-  function review(item?: ProposalDraft) {
-    if (!current || !text.trim() || working) return;
+  async function review(item?: ProposalDraft) {
+    if (!current || stale || !text.trim() || working || previewCall.current) return;
     const proposal = item?.fields;
     if (item && (!proposals?.includes(item) || !proposalKinds?.includes(item.fields.kind))) return;
+    if ((proposal || preview) && current.configurationRevision) {
+      const controller = new AbortController();
+      previewCall.current = controller;
+      setWorking(true);
+      setError('');
+      try {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]);
+        const latest = await getAssistantStatus(ownerId, signal);
+        if (signal.aborted) return;
+        if (!latest || latest.binding.spaceId !== current.binding.spaceId) {
+          setStatus({kind: 'unavailable'});
+          if (latest) {
+            setDraft(null);
+            setPrepared(null);
+          }
+          return;
+        }
+        if (previewPolicy(latest) !== policy) {
+          invalidatePreview(latest);
+          return;
+        }
+      } catch {
+        if (!controller.signal.aborted) setStatus({kind: 'unavailable'});
+        return;
+      } finally {
+        if (previewCall.current === controller) {
+          previewCall.current = null;
+          setWorking(false);
+        }
+      }
+    }
     const from = draft;
     function saved() {
       if (item) {
@@ -293,6 +332,7 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
           <DialogTitle>网页助手</DialogTitle>
           <DialogDescription>{status.kind === 'loading' ? '核对当前空间…'
             : status.kind === 'unavailable' ? '暂时无法核对当前空间。关闭后可重试。'
+            : stale ? '关闭后重新打开助手，核对当前模型配置。'
             : current?.mode === 'approved-live' ? `本次输入会发送给${proposalKinds ? ' OpenAI' : '已配置的 AI 服务'}。确认保存后才会写入记录。`
             : current?.mode === 'synthetic-sdk-test' ? '当前使用测试模型。'
             : 'AI 尚未连接。可以先记下文字。'}</DialogDescription>
@@ -336,29 +376,29 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
             return <div key={item.id} role="group" aria-label={labels[kind]} className={styles.proposal}>
               <h3>{labels[kind]}</h3>
               {enabled ? <>
-                <label className={styles.field}>标题<input value={title} maxLength={240}
+                <label className={styles.field}>标题<input value={title} maxLength={240} disabled={working}
                   onChange={event => updateProposal(item.id, {...fields, title: event.target.value})}/></label>
-                <label className={styles.field}>正文<textarea rows={2} value={body} maxLength={16384}
+                <label className={styles.field}>正文<textarea rows={2} value={body} maxLength={16384} disabled={working}
                   onChange={event => updateProposal(item.id, {...fields, body: event.target.value})}/></label>
                 {kind === 'calendar' ? <p>{fields.schedule?.kind === 'all-day'
                   ? `${fields.schedule.startDate} 至 ${fields.schedule.endDate}（结束日不含）`
                   : fields.schedule ? `${fields.schedule.startAt} → ${fields.schedule.endAt} · ${fields.schedule.timeZone}` : '未排期'}</p>
                   : <label className={styles.field}>{kind === 'todo' ? '到期日' : '记录日期'}
-                    <input type="date" value={fields.date ?? ''} onChange={event =>
+                    <input type="date" value={fields.date ?? ''} disabled={working} onChange={event =>
                       updateProposal(item.id, {...fields, date: event.target.value || null})}/></label>}
                 {kind === 'todo' && !canUseTodoEditor
                   ? <p>在事项页面重新打开助手即可继续核对。</p>
-                  : <Button type="button" variant="outline" onClick={() => review(item)}>核对{labels[kind]}</Button>}
+                  : <Button type="button" variant="outline" disabled={working} onClick={() => void review(item)}>核对{labels[kind]}</Button>}
               </> : <p>当前无权核对此建议。</p>}
             </div>;
           })}
         </section>}
-        {working && <p role="status">正在准备草稿…</p>}
+        {working && <p role="status">正在处理助手请求…</p>}
         {error && <p role="alert">{error}</p>}
         <footer className={styles.actions}>
           <DialogClose asChild><Button type="button" variant="outline">关闭</Button></DialogClose>
           {canPrepare && !preview && !proposals && <Button type="button" onClick={() => void prepare()} disabled={!text.trim() || working}>{proposalKinds ? '发送并生成建议' : '发送并生成草稿'}</Button>}
-          {canUseTodoEditor && !proposals && <Button type="button" variant={current?.mode && !preview ? 'ghost' : 'default'} onClick={() => review()} disabled={!text.trim() || working}>核对待办</Button>}
+          {canUseTodoEditor && !proposals && <Button type="button" variant={current?.mode && !preview ? 'ghost' : 'default'} onClick={() => void review()} disabled={!text.trim() || working}>核对待办</Button>}
         </footer>
       </DialogContent>
     </Dialog>

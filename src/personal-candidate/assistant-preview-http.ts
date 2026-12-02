@@ -1,12 +1,17 @@
+import { createHash } from 'node:crypto';
 import { aiUnavailable } from '../platform/ai.ts';
 import { checkCaptureSignal, previewCapture, referenceDate, validateCaptureRequest, waitForCaptureSignal, type CaptureKind } from '../platform/capture.ts';
 import { object, PlatformError } from '../platform/domain.ts';
 import { readJSONBody } from '../platform/request-boundary.ts';
 import type { PersonalConfig } from './config.ts';
-import { bindOpenAIAssistant, type AssistantExtractor, type OpenAIAssistantRuntime } from './openai-assistant.ts';
+import { bindOpenAIAssistant, openAIModel, type AssistantExtractor, type ConfigurationFence, type OpenAIAssistantRuntime } from './openai-assistant.ts';
 import { allowedAssistantProposalKinds, validateAssistantProposalRequest, validateAssistantProposals } from './assistant-proposals.ts';
 
 const assistantPath = /^\/api\/platform\/personal\/assistant\/(status|preview)\/?$/;
+const revisionPattern = /^[A-Za-z0-9_-]{1,96}$/;
+// This digest contains public source constants only. Bump the contract when the
+// fixed extraction semantics change independently of the model or private generation.
+const openAIDefinition = createHash('sha256').update(JSON.stringify(['assistant-preview-v1', openAIModel])).digest('base64url');
 const privateHeaders = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', Vary: 'Cookie' };
 
 export async function handleAssistantPreview(
@@ -52,20 +57,60 @@ export async function handleAssistantPreview(
   const proposalKinds = allowedAssistantProposalKinds(config);
   const supportsProposals = extractor?.aiProvider === 'openai' && !!extractor.aiMode && !!extractor.extractProposals;
   const mode = allowedKinds.length || (supportsProposals && proposalKinds.length) ? extractor?.aiMode ?? null : null;
-  if (status) {
-    return Response.json({
-      binding, model: { configured: mode === 'approved-live', mode }, allowedKinds,
-      ...(supportsProposals ? { proposalKinds } : {}),
-    }, { headers: privateHeaders });
-  }
-
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15000)]);
   const recheckOwner = async () => {
     checkCaptureSignal(signal);
     await waitForCaptureSignal(context.assertOwner(), signal);
     checkCaptureSignal(signal);
   };
-  const body = object(await readJSONBody(request), ['text', 'kind', 'kinds', 'timeZone', 'confirmSend']);
+  function assertFence(fence?: ConfigurationFence) {
+    if (fence && fence.isCurrent() !== true) {
+      throw new PlatformError(409, 'CAPTURE_CONFIGURATION_CHANGED', '模型配置已变化，请重新读取配置后再预填。');
+    }
+  }
+  async function selectConfigurationRevision() {
+    if (!mode || !extractor?.assertCurrent || !extractor.selectConfigurationFence) return;
+    if (extractor.aiProvider === 'openai' && !context.openAI) return;
+    const fence = await waitForCaptureSignal(extractor.selectConfigurationFence(signal), signal);
+    if (!fence || !Number.isSafeInteger(fence.generation) || fence.generation < 1 || typeof fence.isCurrent !== 'function') return;
+    const provenance = extractor.provenance;
+    let revision: string | undefined;
+    if (extractor.aiProvider === 'openai') {
+      revision = `openai-${openAIDefinition}-${fence.generation}`;
+    } else if (extractor.supportsDispatchFence === true && provenance?.provider === 'volcengine-ark' && provenance.mode === mode &&
+        fence.generation === provenance.configurationRevision &&
+        Number.isSafeInteger(provenance.materialRevision) && provenance.materialRevision > 0) {
+      revision = `ark-v1-${provenance.configurationRevision}-${provenance.materialRevision}`;
+    }
+    if (revision) {
+      await waitForCaptureSignal(extractor.assertCurrent({ signal }), signal);
+      await recheckOwner();
+      assertFence(fence);
+      return {revision, fence};
+    }
+  }
+  if (status) {
+    const selection = await selectConfigurationRevision();
+    assertFence(selection?.fence);
+    return Response.json({
+      binding, model: { configured: mode === 'approved-live', mode, configurationRevision: selection?.revision }, allowedKinds,
+      ...(supportsProposals ? { proposalKinds } : {}),
+    }, { headers: privateHeaders });
+  }
+
+  const body = object(await readJSONBody(request), ['text', 'kind', 'kinds', 'timeZone', 'confirmSend', 'expectedConfigurationRevision']);
+  const expected = body.expectedConfigurationRevision;
+  if (expected !== undefined && (typeof expected !== 'string' || !revisionPattern.test(expected))) {
+    throw new PlatformError(400, 'INVALID_ASSISTANT_CONFIGURATION_REVISION', '助手配置版本无效。');
+  }
+  async function previewRevision() {
+    const selection = await selectConfigurationRevision();
+    assertFence(selection?.fence);
+    if (expected !== undefined && selection?.revision !== expected) {
+      throw new PlatformError(409, 'CAPTURE_CONFIGURATION_CHANGED', '模型配置已变化，请重新读取配置后再预填。');
+    }
+    return selection;
+  }
   const requireConsent = () => {
     if (body.confirmSend !== true) {
       throw new PlatformError(400, 'ASSISTANT_CONSENT_REQUIRED', '请确认将本次输入发送给助手。');
@@ -80,18 +125,21 @@ export async function handleAssistantPreview(
       throw new PlatformError(403, 'PERSONAL_TYPE_DENIED', '此本人记录类别未开放。');
     }
     requireConsent();
+    const selection = await previewRevision();
     if (!supportsProposals || !extractor.extractProposals) return aiUnavailable();
 
     const day = referenceDate(new Date(), input.timeZone);
     await recheckOwner();
+    assertFence(selection?.fence);
     try {
       const result = await waitForCaptureSignal(extractor.extractProposals(input, { referenceDate: day, signal }), signal);
       const allowed = allowedAssistantProposalKinds(config).filter(kind => input.kinds.includes(kind));
       const items = validateAssistantProposals({ items: result }, allowed);
       if (extractor.assertCurrent) await waitForCaptureSignal(extractor.assertCurrent({ signal }), signal);
       await recheckOwner();
+      assertFence(selection?.fence);
       return Response.json({
-        binding, preview: { version: 'proposal-set-v1', items, referenceDate: day, timeZone: input.timeZone },
+        binding, configurationRevision: selection?.revision, preview: { version: 'proposal-set-v1', items, referenceDate: day, timeZone: input.timeZone },
       }, { headers: privateHeaders });
     } catch (error) {
       await recheckOwner();
@@ -106,15 +154,20 @@ export async function handleAssistantPreview(
     throw new PlatformError(403, 'PERSONAL_TYPE_DENIED', '此本人记录类别未开放。');
   }
   requireConsent();
+  const selection = await previewRevision();
   if (!mode) return aiUnavailable();
 
   // Reuse the current-message SDK's bounded preview. There is no writer, run
   // ledger, retrieval or tool execution on this route.
   await recheckOwner();
-  const preview = await previewCapture(input, new Date(), extractor, { signal }).catch(async error => {
+  assertFence(selection?.fence);
+  const dispatchFence = extractor?.supportsDispatchFence === true
+    ? { checkOwner: recheckOwner, assertCurrent: () => assertFence(selection?.fence) } : undefined;
+  const preview = await previewCapture(input, new Date(), extractor, { signal, dispatchFence }).catch(async error => {
     await recheckOwner();
     throw error;
   });
   await recheckOwner();
-  return Response.json({ binding, preview }, { headers: privateHeaders });
+  assertFence(selection?.fence);
+  return Response.json({ binding, configurationRevision: selection?.revision, preview }, { headers: privateHeaders });
 }

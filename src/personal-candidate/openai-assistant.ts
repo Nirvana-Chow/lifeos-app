@@ -20,12 +20,21 @@ type ProposalExtractor = {
     context: { referenceDate: string; signal: AbortSignal },
   ): Promise<AssistantProposal[]>;
 };
-export type AssistantExtractor = CaptureExtractor & Partial<ProposalExtractor>;
+export type ConfigurationFence = Readonly<{
+  generation: number;
+  /** Synchronous final proof from the authority that owns this generation. */
+  isCurrent(): boolean;
+}>;
+export type AssistantExtractor = CaptureExtractor & Partial<ProposalExtractor> & {
+  selectConfigurationFence?(signal: AbortSignal): Promise<ConfigurationFence | undefined>;
+};
 
 type Binding = Readonly<{ ownerId: string; spaceId: string }>;
 type Hooks = {
   getSecret: (signal: AbortSignal) => Promise<string>;
   assertCurrent?: (signal: AbortSignal) => Promise<void>;
+  selectConfigurationFence?: AssistantExtractor['selectConfigurationFence'];
+  assertDispatchFence?: () => void;
 };
 type Transport = Hooks & (
   | { mode: 'approved-live'; assertCurrent: NonNullable<Hooks['assertCurrent']>; fetch?: never }
@@ -41,6 +50,10 @@ export type OpenAIAssistantRuntime = Readonly<{
   callBudgetApproved: true;
   assertCurrent: (binding: Binding, signal: AbortSignal) => Promise<void>;
   getSecret: (binding: Binding, signal: AbortSignal) => Promise<string>;
+  /** Optional, authoritative witness for the exact binding, runtime approvals and
+   * material generation. A separately cached or asynchronously checked value
+   * cannot be used as the final fence. No witness means no reusable revision. */
+  readConfigurationFence?: (binding: Binding, signal: AbortSignal) => Promise<ConfigurationFence | undefined>;
 }>;
 
 export function bindOpenAIAssistant(
@@ -51,13 +64,31 @@ export function bindOpenAIAssistant(
   if (privateRuntime.dataScope !== 'current-message-only' || privateRuntime.externalCallsApproved !== true ||
       privateRuntime.dataTransmissionApproved !== true || privateRuntime.callBudgetApproved !== true ||
       typeof privateRuntime.getSecret !== 'function' || typeof privateRuntime.assertCurrent !== 'function') return;
+  let selected: ConfigurationFence | undefined;
+  const assertFence = () => {
+    if (selected && selected.isCurrent() !== true) {
+      throw new PlatformError(409, 'CAPTURE_CONFIGURATION_CHANGED', '模型配置已变化，请重新读取配置后再预填。');
+    }
+  };
   return createExtractor({
     mode: 'approved-live',
+    ...(typeof privateRuntime.readConfigurationFence === 'function' && {
+      async selectConfigurationFence(signal: AbortSignal) {
+        await waitForCaptureSignal(privateRuntime.assertCurrent(binding, signal), signal);
+        await waitForCaptureSignal(assertOwner(), signal);
+        const fence = await waitForCaptureSignal(privateRuntime.readConfigurationFence!(binding, signal), signal);
+        if (!fence || !Number.isSafeInteger(fence.generation) || fence.generation < 1 || typeof fence.isCurrent !== 'function') return;
+        selected = fence;
+        return fence;
+      },
+    }),
     assertCurrent: async signal => {
       await waitForCaptureSignal(privateRuntime.assertCurrent(binding, signal), signal);
       await waitForCaptureSignal(assertOwner(), signal);
       checkCaptureSignal(signal);
+      assertFence();
     },
+    assertDispatchFence: assertFence,
     getSecret: signal => privateRuntime.getSecret(binding, signal),
   });
 }
@@ -74,8 +105,17 @@ function createExtractor(transport: Transport): AssistantExtractor {
   };
   async function generate<T>(name: string, schema: z.ZodType<T>, system: string, prompt: string, parentSignal?: AbortSignal): Promise<T> {
     const signal = AbortSignal.any([...(parentSignal ? [parentSignal] : []), AbortSignal.timeout(15000)]);
+    let configurationChanged: PlatformError | undefined;
+    async function verify() {
+      try { await assertCurrent(signal); }
+      catch (error) {
+        if (error instanceof PlatformError && error.code === 'CAPTURE_CONFIGURATION_CHANGED') configurationChanged = error;
+        throw error;
+      }
+    }
     try {
-      await assertCurrent(signal);
+      await verify();
+      transport.assertDispatchFence?.();
       const secret = await waitForCaptureSignal(transport.getSecret(signal), signal);
       if (typeof secret !== 'string' || secret.length < 16 || secret.length > 8192 || /[\s\0]/.test(secret)) {
         return aiUnavailable();
@@ -90,7 +130,12 @@ function createExtractor(transport: Transport): AssistantExtractor {
         }),
         fetch: async (url, init) => {
           if (String(url) !== baseURL + '/chat/completions' || init?.method !== 'POST') return aiUnavailable();
-          await assertCurrent(signal);
+          await verify();
+          try { transport.assertDispatchFence?.(); }
+          catch (error) {
+            if (error instanceof PlatformError) configurationChanged = error;
+            throw error;
+          }
           return waitForCaptureSignal(send(url, { ...init, signal, redirect: 'error' }), signal);
         },
       });
@@ -103,10 +148,11 @@ function createExtractor(transport: Transport): AssistantExtractor {
       }), signal);
       if (result.finishReason !== 'stop') return aiUnavailable();
       const output = schema.parse(result.output);
-      await assertCurrent(signal);
+      await verify();
       return output;
     } catch (error) {
       checkCaptureSignal(signal);
+      if (configurationChanged) throw configurationChanged;
       if (error instanceof PlatformError && error.code === 'CAPTURE_CONFIGURATION_CHANGED') throw error;
       // Keep API errors, keys and provider responses outside the response and logs.
       throw new PlatformError(503, 'AI_PREFILL_UNAVAILABLE', 'AI 预填未完成，尚未保存。');
@@ -116,6 +162,7 @@ function createExtractor(transport: Transport): AssistantExtractor {
   return {
     aiMode: transport.mode,
     aiProvider: 'openai',
+    selectConfigurationFence: transport.selectConfigurationFence,
     async assertCurrent({ signal }) {
       await assertCurrent(signal ?? AbortSignal.timeout(15000));
     },

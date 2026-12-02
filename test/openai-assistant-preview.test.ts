@@ -25,13 +25,15 @@ function completion(fields: unknown, finish = 'stop') {
 function harness(options: Pick<Parameters<typeof createPersonalPlatformHandler>[0], 'assistantCapture' | 'openAIAssistant'>, personalConfig: PersonalConfig = config) {
   const repository = new MemoryPort();
   let owner = true;
+  let beforeOwnerRead: (() => void) | undefined;
   const handle = createPersonalPlatformHandler({
     ...options, repository, config: personalConfig, storageVerified: true,
-    sessions: { read: async () => owner ? { userId: config.ownerId, email: config.ownerEmail } : null },
+    sessions: { read: async () => { beforeOwnerRead?.(); return owner ? { userId: config.ownerId, email: config.ownerEmail } : null; } },
     assertWritable: async () => assert.fail('Preview may not use the writer'),
   });
   return {
     revoke() { owner = false; },
+    beforeOwnerRead(action: () => void) { beforeOwnerRead = action; },
     async request(path: string, body?: unknown, signal?: AbortSignal) {
       const response = await handle(new Request(baseURL + '/api/platform/personal/assistant/' + path, {
         method: body === undefined ? 'GET' : 'POST',
@@ -55,6 +57,7 @@ test('the pinned SDK emits one bounded OpenAI request containing the current ent
   let secretReads = 0;
   const f = harness({ assistantCapture: createSyntheticOpenAIAssistantExtractor({
     getSecret: async () => { secretReads++; return fixtureSecret; },
+    selectConfigurationFence: async () => assert.fail('Only the bound private OpenAI runtime can attest a revision'),
     fetch: async (url, init) => {
       calls++;
       assert.equal(String(url), 'https://api.openai.com/v1/chat/completions');
@@ -78,7 +81,7 @@ test('the pinned SDK emits one bounded OpenAI request containing the current ent
       return completion(draft);
     },
   }) });
-  assert.equal((await f.request('status')).body.model.configured, false);
+  assert.deepEqual((await f.request('status')).body.model, { configured: false, mode: 'synthetic-sdk-test' });
   assert.equal(secretReads, 0);
   const result = await f.request('preview', input);
   assert.equal(result.status, 200, JSON.stringify(result.body));
@@ -154,6 +157,167 @@ const proposalItems = [
   } },
   { kind: 'memo', title: '窗边的光', body: '窗边光线很亮。', date: null },
 ];
+
+test('the approved private OpenAI generation guards both preview paths and fails before stale transport', async t => {
+  let generation: number | undefined = 21;
+  let rotateAt: 'secret' | 'transport' | undefined;
+  let credentialReads = 0;
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    calls++;
+    const requested = JSON.parse(JSON.parse(String(init.body)).messages[1].content);
+    if (rotateAt === 'transport') generation = 24;
+    return completion(requested.kinds ? { items: proposalItems } : draft);
+  });
+  const expectedBinding = { ownerId: config.ownerId, spaceId: config.spaceId };
+  const f = harness({ openAIAssistant: {
+    dataScope: 'current-message-only',
+    externalCallsApproved: true,
+    dataTransmissionApproved: true,
+    callBudgetApproved: true,
+    assertCurrent: async binding => { assert.deepEqual(binding, expectedBinding); },
+    async readConfigurationFence(binding) {
+      assert.deepEqual(binding, expectedBinding);
+      const selected = generation;
+      return selected === undefined ? undefined : { generation: selected, isCurrent: () => generation === selected };
+    },
+    async getSecret() {
+      credentialReads++;
+      if (rotateAt === 'secret') generation = 23;
+      return fixtureSecret;
+    },
+  } }, proposalConfig);
+  const first = await f.request('status');
+  const revision = first.body.model.configurationRevision;
+  assert.equal(typeof revision, 'string');
+  assert.equal(credentialReads, 0);
+  for (const body of [input, proposalInput]) {
+    const result = await f.request('preview', { ...body, expectedConfigurationRevision: revision });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(result.body.configurationRevision, revision);
+    assert.doesNotMatch(JSON.stringify(result.body), /fixture-token/);
+  }
+  generation = 22;
+  const latest = await f.request('status');
+  const latestRevision = latest.body.model.configurationRevision;
+  assert.notEqual(latestRevision, revision);
+  assert.equal(latest.body.model.mode, first.body.model.mode);
+  assert.deepEqual(latest.body.proposalKinds, first.body.proposalKinds);
+  const beforeRead = await f.request('preview', { ...proposalInput, expectedConfigurationRevision: revision });
+  assert.equal(beforeRead.status, 409);
+  assert.equal(credentialReads, 2);
+  assert.equal(calls, 2);
+  rotateAt = 'secret';
+  const beforeSend = await f.request('preview', { ...proposalInput, expectedConfigurationRevision: latestRevision });
+  assert.equal(beforeSend.status, 409, JSON.stringify(beforeSend.body));
+  assert.equal(beforeSend.body.error.code, 'CAPTURE_CONFIGURATION_CHANGED');
+  assert.equal(beforeSend.body.preview, undefined);
+  assert.equal(credentialReads, 3);
+  assert.equal(calls, 2);
+  rotateAt = 'transport';
+  const dispatchRevision = (await f.request('status')).body.model.configurationRevision;
+  const afterSend = await f.request('preview', { ...proposalInput, expectedConfigurationRevision: dispatchRevision });
+  assert.equal(afterSend.status, 409);
+  assert.equal(afterSend.body.preview, undefined);
+  assert.equal(calls, 3);
+  generation = undefined;
+  assert.equal((await f.request('status')).body.model.configurationRevision, undefined);
+  const unverified = await f.request('preview', { ...input, expectedConfigurationRevision: dispatchRevision });
+  assert.equal(unverified.status, 409);
+  assert.equal(calls, 3);
+  rotateAt = undefined;
+  const compatible = await f.request('preview', input);
+  assert.equal(compatible.status, 200);
+  assert.equal(compatible.body.configurationRevision, undefined);
+  assert.equal(calls, 4);
+  f.assertNoWrites();
+});
+
+test('owner loss during the final private runtime check prevents sending the pending preview', async t => {
+  let credentialReads = 0;
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; return completion(draft); });
+  const f = harness({ openAIAssistant: {
+    dataScope: 'current-message-only',
+    externalCallsApproved: true,
+    dataTransmissionApproved: true,
+    callBudgetApproved: true,
+    async assertCurrent() { if (credentialReads > 0) f.revoke(); },
+    async readConfigurationFence() { return { generation: 91, isCurrent: () => true }; },
+    async getSecret() {
+      credentialReads++;
+      return fixtureSecret;
+    },
+  } });
+  const revision = (await f.request('status')).body.model.configurationRevision;
+  const result = await f.request('preview', { ...input, expectedConfigurationRevision: revision });
+  assert.equal(result.status, 401);
+  assert.equal(credentialReads, 1);
+  assert.equal(calls, 0);
+  f.assertNoWrites();
+});
+
+test('the actual OpenAI transport and all successful HTTP outputs apply the synchronous fence after the last owner wait', async t => {
+  let generation = 1;
+  let readAfterTrigger = 0;
+  let rotateAt = 0;
+  let armed = false;
+  let armOn: 'fence' | 'secret' | 'transport' = 'fence';
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    calls++;
+    if (armOn === 'transport') armed = true;
+    const requested = JSON.parse(JSON.parse(String(init.body)).messages[1].content);
+    return completion(requested.kinds ? { items: proposalItems } : draft);
+  });
+  const f = harness({ openAIAssistant: {
+    dataScope: 'current-message-only',
+    externalCallsApproved: true,
+    dataTransmissionApproved: true,
+    callBudgetApproved: true,
+    assertCurrent: async () => {},
+    async readConfigurationFence() {
+      const observed = generation;
+      if (armOn === 'fence') armed = true;
+      return { generation: observed, isCurrent: () => generation === observed };
+    },
+    async getSecret() {
+      if (armOn === 'secret') armed = true;
+      return fixtureSecret;
+    },
+  } }, proposalConfig);
+  f.beforeOwnerRead(() => {
+    if (armed && ++readAfterTrigger === rotateAt) generation++;
+  });
+
+  rotateAt = 2;
+  const staleStatus = await f.request('status');
+  assert.equal(staleStatus.status, 409);
+  assert.equal(staleStatus.body.model, undefined);
+
+  armOn = 'secret';
+  armed = false;
+  readAfterTrigger = 0;
+  rotateAt = 1;
+  const revision = (await f.request('status')).body.model.configurationRevision;
+  const staleAtTransport = await f.request('preview', { ...proposalInput, expectedConfigurationRevision: revision });
+  assert.equal(staleAtTransport.status, 409);
+  assert.equal(staleAtTransport.body.preview, undefined);
+  assert.equal(calls, 0);
+
+  for (const body of [input, proposalInput]) {
+    armOn = 'transport';
+    armed = false;
+    readAfterTrigger = 0;
+    rotateAt = 3;
+    const fresh = (await f.request('status')).body.model.configurationRevision;
+    const staleAtReturn = await f.request('preview', { ...body, expectedConfigurationRevision: fresh });
+    assert.equal(staleAtReturn.status, 409, JSON.stringify(staleAtReturn.body));
+    assert.equal(staleAtReturn.body.preview, undefined);
+  }
+  assert.equal(calls, 2);
+  f.assertNoWrites();
+});
 
 test('one synthetic request returns an ordered, typed, review-only set without querying or writing records', async () => {
   let calls = 0;

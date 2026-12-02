@@ -68,8 +68,11 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  const topicFields={title:'思考',text:'',occurredOn:null,personal:{type:'topic'}};
  let calendarSpace=spaceId, denyCalendarReadback=false;
  let holdCalendarStatus:Promise<void>|undefined;
+ let holdAssistantStatus:Promise<void>|undefined;
  const memoReads:{path:string;locked:boolean}[]=[];
  let model: 'approved-live' | 'synthetic-sdk-test' | null=null;
+ let configurationRevision: string | undefined;
+ let previewRevisionOverride: string | undefined;
  let multi=false, locked=false, statusOwner=ownerId, assistantSpace=spaceId;
  let allowedKinds=['todo'],proposalKinds=['todo','calendar','memo'];
  let pendingDevice:Promise<void>|null=null;
@@ -81,21 +84,29 @@ test('the private site launches one scoped assistant on mobile and desktop and s
    event.initiator.stack?.callFrames.some(frame=>frame.url.includes('/personal-candidate/record-workbench.tsx'))))
    memoReads.push({path,locked});
  });
- const previewBodies:unknown[]=[];
+ const previewBodies:Record<string,unknown>[]=[];
+ const submittedPreviewFields=({expectedConfigurationRevision:_revision,...body}:Record<string,unknown>)=>body;
  await page.route('**/*',async route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
   if(url.origin!==origin){network.push('external');return route.abort();}
   if(!path.startsWith('/api/platform/'))return route.continue();
   if (/\/(agent|mcp|capture|chat|ai)(\/|$)/.test(path)) network.push(path);
-  if (path.endsWith('/assistant/status')) return route.fulfill({json:{binding:{ownerId:statusOwner,spaceId:assistantSpace},model:{configured:model==='approved-live',mode:model},allowedKinds,...(multi?{proposalKinds}:{} )}});
+  if (path.endsWith('/assistant/status')) {
+   const json={binding:{ownerId:statusOwner,spaceId:assistantSpace},model:{configured:model==='approved-live',mode:model,...(configurationRevision?{configurationRevision}:{})},allowedKinds,...(multi?{proposalKinds}:{} )};
+   const held=holdAssistantStatus;
+   holdAssistantStatus=undefined;
+   await held;
+   return route.fulfill({json});
+  }
   if (path.endsWith('/assistant/preview')) {
    previewBodies.push(request.postDataJSON());
-   if(multi)return route.fulfill({json:{binding:{ownerId:statusOwner,spaceId:assistantSpace},preview:{version:'proposal-set-v1',items:[
+   const revision=previewRevisionOverride??configurationRevision;
+   if(multi)return route.fulfill({json:{binding:{ownerId:statusOwner,spaceId:assistantSpace},...(revision?{configurationRevision:revision}:{}),preview:{version:'proposal-set-v1',items:[
     {kind:'calendar',title:'合成会面',body:'会面说明',schedule:{kind:'all-day',startDate:'2030-11-26',endDate:'2030-11-27'}},
     {kind:'todo',title:'合成跟进',body:'待办说明',date:'2030-11-27'},
     {kind:'memo',title:'合成想法',body:'随手记内容',date:null},
    ]}}});
-   return route.fulfill({json:{binding:{ownerId:statusOwner,spaceId:assistantSpace},preview:{fields:{title:'合成模型草稿',body:'核对原文',date:null}}}});
+   return route.fulfill({json:{binding:{ownerId:statusOwner,spaceId:assistantSpace},...(revision?{configurationRevision:revision}:{}),preview:{fields:{title:'合成模型草稿',body:'核对原文',date:null}}}});
   }
   if(path.endsWith('/calendar/status')){
    const held=holdCalendarStatus;
@@ -211,7 +222,7 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  await assistant.getByRole('button',{name:'关闭',exact:true}).click();
  await expect(assistant).toHaveCount(0);
  await expect(header).toBeFocused();
- assert.deepEqual(previewBodies,[]);
+ assert.equal(previewBodies.length,0);
  assert.equal(writes.length,0);
 
  model='synthetic-sdk-test';
@@ -221,6 +232,7 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  await expect(assistant).not.toContainText('OpenAI');
  await page.keyboard.press('Escape');
 
+ configurationRevision='fixture-revision-A';
  model='approved-live';
  await floating.click();
  await expect(assistant).toHaveAccessibleDescription('本次输入会发送给已配置的 AI 服务。确认保存后才会写入记录。');
@@ -228,14 +240,14 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  await input.press('End');
  await input.press('Enter');
  await expect(input).not.toHaveValue(transcript);
- assert.deepEqual(previewBodies,[]);
+ assert.equal(previewBodies.length,0);
  assert.equal(writes.length,0);
  await input.fill(transcript);
  const sendDraft=assistant.getByRole('button',{name:'发送并生成草稿'});
  await sendDraft.focus();
  await sendDraft.press('Enter');
  await expect(assistant.getByRole('region',{name:'待办草稿'})).toContainText('合成模型草稿');
- assert.deepEqual(previewBodies,[{text:transcript,kind:'todo',timeZone:await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone),confirmSend:true}]);
+ assert.deepEqual(previewBodies.map(submittedPreviewFields),[{text:transcript,kind:'todo',timeZone:await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone),confirmSend:true}]);
  await page.keyboard.press('Escape');
  await expect(assistant).toHaveCount(0);
  await floating.click();
@@ -257,6 +269,7 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  await expect(input).toHaveValue('');
  await page.keyboard.press('Escape');
  multi=true;
+ configurationRevision='fixture-revision-A';
  await page.setViewportSize({width:360,height:800});
  await floating.click();
  await expect(assistant).toHaveAccessibleDescription('本次输入会发送给 OpenAI。确认保存后才会写入记录。');
@@ -266,7 +279,7 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  await assistant.getByRole('button',{name:'发送并生成建议'}).click();
  const proposals=assistant.getByRole('region',{name:'记录建议'});
  await expect(proposals.getByRole('heading')).toHaveText(['日程','待办','随手记']);
- assert.deepEqual(previewBodies.at(-1),{
+ assert.deepEqual(submittedPreviewFields(previewBodies.at(-1)!),{
   text:'一段合成原文包含日程、待办和随手记',kinds:['todo','calendar','memo'],
   timeZone:await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone),confirmSend:true,
  });
@@ -405,7 +418,15 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  await assistant.getByRole('button',{name:'发送并生成草稿'}).click();
  const legacyPreview=assistant.getByRole('region',{name:'待办草稿',exact:true});
  await expect(legacyPreview).toContainText('合成模型草稿');
+ configurationRevision='fixture-revision-legacy-rotated';
+ await assistant.getByRole('button',{name:'核对待办'}).click();
+ await expect(assistant.getByRole('alert')).toContainText('模型配置已变化。原文已保留');
+ await expect(legacyPreview).toHaveCount(0);
+ await expect(editor).toHaveCount(0);
+ await expect(input).toHaveValue(manualText);
+ await expect(assistant.getByRole('button',{name:'发送并生成草稿'})).toHaveCount(0);
  await closeAssistant();
+ configurationRevision='fixture-revision-A';
  model=null;
  const previewsBeforeRecheck=previewBodies.length;
  await floating.click();
@@ -439,6 +460,18 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  await floating.click();
  await expect(todoTitle).toHaveValue('仅本人更正的标题');
  await expect(memoBody).toHaveValue('仅本人更正的随手记正文');
+ configurationRevision='fixture-revision-B';
+ const beforeRotation=previewBodies.length;
+ await proposals.getByRole('button',{name:'核对随手记'}).click();
+ await expect(assistant.getByRole('alert')).toContainText('模型配置已变化。原文已保留');
+ await expect(memo).toHaveCount(0);
+ await expect(assistant.getByRole('button',{name:'发送并生成建议'})).toHaveCount(0);
+ await expect(input).toHaveValue(multiText);
+ await expect(proposals).toHaveCount(0);
+ await expect(assistant.getByRole('region',{name:'已保留的人工编辑'})).toHaveCount(1);
+ assert.equal(previewBodies.length,beforeRotation);
+ assert.equal(previewBodies[0].expectedConfigurationRevision,'fixture-revision-A');
+ assert.equal(previewBodies.at(-1)?.expectedConfigurationRevision,'fixture-revision-A');
  await closeAssistant();
  allowedKinds=['life'];
  proposalKinds=['calendar','memo'];
@@ -462,6 +495,49 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  await expect(input).toHaveValue(multiText);
  await expect(proposals).toHaveCount(0);
  await expect(retained).toHaveCount(1);
+ await closeAssistant();
+ await floating.click();
+ previewRevisionOverride='fixture-revision-B-raced';
+ const beforeRacedPreview=previewBodies.length;
+ await assistant.getByRole('button',{name:'发送并生成建议'}).click();
+ await expect(assistant.getByRole('alert')).toContainText('模型配置已变化。原文已保留');
+ await expect(input).toHaveValue(multiText);
+ await expect(proposals).toHaveCount(0);
+ await expect(assistant.getByRole('button',{name:'发送并生成建议'})).toHaveCount(0);
+ assert.equal(previewBodies.length,beforeRacedPreview+1);
+ await closeAssistant();
+ previewRevisionOverride=undefined;
+ await floating.click();
+ await assistant.getByRole('button',{name:'发送并生成建议'}).click();
+ await expect(proposals).toHaveCount(1);
+ const lateReview=Promise.withResolvers<void>();
+ holdAssistantStatus=lateReview.promise;
+ const reviewStarted=page.waitForRequest(request=>request.url().endsWith('/assistant/status'));
+ await proposals.getByRole('button',{name:'核对随手记'}).click();
+ await reviewStarted;
+ try {
+  await closeAssistant();
+  configurationRevision='fixture-revision-C';
+  await floating.click();
+  await expect(input).toHaveValue(multiText);
+  await expect(proposals).toHaveCount(0);
+ }finally{lateReview.resolve();}
+ await expect(memo).toHaveCount(0);
+ await expect(assistant.getByRole('button',{name:'发送并生成建议'})).toBeEnabled();
+ await closeAssistant();
+ configurationRevision=undefined;
+ await floating.click();
+ await assistant.getByRole('button',{name:'发送并生成建议'}).click();
+ await expect(proposals).toHaveCount(1);
+ await proposals.getByRole('group',{name:'待办',exact:true}).getByRole('textbox',{name:'标题'}).fill('无版本时仍保留我的手改');
+ await closeAssistant();
+ const beforeUnversionedRestore=previewBodies.length;
+ await floating.click();
+ await expect(input).toHaveValue(multiText);
+ await expect(proposals).toHaveCount(0);
+ await retained.getByText('查看保留的人工编辑',{exact:true}).click();
+ await expect(retained.getByRole('textbox',{name:'标题',exact:true}).last()).toHaveValue('无版本时仍保留我的手改');
+ assert.equal(previewBodies.length,beforeUnversionedRestore);
  await visibility('hidden');
  assistantSpace='synthetic-new-space';
  await visibility('visible');

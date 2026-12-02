@@ -28,6 +28,7 @@ export function createArkCaptureExtractor(input:unknown,transport:Transport):Cap
  };
  return{
   aiMode:mode,
+  supportsDispatchFence:true,
   async assertCurrent(context){await verify(context.signal??AbortSignal.timeout(15000));},
   async extract(request,context){
    checkCaptureSignal(context.signal);
@@ -46,6 +47,13 @@ export function createArkCaptureExtractor(input:unknown,transport:Transport):Cap
      const target=url instanceof Request?url.url:String(url);
      if(target!==config.baseURL+'/chat/completions'||init?.method!=='POST')throw Error('Unexpected provider target');
      await assertCurrent();
+     if(context.dispatchFence){
+      try{
+       await waitForCaptureSignal(context.dispatchFence.checkOwner(),signal);
+       checkCaptureSignal(signal);
+       context.dispatchFence.assertCurrent();
+      }catch(cause){if(cause instanceof PlatformError)boundaryFailure=cause;throw cause;}
+     }
      return waitForCaptureSignal(send(url,{...init,signal,redirect:'error'}),signal);
     };
     const provider=createOpenAICompatible({name:'volcengine-ark',baseURL:config.baseURL,apiKey:secret,fetch:guardedFetch,supportsStructuredOutputs:false});
