@@ -6,8 +6,8 @@ import {checkNativeBrowserSessions} from './helpers/session-duration-native-brow
 test('OPT-IN real login page and mounted expiry guard preserve device choice, keyboard use, drafts and return path',{skip:process.env.RUN_SESSION_DURATION_BROWSER_TESTS==='1'?false:'Requires isolated Next and native Chrome',timeout:180000},async t=>{
  const source=resolve(import.meta.dirname,'..'),root=await mkdtemp(join(tmpdir(),'lifeos-auth-theme-session-'));let server:FixtureProcess|undefined,browser:Browser|undefined;
  try{
-  for(const path of ['app/login','app/personal/journal'])await mkdir(join(root,path),{recursive:true});
-  await Promise.all([cp(join(source,'src'),join(root,'src'),{recursive:true}),...['app/login/page.tsx','app/personal/layout.tsx','app/personal/journal/page.tsx','app/globals.css','app/theme.css','postcss.config.mjs'].map(path=>cp(join(source,path),join(root,path))),symlink(join(source,'node_modules'),join(root,'node_modules')),symlink(join(source,'components'),join(root,'components'))]);
+  for(const path of ['app/login','app/personal/journal','app/personal/[...section]'])await mkdir(join(root,path),{recursive:true});
+  await Promise.all([cp(join(source,'src'),join(root,'src'),{recursive:true}),...['app/login/page.tsx','app/personal/layout.tsx','app/personal/journal/page.tsx','app/personal/[...section]/page.tsx','app/globals.css','app/theme.css','postcss.config.mjs'].map(path=>cp(join(source,path),join(root,path))),symlink(join(source,'node_modules'),join(root,'node_modules')),symlink(join(source,'components'),join(root,'components'))]);
   await writeFile(join(root,'src/platform/runtime.ts'),`import {headers as readHeaders} from 'next/headers';export const readPlatformLoginCapability=async()=>({mode:'personal',enabled:true,sessionDuration:!(await readHeaders()).get('cookie')?.includes('fixture-legacy=1'),ownerAlias:'owner'});export const readPlatformPagePrincipal=async(headers:Headers)=>headers.get('cookie')?.includes('fixture-ready=1')?{userId:'fixture-owner'}:null;\n`);
   await writeFile(join(root,'src/business-mcp-oauth/page-state.ts'),`export const readOAuthPageState=async()=>null;\n`);
   await writeFile(join(root,'app/layout.tsx'),`import type{ReactNode}from'react';import './globals.css';import './theme.css';import './style.css';export default function Layout({children}:{children:ReactNode}){return <html lang="zh-CN"><body>{children}</body></html>;}`);
@@ -149,6 +149,62 @@ test('OPT-IN real login page and mounted expiry guard preserve device choice, ke
     await expect(draft).toBeVisible();
     await expect(draft).toHaveValue('Synthetic unsent draft');
     await expect(page).toHaveURL(destination);
+    assert.deepEqual(posts,['/api/platform/auth/sign-in/email','/api/platform/auth/two-factor/verify-totp']);
+   }finally{await context.close();}
+  });
+  await t.test('an open native preview releases the login screen after session denial and retains its unsent fields',async()=>{
+   const context=await browser!.newContext();
+   const page=await context.newPage();
+   const destination=origin+'/personal/outputs';
+   let ownerReady=true,deviceReads=0;
+   const posts:string[]=[];
+   try{
+    await context.addCookies([{name:'fixture-ready',value:'1',url:origin}]);
+    await page.route('**/api/platform/**',async route=>{
+     const request=route.request(),path=new URL(request.url()).pathname;
+     if(path.endsWith('/get-session')){
+      deviceReads++;
+      return route.fulfill({json:active('fixed',Date.now()+240000)});
+     }
+     if(path==='/api/platform/status')return route.fulfill(ownerReady?{json:verifiedOwner}:{status:401});
+     if(request.method()==='POST')posts.push(path);
+     if(path.endsWith('/sign-in/email'))return route.fulfill({json:{twoFactorRedirect:true}});
+     if(path.endsWith('/two-factor/verify-totp')){
+      ownerReady=true;
+      return route.fulfill({json:{user:{id:'fixture-owner'}}});
+     }
+     return route.fulfill({status:404});
+    });
+    await page.clock.install();
+    await page.goto(destination,{waitUntil:'domcontentloaded'});
+    const previewButton=page.getByRole('button',{name:'查看录入界面',exact:true});
+    await expect(previewButton).toBeVisible({timeout:30000});
+    await previewButton.click();
+    const preview=page.getByRole('dialog',{name:'输出中心录入界面'});
+    const draft=preview.getByLabel('来源记录或报告');
+    await draft.fill('Synthetic native preview draft');
+    await expect(preview).toBeVisible();
+
+    const beforePoll=deviceReads;
+    await page.clock.fastForward(60000);
+    await expect.poll(()=>deviceReads).toBeGreaterThan(beforePoll);
+    await expect(draft).toHaveValue('Synthetic native preview draft');
+    ownerReady=false;
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    const resume=page.getByRole('button',{name:'重新登录',exact:true});
+    await expect(resume).toBeVisible();
+    await resume.click({timeout:2500});
+    await expect(page.locator('dialog:modal')).toHaveCount(0);
+    const password=page.getByLabel('密码',{exact:true});
+    await password.fill('Synthetic-browser-password');
+    await page.getByRole('button',{name:'登录',exact:true}).click();
+    await expect(password).toBeDisabled();
+    await page.getByLabel('验证器动态码',{exact:true}).fill('123456');
+    await page.getByRole('button',{name:'登录',exact:true}).click();
+    await expect(previewButton).toBeVisible();
+    await expect(page).toHaveURL(destination);
+    await previewButton.click();
+    await expect(draft).toHaveValue('Synthetic native preview draft');
     assert.deepEqual(posts,['/api/platform/auth/sign-in/email','/api/platform/auth/two-factor/verify-totp']);
    }finally{await context.close();}
   });
