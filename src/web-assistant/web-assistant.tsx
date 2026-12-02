@@ -85,6 +85,8 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   const proposalKinds = current?.proposalKinds;
   const canPrepare = !!current?.mode && (proposalKinds ? proposalKinds.length > 0 : current.canDraftTodo);
   const nativeActive = allowedPath && sessionActive && !hidden;
+  const nativeActiveRef = useRef(nativeActive);
+  useLayoutEffect(() => { nativeActiveRef.current = nativeActive; }, [nativeActive]);
   const canUseTodoEditor = path === '/personal' && current?.canDraftTodo === true;
   const [registerTodoReview] = useState(() => (review: ReviewTodo) => {
     reviewTodo.current = review;
@@ -225,7 +227,7 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   function dismissNative() {
     setNative(null);
     requestAnimationFrame(() => {
-      if (nativeActive && trigger.current?.isConnected) trigger.current.focus({preventScroll: true});
+      if (nativeActiveRef.current && document.visibilityState !== 'hidden' && trigger.current?.isConnected) trigger.current.focus({preventScroll: true});
     });
   }
   function nativeSaved() {

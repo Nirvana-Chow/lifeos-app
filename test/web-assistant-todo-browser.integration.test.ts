@@ -62,12 +62,22 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  page.on('pageerror',error=>errors.push(error.message));
  const writes:{key:string;body:string}[]=[],reads:string[]=[];
  const receipts=new Map<string,PublicEntry>();
- const calendarWrites:{key:string;body:string}[]=[],calendarReads:string[]=[];
+ const calendarWrites:{key:string;body:string}[]=[],calendarReads:string[]=[],calendarReferences:string[]=[];
  const calendarReceipts=new Map<string,{id:string;revision:number;fields:unknown;source:PublicEntry['source'];createdAt:string;updatedAt:string}>();
  const topicId='cf1f352a-45ae-4cd4-a922-ab0a2852fd0b',topicSource='1dd47c5e-ce35-4417-9df6-729188182596';
  const topicFields={title:'思考',text:'',occurredOn:null,personal:{type:'topic'}};
  let calendarSpace=spaceId, denyCalendarReadback=false;
+ let holdCalendarStatus:Promise<void>|undefined;
+ const memoReads:{path:string;locked:boolean}[]=[];
  let model=false, multi=false, locked=false, statusOwner=ownerId, assistantSpace=spaceId;
+ const memoNetwork=await page.context().newCDPSession(page);
+ await memoNetwork.send('Network.enable');
+ memoNetwork.on('Network.requestWillBeSent',event=>{
+  const path=new URL(event.request.url).pathname;
+  if(path.endsWith('/topic/snapshot')||(path==='/api/platform/personal/status'&&
+   event.initiator.stack?.callFrames.some(frame=>frame.url.includes('/personal-candidate/record-workbench.tsx'))))
+   memoReads.push({path,locked});
+ });
  const previewBodies:unknown[]=[];
  await page.route('**/*',async route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
@@ -84,8 +94,16 @@ test('the private site launches one scoped assistant on mobile and desktop and s
    ]}}});
    return route.fulfill({json:{binding:{ownerId:statusOwner,spaceId:assistantSpace},preview:{fields:{title:'合成模型草稿',body:'核对原文',date:null}}}});
   }
-  if(path.endsWith('/calendar/status'))return route.fulfill({json:{scope:'personal-calendar-v1',configured:true,writable:true,ownerId,spaceId:calendarSpace,sources:[]}});
-  if(path.endsWith('/calendar/references'))return route.fulfill({json:{references:{domains:[],projects:[],people:[]}}});
+  if(path.endsWith('/calendar/status')){
+   const held=holdCalendarStatus;
+   holdCalendarStatus=undefined;
+   await held;
+   return route.fulfill({json:{scope:'personal-calendar-v1',configured:true,writable:true,ownerId,spaceId:calendarSpace,sources:[]}});
+  }
+  if(path.endsWith('/calendar/references')){
+   calendarReferences.push(path);
+   return route.fulfill({json:{references:{domains:[],projects:[],people:[]}}});
+  }
   if(path==='/api/platform/personal/calendar'&&request.method()==='POST'){
    const key=request.headers()['idempotency-key'],body=request.postData()!;
    calendarWrites.push({key,body});
@@ -109,6 +127,7 @@ test('the private site launches one scoped assistant on mobile and desktop and s
    if(denyCalendarReadback)return route.fulfill({status:503,json:{}});
    return route.fulfill({json:{entry:calendarEntry}});
   }
+  if(path==='/api/platform/status')return route.fulfill({json:{scope:'synthetic-owner'}});
   if(path.endsWith('/topic/snapshot'))return route.fulfill({json:{scope:'full-current-snapshot',total:1,truncated:false,items:[{
    id:topicId,kind:'inbox',revision:1,draft:{...normalizePersonalFields('topic',topicFields),disposition:'reference'},
    source:{id:topicSource,system:'website',externalId:topicId,version:1,asOf:observedAt,
@@ -158,6 +177,11 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  const assistant=page.getByRole('dialog',{name:'网页助手',exact:true});
  const editor=page.getByRole('dialog',{name:'新建待办',exact:true});
  const input=assistant.getByRole('textbox',{name:'输入内容'});
+ const unlock=page.getByRole('button',{name:'已完成登录，继续编辑'});
+ const visibility=async (value:'hidden'|'visible')=>page!.evaluate(state=>{
+  Object.defineProperty(document,'visibilityState',{configurable:true,value:state});
+  document.dispatchEvent(new Event('visibilitychange'));
+ },value);
  await expect(page.getByRole('grid')).toBeVisible({timeout:30_000});
  await expect(floating).toBeVisible();
  await expect(header).toBeHidden();
@@ -237,16 +261,36 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  await expect(calendar.getByLabel('开始日期',{exact:true})).toHaveValue('2030-11-26');
  await expect(page).toHaveURL(url);
  assert.equal(calendarWrites.length,0);
- denyCalendarReadback=true;
+ const calendarPreflight=Promise.withResolvers<void>();
+ holdCalendarStatus=calendarPreflight.promise;
+ const preflightStarted=page.waitForRequest(request=>request.url().endsWith('/calendar/status'));
  await calendar.getByRole('button',{name:'保存日程'}).click();
+ await preflightStarted;
+ locked=true;
+ await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+ await expect(unlock).toBeVisible();
+ await expect(page.getByRole('dialog')).toHaveCount(0);
+ const preflightAnswered=page.waitForResponse(response=>response.url().endsWith('/calendar/status'));
+ calendarPreflight.resolve();
+ await preflightAnswered;
+ locked=false;
+ await unlock.click();
  const pendingCalendar=page.getByRole('dialog',{name:'待确认日程'});
- await expect(pendingCalendar.getByRole('button',{name:'重试原请求'})).toBeEnabled();
+ const retryCalendar=pendingCalendar.getByRole('button',{name:'重试原请求'});
+ await expect(retryCalendar).toBeEnabled();
+ assert.equal(calendarWrites.length,0);
+ denyCalendarReadback=true;
+ const readbackLost=page.waitForResponse(response=>response.status()===503&&response.url().includes('/calendar/'));
+ await retryCalendar.click();
+ await readbackLost;
+ await expect(retryCalendar).toBeEnabled();
  await expect(pendingCalendar.getByRole('textbox',{name:'名称'})).toBeDisabled();
  denyCalendarReadback=false;
  await pendingCalendar.getByRole('button',{name:'重试原请求'}).click();
  await expect(pendingCalendar).toHaveCount(0);
  assert.equal(calendarReads.length,2);
  assert.equal(calendarReceipts.size,1);
+ assert.deepEqual(calendarReferences,[]);
  assert.deepEqual(calendarWrites[0],calendarWrites[1]);
  await expect(floating).toBeFocused();
  await floating.click();
@@ -257,6 +301,22 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  await expect(memo.getByLabel('记录日期',{exact:true})).toHaveValue('');
  await expect(page).toHaveURL(url);
  await expect(memo.getByLabel('正文',{exact:true})).toHaveValue('随手记内容');
+ locked=true;
+ await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+ await expect(unlock).toBeVisible();
+ await expect(memo).toHaveCount(0);
+ await visibility('hidden');
+ const ownerRechecked=page.waitForResponse(response=>response.url().endsWith('/api/platform/status'));
+ await visibility('visible');
+ await ownerRechecked;
+ await expect(unlock).toBeVisible();
+ await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+ assert.ok(memoReads.some(read=>read.path.endsWith('/topic/snapshot')&&!read.locked));
+ assert.ok(memoReads.some(read=>read.path.endsWith('/personal/status')&&!read.locked));
+ assert.deepEqual(memoReads.filter(read=>read.locked),[]);
+ locked=false;
+ await unlock.click();
+ await expect(memo.getByLabel('标题',{exact:true})).toHaveValue('合成想法已编辑');
  await memo.getByRole('button',{name:'保存',exact:true}).click();
  await expect(memo).toHaveCount(0);
  await expect(floating).toBeFocused();
@@ -275,15 +335,10 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  locked=true;
  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
  await expect(assistant).toHaveCount(0);
- const unlock=page.getByRole('button',{name:'已完成登录，继续编辑'});
  await expect(unlock).toBeVisible();
  locked=false;
  await unlock.click();
  await expect(input).toHaveValue('只允许原空间的个人草稿');
- const visibility=async (value:'hidden'|'visible')=>page!.evaluate(state=>{
-  Object.defineProperty(document,'visibilityState',{configurable:true,value:state});
-  document.dispatchEvent(new Event('visibilitychange'));
- },value);
  await visibility('hidden');
  await expect(assistant).toHaveCount(0);
  assistantSpace='synthetic-new-space';

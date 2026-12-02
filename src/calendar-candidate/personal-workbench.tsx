@@ -1,5 +1,5 @@
 'use client';
-import {useEffect,useMemo,useRef,useState} from 'react';
+import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {useTable,type ColumnDef} from '@tanstack/react-table';
 import {DataGrid,DataGridContainer,dataGridFeatures} from '../ui-review/reui/data-grid';
 import {DataGridTableVirtual} from '../ui-review/reui/data-grid-table-virtual';
@@ -48,6 +48,11 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  const [loadedReferences,setLoadedReferences]=useState<{scope:string;value:CalendarReferenceOptions}|null>(null);
  const [editor,setEditor]=useState<Editor|null>(null),[pending,setPending]=useState<PersonalCalendarCommand|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState(''),[conflict,setConflict]=useState(false);
  const generation=useRef(0),saving=useRef(false),statusRef=useRef(status),editorRef=useRef(editor);statusRef.current=status;editorRef.current=editor;
+ const currentComposer=useRef<CalendarComposer|undefined>(undefined);
+ useLayoutEffect(()=>{
+  currentComposer.current=compose;
+  return()=>{currentComposer.current=undefined;};
+ },[compose]);
  const month=day.slice(0,7),weekly=view==='week',periodStart=weekly?calendarWeekStart(day):month+'-01';
  const requestKey=JSON.stringify([weekly,periodStart,zone,search,kind]);
  let today:string|null=null;try{today=dateInCalendarZone(new Date().toISOString(),zone);}catch{}
@@ -80,11 +85,7 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
    personal:{...base.personal,calendarKind:'event',schedule:composer.fields.schedule}};
   setStatus(next);setPending(recovery);
   setEditor(previous=>!recovery&&previous?.scope===nextScope?previous:{scope:nextScope,record:null,fields,initial:JSON.stringify(fields)});
-  void readPersonalCalendarReferences(fetch,next).then(value=>{
-   if(token===generation.current){setLoadedReferences({scope:nextScope,value});setReferenceNotice(null);}
-  }).catch(()=>{
-   if(token===generation.current)setReferenceNotice({scope:nextScope,text:'关联选项读取失败，已有引用仍保留。'});
-  });
+
  }
  useEffect(()=>{
   if(compose?.active!==false)void refresh();
@@ -97,7 +98,41 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
   compose?.onDismiss();
  }
  async function open(record:CalendarRecord|null){if(!owner||blocked||!canLeave())return;setError('');setMessage('');const referenceToken=generation.current;if(providedReferences===emptyOptions)void readPersonalCalendarReferences(fetch,owner).then(value=>{if(referenceToken===generation.current){setLoadedReferences({scope:scope!,value});setReferenceNotice(null);}}).catch(()=>{if(referenceToken===generation.current)setReferenceNotice({scope:scope!,text:'关联选项读取失败，已有引用仍保留。'});});if(!record){const fields=fresh('event',zone);setEditor({scope:scope!,record:null,fields,initial:JSON.stringify(fields)});return;}const token=generation.current;try{const current=await readPersonalCalendarRecord(fetch,owner,record.id);if(token!==generation.current)return;setEditor({scope:scope!,record:current,fields:structuredClone(current.fields),initial:JSON.stringify(current.fields)});}catch(cause){setError(errorText(cause));}}
- async function send(command:PersonalCalendarCommand){if(saving.current||!writable||!owner||scopeOf(command.binding)!==scope)return;const token=generation.current;saving.current=true;setBusy(true);setError('');setConflict(false);try{try{keepPersonalCalendarCommand(sessionStorage,command);}catch{throw new PersonalCalendarClientError('浏览器不能保留待确认请求，保存尚未发送。');}setPending(command);const result=await sendPersonalCalendarCommand(fetch,sessionStorage,command);if(compose){compose.onSaved();return;}if(token!==generation.current)return;setPending(null);setEditor(null);setMessage(result.current.revision===result.receipt.revision?'已保存并读回日程。':'保存已确认；这条日程随后还有新版本。');await refresh();}catch(cause){if(token===generation.current){setError(errorText(cause));setConflict(cause instanceof PersonalCalendarClientError&&cause.status===409&&!cause.uncertain);}}finally{saving.current=false;setBusy(false);}}
+ async function send(command:PersonalCalendarCommand){
+  if(saving.current||!writable||!owner||scopeOf(command.binding)!==scope)return;
+  const token=generation.current;
+  saving.current=true;setBusy(true);setError('');setConflict(false);
+  const request:typeof fetch=compose?(input,init)=>{
+   // A background or locked editor may finish verifying a dispatched save, but may not dispatch a new write.
+   const current=currentComposer.current;
+   if(init?.method&&(!current?.active||current.key!==compose.key||token!==generation.current||
+      document.visibilityState==='hidden')){
+    throw new PersonalCalendarClientError('会话已变化，原请求已保留。');
+   }
+   return fetch(input,init);
+  }:fetch;
+  try{
+   try{keepPersonalCalendarCommand(sessionStorage,command);}
+   catch{throw new PersonalCalendarClientError('浏览器不能保留待确认请求，保存尚未发送。');}
+   setPending(command);
+   const result=await sendPersonalCalendarCommand(request,sessionStorage,command);
+   if(compose){
+    // The client verified the receipt and binding again after readback.
+    const current=currentComposer.current;
+    if(current?.key===compose.key)current.onSaved();
+    return;
+   }
+   if(token!==generation.current)return;
+   setPending(null);setEditor(null);
+   setMessage(result.current.revision===result.receipt.revision?'已保存并读回日程。':'保存已确认；这条日程随后还有新版本。');
+   await refresh();
+  }catch(cause){
+   if(token===generation.current){
+    setError(errorText(cause));setConflict(cause instanceof PersonalCalendarClientError&&cause.status===409&&!cause.uncertain);
+   }
+  }finally{saving.current=false;setBusy(false);}
+ }
+
  async function save(){if(!shownEditor||!owner)return;try{await send(shownPending??freezePersonalCalendarCommand(owner,shownEditor.fields,shownEditor.record,compose?.key??crypto.randomUUID()));}catch(cause){setError(errorText(cause));}}
  async function rebase(){if(!shownPending?.path||!owner||!conflict||busy)return;setBusy(true);try{const current=await readPersonalCalendarRecord(fetch,owner,shownPending.path.slice(1));clearPersonalCalendarCommand(sessionStorage,shownPending);setEditor({scope:scope!,record:current,fields:structuredClone(shownPending.body.fields),initial:JSON.stringify(current.fields)});setPending(null);setConflict(false);setError('');setMessage('已读取最新版本，原草稿保留，请核对后保存。');}catch(cause){setError(errorText(cause));}finally{setBusy(false);}}
  const columns=useMemo<ColumnDef<typeof dataGridFeatures,CalendarRecord>[]>(()=>[
@@ -139,9 +174,10 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
     {p.calendarKind==='countdown'&&<><label>目标日期（可留空）<input type="date" value={p.targetOn??''} onChange={event=>editPersonal({targetOn:event.target.value||null})}/></label><label>记录时区<input required value={p.timeZone} onChange={event=>editPersonal({timeZone:event.target.value})}/></label></>}
     {p.calendarKind==='life-stage'&&<div className={s.formRow}><label>阶段开始（可留空）<input type="date" value={p.startOn??''} onChange={event=>editPersonal({startOn:event.target.value||null})}/></label><label>阶段结束（可留空，含当天）<input type="date" value={p.endOn??''} onChange={event=>editPersonal({endOn:event.target.value||null})}/></label></div>}
     <label>正文<textarea rows={4} maxLength={16384} value={shownEditor.fields.text} onChange={event=>editFields({text:event.target.value})}/></label>
-    {referenceNotice?.scope===scope&&<p role="status" className={s.meta}>{referenceNotice.text}</p>}
+    {!compose&&<>{referenceNotice?.scope===scope&&<p role="status" className={s.meta}>{referenceNotice.text}</p>}
     <div className={s.formRow}>{(['project','domain'] as const).map(type=><label key={type}>{type==='project'?'关联项目':'关联领域'}<select value={p.links[type]?.id??''} onChange={event=>{const option=referenceOptions[type==='project'?'projects':'domains'].find(option=>option.pin.id===event.target.value);editPersonal({links:{...p.links,[type]:option?.pin??null}});}}><option value="">不关联</option>{p.links[type]&&!referenceOptions[type==='project'?'projects':'domains'].some(option=>option.pin.id===p.links[type]?.id)&&<option value={p.links[type]!.id}>原关联（待核对）</option>}{referenceOptions[type==='project'?'projects':'domains'].map(option=><option key={option.pin.id} value={option.pin.id}>{option.title}</option>)}</select></label>)}</div>
     <details><summary>关联人物（可选）</summary>{!referenceOptions.people.length&&<p className={s.meta}>未提供可选人物；不会自动读取通讯录。</p>}{p.links.people.filter(pin=>!referenceOptions.people.some(option=>option.pin.id===pin.id)).map(pin=><label key={pin.id} className={s.person}><input type="checkbox" checked onChange={()=>editPersonal({links:{...p.links,people:p.links.people.filter(value=>value.id!==pin.id)}})}/>原关联人物（待核对，取消勾选可移除）</label>)}{referenceOptions.people.map(option=><label key={option.pin.id} className={s.person}><input type="checkbox" checked={p.links.people.some(pin=>pin.id===option.pin.id)} onChange={event=>editPersonal({links:{...p.links,people:event.target.checked?[...p.links.people.filter(pin=>pin.id!==option.pin.id),option.pin]:p.links.people.filter(pin=>pin.id!==option.pin.id)}})}/>{option.title}</label>)}</details>
+    </>}
    {shownEditor.record&&<details><summary>来源与版本</summary><p className={s.meta}>个人录入 · 版本 {shownEditor.record.revision}<br/>记录：{shownEditor.record.id}<br/>来源：{shownEditor.record.source.id}<br/>记录时间：{shownEditor.record.source.asOf}</p></details>}
    </fieldset>{error&&<p role="alert" className={s.error}>{error}</p>}{shownPending&&<p role="status">原请求待确认，草稿已锁定。</p>}<footer>{shownPending?<><Button type="button" variant="outline" disabled={busy||!writable} onClick={()=>void send(shownPending)}>重试原请求</Button>{conflict&&shownPending.path&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void rebase()}>读取最新版本，保留草稿</Button>}</>:<Button type="submit" disabled={blocked||!writable}>{busy?'正在保存…':'保存日程'}</Button>}<Button type="button" variant="outline" disabled={blocked} onClick={close}>取消</Button></footer></form>}
   </DialogContent></Dialog>

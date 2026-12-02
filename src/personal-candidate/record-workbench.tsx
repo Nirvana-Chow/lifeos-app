@@ -154,6 +154,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  const autosaveTimer=useRef<number|undefined>(undefined),verifiedRef=useRef(verified);
  const journalSelection=useRef<{field:HTMLTextAreaElement;entryId:string;start:number;end:number;direction:'forward'|'backward'|'none'}|null>(null);
  verifiedRef.current=verified;
+ const assistantIsActive=()=>!assistant||verifiedRef.current!==false&&document.visibilityState!=='hidden';
  const journalRevisionChanged=type==='journal'&&!!editor?.entry&&
   entries.some(row=>row.id===editor.entry?.id&&row.revision>(editor.entry?.revision??0));
  function cancelAutosaveTimer(){window.clearTimeout(autosaveTimer.current);autosaveTimer.current=undefined;}
@@ -207,11 +208,12 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  useEffect(()=>{if(navigationGuard)navigationGuard.current=()=>leave(allowNavigationDuringRefresh);return()=>{if(navigationGuard)navigationGuard.current=null;};});
  useEffect(()=>{const warn=(event:BeforeUnloadEvent)=>{if(dirty||blocked){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',warn);return()=>window.removeEventListener('beforeunload',warn);},[dirty,blocked]);
  async function refresh(){
+  if(!assistantIsActive())return;
   const token=++generation.current;
   refreshRequest.current?.abort();
   const controller=new AbortController();
   refreshRequest.current=controller;
-  const isCurrent=()=>token===generation.current&&!controller.signal.aborted;
+  const isCurrent=()=>token===generation.current&&!controller.signal.aborted&&assistantIsActive();
   async function read(path:string){
    if(isCurrent()){
     const result=await json(path,controller.signal);
@@ -289,7 +291,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
       return response;
      }:undefined,
      onAuthorizationLost:type==='journal'?recheckJournalAuthorization:undefined,
-     assertBinding:()=>!!current.current&&keyOf(current.current)===scope,
+     assertBinding:()=>!!current.current&&keyOf(current.current)===scope&&assistantIsActive(),
     });
     session.current=nextSession;
     nextSession.subscribe(()=>{if(session.current===nextSession)setMutation(nextSession.getSnapshot());});
@@ -332,12 +334,13 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  }
  async function recheckThoughtTopics(){
   const bound=current.current;
-  if(!bound||!editorRef.current?.thought||busyRef.current||blocked||verified===false)return;
+  if(!bound||!editorRef.current?.thought||busyRef.current||blocked||verified===false||!assistantIsActive())return;
   const scope=keyOf(bound),token=++generation.current;
   busyRef.current=true;setBusy(true);setError('');
   async function confirmAuthority(){
+   if(!assistantIsActive())return false;
    const access=readStatus(await json('status'));
-   if(token!==generation.current)return false;
+   if(token!==generation.current||!assistantIsActive())return false;
    if(keyOf(access)!==scope){
     discardJournalDraft();hide();setError('本人空间已变化，请重新核对。');
     return false;
