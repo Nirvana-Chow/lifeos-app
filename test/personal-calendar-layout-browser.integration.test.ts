@@ -44,7 +44,8 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
   });
   browserServer=await chromium.launchServer({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});
   browserProcess=trackAuthThemeProcess(browserServer.process());
-  browser=await chromium.connect(browserServer.wsEndpoint());
+  const connectedBrowser=await chromium.connect(browserServer.wsEndpoint());
+  browser=connectedBrowser;
 
   const config:PersonalConfig={ownerId:'synthetic-calendar-owner',ownerEmail:'synthetic@example.test',spaceId:'synthetic-calendar-space',
     databaseName:'lifeos_platform_test_local',baseURL:origin,approval:'personal-manual-v1',allowedTypes:['calendar'],calendarEnabled:true};
@@ -67,8 +68,9 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
   const shell=await fetch(origin+'/personal/schedule');
   assert.equal(shell.status,200);
   await shell.text();
-  for(const [width,theme] of [[1365,'light'],[390,'dark']] as const){
-    const page:Page=await browser.newPage({viewport:{width,height:900},colorScheme:theme,timezoneId:width===390?'PST8PDT':'Asia/Shanghai'});
+  for(const [width,theme] of [[1365,'light'],[390,'dark']] as const)await t.test(`viewport ${width}`,async viewportTest=>{
+    const page:Page=await connectedBrowser.newPage({viewport:{width,height:900},hasTouch:width===390,colorScheme:theme,timezoneId:width===390?'PST8PDT':'Asia/Shanghai'});
+    viewportTest.after(()=>page.close());
     if(width===390)await page.addInitScript(()=>{
       const resolved=Intl.DateTimeFormat.prototype.resolvedOptions;
       Intl.DateTimeFormat.prototype.resolvedOptions=function(){return {...resolved.call(this),timeZone:'PST8PDT'};};
@@ -123,7 +125,14 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
     await expect(agenda).toContainText('已读取的来源中，这一天没有日程。');
     await expect(month.getByRole('button',{name:'查看 2030-11-30 的日程',exact:true})).toHaveAttribute('aria-pressed','true');
     assert.equal(snapshotReads(),beforeDayChanges,'switching days reuses the displayed snapshot');
-    await month.getByRole('button',{name:'查看 2030-11-01 的日程',exact:true}).click();
+    const scheduledCell=month.getByRole('button',{name:'查看 2030-11-01 的日程',exact:true});
+    if(width===390)await scheduledCell.tap();else await scheduledCell.press('Enter');
+    const selectedDateHeading=agenda.getByRole('heading',{name:'2030-11-01',exact:true});
+    await expect(selectedDateHeading).toBeVisible();
+    await expect(selectedDateHeading).toBeFocused();
+    await expect(selectedDateHeading).toBeInViewport();
+    await expect(scheduledCell).toHaveAttribute('aria-pressed','true');
+    assert.equal(snapshotReads(),beforeDayChanges,'focusing a day in the grid reuses the displayed snapshot');
     await expect(agenda).toContainText('全天');
     await expect(agenda).toContainText('23:30 起');
     await expect(agenda.getByRole('button',{name:timed.title,exact:true})).toBeVisible();
@@ -186,7 +195,6 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
     assert.ok(requests.some(({url})=>url.pathname.endsWith(timed.id)));
     assert.ok(requests.some(({url})=>url.searchParams.get('from')==='2030-10-28'&&url.searchParams.get('to')==='2030-11-04'));
     assert.deepEqual(errors,[]);
-    await page.close();
-  }
+  });
   assert.deepEqual([...repository.rows.values()],initial);
 });
