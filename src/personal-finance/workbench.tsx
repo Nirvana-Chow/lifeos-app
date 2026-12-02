@@ -9,7 +9,6 @@ import {useOwnerPageVerification} from '../personal-candidate/privacy';
 import type {FinanceDraft} from '../platform/domain';
 import type {FinanceBinding,FinanceSnapshot,PersonalFinanceEntry,PersonalFinanceStatus} from './contracts';
 import {AccountFlowDiagram} from './account-flow';
-import {RecordedFlowDiagram} from './recorded-flow';
 import {financeAmountMinor,financeKindLabels,formatFinanceAmount,summarizeFinance} from './domain';
 import {clearPersonalFinanceCommand,freezePersonalFinanceCommand,isRejectedPersonalFinanceCommand,keepPersonalFinanceCommand,PersonalFinanceClientError,readPersonalFinanceCommand,readPersonalFinanceHistory,readPersonalFinanceRecord,readPersonalFinanceSnapshot,readPersonalFinanceStatus,sendPersonalFinanceCommand,type PersonalFinanceCommand} from './client';
 import s from './workbench.module.css';
@@ -164,14 +163,6 @@ export function PersonalFinanceWorkbench({navigationGuard}:{navigationGuard?:{cu
   {verified&&status&&!status.configured&&<div className={s.empty}><h3>财务记录尚未开放</h3><p>{status.reason}</p></div>}
   {shownPending&&<div className={s.pending} role="status"><div><strong>{shownRejected?'这笔流水未保存':'有一笔保存等待确认'}</strong><p>{shownRejected?'保存已被明确拒绝，可保留输入继续修改，或放弃本次请求。':'原请求已保留，重试会使用同一个请求标识。'}</p></div>{rejectedActions}<Button variant="outline" disabled={busy||!writable} onClick={()=>{restore(shownPending);void send(shownPending);}}>重试原请求</Button></div>}
   {shown&&<>
-   <section aria-label="已记录资金流向">
-    <h3>资金流向</h3>
-    {shown.total > 0 ? <>
-     <p className={s.muted}>全部已读取流水 · {shown.coverage.firstOccurredOn} 至 {shown.coverage.lastOccurredOn} · 手工记录 · CNY</p>
-     <RecordedFlowDiagram income={BigInt(shown.summary.byKind.income.totalMinor)}
-      netExpense={BigInt(shown.summary.netExpenseMinor)} difference={BigInt(shown.summary.netRecordedIncomeMinor)}/>
-    </> : <p className={s.muted}>暂无已记录流水可绘制。</p>}
-   </section>
    <AccountFlowDiagram key={scope} snapshot={shown} locked={locked} onOpen={open}/>
    <section aria-label="还款">
     <h3 ref={repaymentHeading} tabIndex={-1}>还款</h3>

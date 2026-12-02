@@ -8,6 +8,7 @@ import {join,resolve} from 'node:path';
 import {chromium,expect} from '@playwright/test';
 import {PersonalFinanceService} from '../src/personal-finance/service.ts';
 import {handlePersonalFinance} from '../src/personal-finance/http.ts';
+import type {FinanceDraft} from '../src/platform/domain.ts';
 import {MemoryPort} from './helpers/platform.ts';
 
 const source=resolve(import.meta.dirname,'..');
@@ -177,10 +178,11 @@ test('OPT-IN personal finance real Chrome flow in the established shell, mobile/
   await expect(chart).toHaveAccessibleDescription(/100\.00.*29\.01.*70\.99/);
   const accountFlow=page.getByRole('region',{name:'账户间转账'});
   await expect(accountFlow).toContainText('已记录 2 笔 · 转出与转入各 CNY 40.00');
-  const flowStart=accountFlow.getByLabel('转账图起始日期');
+  const flowStart=page.getByRole('region',{name:'已记录资金流向',exact:true}).getByLabel('流向起始日期');
+  const originalStart=await flowStart.inputValue();
   await flowStart.fill('2030-11-06');
   await expect(accountFlow).toContainText('所选日期内暂无账户间转账');
-  await flowStart.fill('2030-11-05');
+  await flowStart.fill(originalStart);
   const edge=accountFlow.locator('summary').filter({hasText:/synthetic-a.*synthetic-b.*CNY 40.00/});
   const sourceList=edge.locator('..').locator(':scope > ol');
   await expect(sourceList).toHaveCount(0);
@@ -293,4 +295,89 @@ test('OPT-IN personal finance real Chrome flow in the established shell, mobile/
  await expect(anonymous.locator('.lo-shell')).toHaveCount(0);
  await anonymous.close();
  assert.ok(!/Failed to compile|Module not found/.test(getLog()),'fixture compiled actual UI');
+});
+
+test('OPT-IN the same finance period and account filter recorded and transfer flows',{
+ skip:browserGate,timeout:120_000,
+},async t=>{
+ const {origin,browser}=await startFinanceBrowser(t);
+ const ownerId='finance-browser-fixture-owner',spaceId='finance-browser-fixture-space';
+ const repo=new MemoryPort();
+ repo.readCurrentSnapshot=async owner=>structuredClone([...repo.rows.values()].filter(row=>row.ownerId===owner));
+ const service=new PersonalFinanceService(repo,{ownerId,spaceId,enabled:true,writable:true});
+ const day='2030-11-05',previousDay='2030-11-04';
+ const seed=(key:string,fields:Partial<FinanceDraft>)=>
+  service.create(ownerId,{spaceId,confirmed:true,fields:{currency:'CNY',occurredOn:day,...fields}},key);
+ const original=await seed('flow-earlier-expense',{kind:'expense',amountMinor:1500,fromAccountRef:'wallet-main',occurredOn:previousDay});
+ const refund=await seed('flow-refund',{kind:'refund',amountMinor:1000,originalEntryId:original.entry.id,notes:'Synthetic in-period refund'});
+ await seed('flow-unallocated-refund',{kind:'refund',amountMinor:50,toAccountRef:'wallet-other',originalEntryId:original.entry.id,notes:'Synthetic different refund account'});
+ await seed('flow-earlier-income',{kind:'income',amountMinor:5000,toAccountRef:'wallet-main',occurredOn:previousDay});
+ const income=await seed('flow-income',{kind:'income',amountMinor:12000,toAccountRef:'wallet-main',notes:'Synthetic selected income'});
+ await seed('flow-other-income',{kind:'income',amountMinor:7000,toAccountRef:'wallet-other'});
+ await seed('flow-unknown-income',{kind:'income',amountMinor:3000,fromAccountRef:'wallet-main'});
+ await seed('flow-expense',{kind:'expense',amountMinor:4500,fromAccountRef:'wallet-main'});
+ await seed('flow-transfer',{kind:'transfer',amountMinor:2000,fromAccountRef:'wallet-main',toAccountRef:'wallet-other'});
+ await seed('flow-earlier-transfer',{kind:'transfer',amountMinor:3000,fromAccountRef:'wallet-other',toAccountRef:'wallet-main',occurredOn:previousDay});
+ await seed('flow-repayment',{kind:'repayment',amountMinor:600,fromAccountRef:'wallet-main',toAccountRef:'wallet-card'});
+ const initial=structuredClone([...repo.rows.values()]);
+ for(const width of [1365,390])await t.test(`finance account-period flow at ${width}px`,async viewport=>{
+  const page=await browser.newPage({viewport:{width,height:900},hasTouch:width===390,timezoneId:'Asia/Shanghai'});
+  viewport.after(()=>page.close());
+  await page.context().addCookies([{name:'finance_fixture',value:'isolated',url:origin}]);
+  const writes:string[]=[],reads:string[]=[];
+  await page.route('**/*',async route=>{
+   const request=route.request(),url=new URL(request.url());
+   if(url.origin!==origin)return route.abort();
+   if(url.pathname==='/api/platform/status')return route.fulfill({json:{synthetic:true}});
+   if(!url.pathname.startsWith('/api/platform/personal/finance'))return route.continue();
+   if(request.method()!=='GET'){writes.push(request.method()+' '+url.pathname);return route.abort();}
+   reads.push(url.pathname);
+   const headers=new Headers(request.headers());headers.set('host',url.host);
+   const response=await handlePersonalFinance(new Request(url,{headers}),{ownerId,baseURL:origin,service});
+   assert.ok(response);
+   return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
+  });
+  await page.goto(origin+'/personal/finance',{waitUntil:'domcontentloaded'});
+  const flow=page.getByRole('region',{name:'已记录资金流向',exact:true});
+  const chart=flow.getByRole('img',{name:'记录收支流向图'});
+  await expect(chart).toHaveAccessibleDescription(/270\.00.*49\.50.*220\.50/);
+  const completedReads=reads.length;
+  const start=flow.getByLabel('流向起始日期',{exact:true});
+  await start.fill(day);
+  await expect(chart).toHaveAccessibleDescription(/220\.00.*34\.50.*185\.50/);
+  const account=flow.getByRole('combobox',{name:'资金流向账户',exact:true});
+  await account.selectOption('wallet-main');
+  await expect(chart).toHaveAccessibleDescription(/120\.00.*35\.00.*85\.00/);
+  const transfer=flow.getByRole('region',{name:'账户间转账',exact:true});
+  await expect(transfer).toContainText('已记录 1 笔 · 转出与转入各 CNY 20.00');
+  await expect(flow).toContainText('有 2 笔收支或退款的账户未归属');
+  assert.equal(reads.length,completedReads,'filters operate on the already verified snapshot');
+  const detail=page.getByRole('dialog',{name:'流水详情',exact:true});
+  await flow.getByText(/^查看收入来源/).click();
+  const incomeSource=flow.getByRole('button',{name:/Synthetic selected income/});
+  await (width===390?incomeSource.tap():incomeSource.click());
+  await expect(detail.getByLabel('摘要 / 备注',{exact:true})).toHaveValue('Synthetic selected income');
+  await detail.getByText('来源与历史',{exact:true}).click();
+  await expect(detail).toContainText(income.entry.id);
+  await page.keyboard.press('Escape');
+  await expect(incomeSource).toBeFocused();
+  await flow.getByText(/^查看净支出来源/).click();
+  const source=flow.getByRole('button',{name:/Synthetic in-period refund/});
+  await source.focus();
+  await page.keyboard.press('Enter');
+  await expect(detail.getByLabel('摘要 / 备注',{exact:true})).toHaveValue('Synthetic in-period refund');
+  await detail.getByText('来源与历史',{exact:true}).click();
+  await expect(detail).toContainText(refund.entry.id);
+  await page.keyboard.press('Escape');
+  await expect(source).toBeFocused();
+  await expect(account).toHaveValue('wallet-main');
+  await expect(start).toHaveValue(day);
+  await account.selectOption({label:'未归属收支'});
+  await expect(flow).toContainText('记录收入 ¥ 30.00 · 净支出 ¥ -0.50');
+  await expect(transfer).toContainText('暂无账户间转账');
+  await expect(page.getByRole('region',{name:'还款',exact:true})).toContainText('合计 CNY 6.00');
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
+  assert.deepEqual(writes,[]);
+ });
+ assert.deepEqual([...repo.rows.values()],initial);
 });
