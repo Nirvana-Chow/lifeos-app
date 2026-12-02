@@ -1,5 +1,7 @@
 import catalogData from './catalog-data.json' with {type: 'json'};
 import worldCatalogData from './world-catalog-data.json' with {type: 'json'};
+import worldProvenance from '../../third-party/wikibooks/provenance.json' with {type: 'json'};
+import {parseCookingRecipeSource} from './recipe-source.ts';
 
 export type RecipeSummary = {
   id: string;
@@ -54,4 +56,21 @@ export function listRecipes(): RecipeSummary[] {
 
 export function getRecipe(id: string): Recipe | undefined {
   return byId.get(id);
+}
+
+/** The world catalog's original browse-only marker is preserved in the source
+ * data. A current association requires the separately pinned provenance. */
+export function getRecordableRecipe(id: string): Recipe | undefined {
+  const recipe = getRecipe(id);
+  if (!recipe) return;
+  const source = parseCookingRecipeSource(recipe.sourceUrl);
+  if (!source) return;
+  if (source.provider === 'howtocook') return recipe.referenceOnly ? undefined : recipe;
+  const attribution = recipe.attribution;
+  const page = worldProvenance.pages.find(entry => entry.id === id && entry.sourceUrl === recipe.sourceUrl);
+  if (page?.title !== source.title || String(page.revision) !== source.revision || page.authorsUrl !== source.authorsUrl ||
+    attribution?.authorsUrl !== source.authorsUrl || worldProvenance.license !== 'CC BY-SA 4.0' ||
+    attribution.license !== worldProvenance.license || worldProvenance.licenseUrl !== 'https://creativecommons.org/licenses/by-sa/4.0/' ||
+    attribution.licenseUrl !== worldProvenance.licenseUrl) return;
+  return recipe;
 }

@@ -8,7 +8,7 @@ import {chromium,expect,type Browser,type BrowserServer,type Route} from '@playw
 import {cleanupAuthThemeFixture,trackAuthThemeProcess,type FixtureProcess} from './helpers/auth-theme-fixture-lifecycle.ts';
 import {MemoryPort} from './helpers/platform.ts';
 import {createPersonalPlatformHandler} from '../src/personal-candidate/runtime-http.ts';
-import {getRecipe,listRecipes} from '../src/cooking/catalog.ts';
+import {getRecipe} from '../src/cooking/catalog.ts';
 
 test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
  skip:process.env.RUN_COOKING_BROWSER_TESTS!=='1'&&'Requires native Chrome and an isolated synthetic Next fixture',
@@ -22,6 +22,7 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
  await mkdir(join(root,'app','login'));
  await Promise.all([
   cp(join(source,'src'),join(root,'src'),{recursive:true}),
+  cp(join(source,'third-party','wikibooks'),join(root,'third-party','wikibooks'),{recursive:true}),
   cp(join(source,'app','personal','cooking'),join(root,'app','personal','cooking'),{recursive:true}),
   ...['layout.tsx','globals.css','theme.css'].map(name=>cp(join(source,'app',name),join(root,'app',name))),
   cp(join(source,'postcss.config.mjs'),join(root,'postcss.config.mjs')),
@@ -129,7 +130,7 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
  await expect(page.getByText(/AI 辅助中文翻译/)).toBeVisible();
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
  const worldId=worldPath.split('/').at(-1)!;
- assert.equal((await page.request.get(origin+'/personal/cooking/history?recipe='+worldId)).status(),404);
+ assert.equal((await page.request.get(origin+'/personal/cooking/history?recipe='+worldId)).status(),200);
  await page.goto(origin+'/personal/cooking');
  await page.getByRole('searchbox',{name:'搜索菜名'}).fill('墨西哥');
  await expect(page.getByRole('region',{name:'菜谱库'}).getByRole('link')).toHaveCount(2);
@@ -168,17 +169,6 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
    await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
   };
   await page.route(origin+'/api/platform/personal/**',nativeRequest);
-  // Even with a valid writable cooking grant, unsupported world pins have no action.
-  await page.goto(origin+worldPath);
-  await expect(page.getByRole('link',{name:'记录这次',exact:true})).toHaveCount(0);
-  const worldRecipe=getRecipe(listRecipes().find(recipe=>recipe.name==='西班牙番茄冷汤')!.id)!;
-  const unsupported=await handle(new Request(origin+'/api/platform/personal/cooking',{
-   method:'POST',headers:{host:new URL(origin).host,origin,'content-type':'application/json','idempotency-key':'synthetic-world-pin','x-synthetic-fixture':'cooking'},
-   body:JSON.stringify({spaceId,confirmed:true,fields:{title:'合成世界菜谱记录',text:'',occurredOn:'2031-05-07',personal:{type:'cooking',schemaVersion:1,recipe:{id:worldRecipe.id,sourceUrl:worldRecipe.sourceUrl}}}}),
-  }));
-  assert.equal(unsupported.status,400);
-  assert.equal(repository.rows.size,0);
-  assert.equal(repository.receipts.size,0);
   await page.goto(origin+path);
   await page.getByRole('link',{name:'记录这次',exact:true}).click();
   await expect(page.getByRole('heading',{name:'做饭历史',exact:true})).toBeVisible();
@@ -349,6 +339,35 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
    assert.equal(signOutRequests,2);
    assert.deepEqual(prompts,['confirm','confirm','confirm'],'confirmed sign-out must not trigger the editor unload prompt');
   }finally{await logoutPage.close();}
+
+  sessionValid=true;
+  const worldPage=await browser!.newPage({viewport:{width:390,height:844},extraHTTPHeaders:{'x-synthetic-fixture':'cooking'}});
+  try{
+   worldPage.on('pageerror',error=>collectError(error.message));
+   worldPage.on('request',request=>collectRemote(request.url()));
+   await worldPage.route(origin+'/api/platform/status',route=>route.fulfill({json:{}}));
+   await worldPage.route(origin+'/api/platform/personal/**',nativeRequest);
+   const recipe=getRecipe(worldId)!;
+   await worldPage.goto(origin+worldPath);
+   await worldPage.getByRole('link',{name:'记录这次',exact:true}).click();
+   await expect(worldPage.getByLabel('菜名',{exact:true})).toHaveValue(recipe.name);
+   await worldPage.getByLabel('做饭日期',{exact:true}).fill('2031-05-08');
+   await worldPage.getByLabel('做饭笔记（选填）').fill('合成世界菜谱试做');
+   const beforeWorldPosts=posts.length;
+   await worldPage.getByRole('button',{name:'确认保存',exact:true}).click();
+   await expect(worldPage.getByText('已保存这次做饭记录。',{exact:true})).toBeVisible();
+   assert.equal(posts.length,beforeWorldPosts+1);
+   assert.deepEqual(JSON.parse(posts.at(-1)!.body).fields.personal.recipe,{id:recipe.id,sourceUrl:recipe.sourceUrl});
+   await worldPage.reload();
+   const history=worldPage.getByRole('region',{name:'做过的菜'});
+   await history.getByRole('button',{name:/西班牙番茄冷汤.*2031-05-08/}).click();
+   const editor=worldPage.getByRole('region',{name:'这次做饭'});
+   await expect(editor.getByLabel('做饭笔记（选填）')).toHaveValue('合成世界菜谱试做');
+   await expect(editor.getByRole('link',{name:'查看关联原菜谱'})).toHaveAttribute('href',recipe.sourceUrl);
+   assert.equal(posts.length,beforeWorldPosts+1,'refresh and detail readback must not write again');
+   assert.deepEqual(errors,[]);
+   assert.deepEqual(remote,[]);
+  }finally{await worldPage.close();}
 
  });
 });
