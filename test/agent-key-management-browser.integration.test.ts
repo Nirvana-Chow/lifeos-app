@@ -726,6 +726,9 @@ test('OPT-IN actual Settings device lock releases key dialogs for password and M
   const grant={id:'synthetic-device-lock-grant',name:'Synthetic lock key',scopes:['todo:read'],grantDigest:'a'.repeat(64),
     status:'active',createdAt:'2026-01-01T00:00:00Z',expiresAt:new Date(Date.now()+86_400_000).toISOString()};
   let locked=false, keyWrites=0, passwordAttempts=0, mfaAttempts=0;
+  let fileApplied=false, created=false, releaseCreate:(()=>void)|undefined;
+  const createdGrant={...grant,id:'synthetic-late-created-grant',name:'Synthetic late create'};
+  const fileScope={version:'file-handoff-v1',revision:1,digest:'b'.repeat(64),scopes:['file-handoff:read'],consumer:null};
   await page.route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url());
     if(url.origin!==origin)return route.abort();
@@ -744,8 +747,21 @@ test('OPT-IN actual Settings device lock releases key dialogs for password and M
       locked=false;
       return route.fulfill({json:{verified:true}});
     }
-    if(path===keyEndpoint&&request.method()==='GET')return route.fulfill({json:{keys:[grant],
+    if(path===keyEndpoint&&request.method()==='GET')return route.fulfill({json:{
+      keys:[fileApplied?{...grant,fileHandoff:fileScope}:grant,...(created?[createdGrant]:[])],
       availableScopes:['todo:read','todo:write'],availableFileHandoff:'file-handoff-v1'}});
+    if(path===keyEndpoint&&request.method()==='POST'){
+      keyWrites++;
+      await new Promise<void>(resolve=>{releaseCreate=resolve;});
+      created=true;
+      return route.fulfill({status:201,json:{key:syntheticKey,grant:createdGrant}});
+    }
+    if(path===keyEndpoint+'/'+grant.id+'/file-handoff'&&request.method()==='PATCH'){
+      keyWrites++;
+      assert.equal(request.postDataJSON().expectedGrantDigest,grant.grantDigest);
+      fileApplied=true;
+      return route.abort();
+    }
     if(path.startsWith(keyEndpoint)){
       keyWrites++;
       return route.fulfill({status:409,json:{error:{code:'SYNTHETIC_UNEXPECTED_WRITE'}}});
@@ -757,27 +773,63 @@ test('OPT-IN actual Settings device lock releases key dialogs for password and M
   await page.goto(url,{waitUntil:'domcontentloaded'});
   await page.getByRole('button',{name:'撤销 Synthetic lock key'}).click({timeout:15_000});
   await expect(page.getByRole('dialog',{name:'撤销密钥'})).toBeVisible();
-  locked=true;
-  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   const lockSurface=page.locator('main[data-lifeos-surface="auth"]').filter({hasText:'登录已到期或需要重新验证'});
-  await expect(lockSurface).toBeVisible();
-  // A plain locator ensures that an accidental aria-hidden on the auth surface does not mask pointer interception.
-  await lockSurface.locator('button').filter({hasText:/^重新登录$/}).click({timeout:3500});
+  async function lockPage(){
+    locked=true;
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await expect(lockSurface).toBeVisible();
+  }
+  async function signBackIn(){
+    // A plain locator ensures accidental aria-hidden does not mask pointer interception.
+    await lockSurface.locator('button').filter({hasText:/^重新登录$/}).click({timeout:3500});
+    const password=page.getByLabel('密码',{exact:true});
+    await password.click();
+    await expect(password).toBeFocused();
+    await password.fill('synthetic-fixture-password');
+    await page.getByRole('button',{name:'登录',exact:true}).click();
+    const code=page.getByLabel('验证器动态码',{exact:true});
+    await expect(page.getByRole('status').filter({hasText:'请输入验证器动态码'})).toBeVisible();
+    await code.click();
+    await expect(code).toBeFocused();
+    await code.fill('123456');
+    await page.getByRole('button',{name:'登录',exact:true}).click();
+    await expect(page).toHaveURL(url);
+  }
+
+  await lockPage();
+  await signBackIn();
   await expect(page.getByRole('dialog',{name:'撤销密钥'})).toHaveCount(0);
-  const password=page.getByLabel('密码',{exact:true});
-  await password.click();
-  await expect(password).toBeFocused();
-  await password.fill('synthetic-fixture-password');
-  await page.getByRole('button',{name:'登录',exact:true}).click();
-  const code=page.getByLabel('验证器动态码',{exact:true});
-  await expect(page.getByRole('status').filter({hasText:'请输入验证器动态码'})).toBeVisible();
-  await code.click();
-  await expect(code).toBeFocused();
-  await code.fill('123456');
-  await page.getByRole('button',{name:'登录',exact:true}).click();
-  await expect(page).toHaveURL(url);
   await expect(page.getByRole('button',{name:'撤销 Synthetic lock key'})).toBeVisible();
-  assert.equal(passwordAttempts,1);
-  assert.equal(mfaAttempts,1);
   assert.equal(keyWrites,0);
+
+  await page.getByRole('button',{name:'文件权限',exact:true}).click();
+  const file=page.getByRole('dialog',{name:'文件交接 · Synthetic lock key'});
+  await file.getByLabel('读取元数据与下载已交接文件',{exact:true}).check();
+  await file.getByRole('button',{name:'确认文件权限',exact:true}).click();
+  await expect(file.getByRole('button',{name:'核对原请求状态'})).toBeVisible();
+  assert.equal(keyWrites,1);
+  await lockPage();
+  await signBackIn();
+  await expect(file.getByRole('button',{name:'核对原请求状态'})).toBeVisible();
+  await file.getByRole('button',{name:'核对原请求状态'}).click();
+  await expect(file.getByRole('status')).toContainText('独立读取并核对');
+  assert.equal(keyWrites,1);
+  await file.getByRole('button',{name:'关闭',exact:true}).last().click();
+
+  await page.getByRole('button',{name:'新建密钥',exact:true}).click();
+  const create=page.getByRole('dialog',{name:'新建密钥',exact:true});
+  await create.getByLabel('名称',{exact:true}).fill(createdGrant.name);
+  await create.getByRole('button',{name:'创建密钥',exact:true}).click();
+  await expect.poll(()=>!!releaseCreate).toBe(true);
+  await lockPage();
+  const result=page.waitForResponse(response=>response.url()===origin+keyEndpoint&&response.request().method()==='POST');
+  releaseCreate!();
+  assert.equal((await result).status(),201);
+  await expect(page.getByText(syntheticKey,{exact:true})).toHaveCount(0);
+  await signBackIn();
+  await expect(page.getByText(createdGrant.name,{exact:true})).toBeVisible();
+  await expect(page.getByText(syntheticKey,{exact:true})).toHaveCount(0);
+  assert.equal(passwordAttempts,3);
+  assert.equal(mfaAttempts,3);
+  assert.equal(keyWrites,2);
 });
