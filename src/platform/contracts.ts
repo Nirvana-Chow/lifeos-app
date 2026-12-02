@@ -18,6 +18,7 @@ export interface Transaction {
  assertRequirementExecutionLease?(binding:import('../requirement-events/transaction.ts').LeaseWriteBinding):Promise<void>;
  /** Serialize deterministic identities even before the first record exists. */
  lockRecordIdentity?(kind:Kind,id:string):Promise<void>;
+ lockRecipeSelectionAgentGrant?(grant:AgentGrantBinding,requiredScopes:readonly OperationScope[]):Promise<boolean>;
  lockArticleAgentGrant?(grant:AgentGrantBinding,requiredScopes:readonly OperationScope[]):Promise<boolean>;
  lockAgentGrant?(grant:AgentGrantBinding,requiredScopes:readonly OperationScope[]):Promise<boolean>;
  /** OAuth keeps its current authorization and original grant on this connection. */
@@ -39,6 +40,7 @@ export interface Transaction {
 export interface PlatformRepository {
  /** Consistent current records only; at most 10001 so callers reject overflow. */
  readCurrentSnapshot?(owner:string):Promise<StoredEntry[]>;
+ readRecipeSelectionSnapshot?(owner:string,spaceId:string):Promise<StoredEntry[]>;
  readWindow?(owner:string,mode:WindowMode,position:WindowPosition,limit:number):Promise<WindowRow[]>;
  list(owner:string,kind:Kind):Promise<StoredEntry[]>;
  history(owner:string,kind:Kind,id:string):Promise<StoredEntry[]>;

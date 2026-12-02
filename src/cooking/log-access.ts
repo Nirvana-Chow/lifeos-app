@@ -43,11 +43,13 @@ export async function assertCookingResponseAccess(response: Response, missingMes
   if (missingMessage) throw new CookingScopeLost(missingMessage);
 }
 
-export async function readCookingAccess(fetcher: PersonalFetch, signal: AbortSignal) {
+export async function readCookingAccess(fetcher: PersonalFetch, signal: AbortSignal, requireRecipeSelection=false) {
   const response = await fetcher(cookingStatusPath, cookingReadOptions(signal));
   await assertCookingResponseAccess(response, cookingUnavailable);
   if (!response.ok) throw Error('暂时无法核对做饭记录权限，请重试。');
-  return parseCookingAccess(await response.json());
+  const value=await response.json();
+  if(requireRecipeSelection&&value?.recipeSelectionEnabled!==true)throw new CookingScopeLost('个人菜谱收藏尚未开放。');
+  return parseCookingAccess(value);
 }
 
 export async function verifyCookingMutationAccess(
