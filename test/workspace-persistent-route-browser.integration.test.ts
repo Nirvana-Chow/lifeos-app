@@ -181,17 +181,8 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
    await page.getByRole('button',{name:'新增日记',exact:true}).click();
    const draft=page.getByRole('textbox',{name:'正文',exact:true});
    await draft.fill('只保留在合成日记中的草稿');
-   const dismissed=page.waitForEvent('dialog');
-   await page.evaluate(()=>{setTimeout(()=>history.back(),0);});
-   const prompt=await dismissed;
-   assert.equal(prompt.type(),'confirm');
-   await prompt.dismiss();
-   await expect(page).toHaveURL(origin+'/personal/journal');
-   await expect(draft).toHaveValue('只保留在合成日记中的草稿');
-   const allowed=page.waitForEvent('dialog');
    backStart=performance.now();
    await page.evaluate(()=>{setTimeout(()=>history.back(),0);});
-   await (await allowed).accept();
   }else if(!before&&width===430){
    await (await openNav()).getByRole('button',{name:'待办',exact:true}).click();
   }else await page.goBack();
@@ -213,7 +204,16 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
    const nav=await openNav();
    await expect(nav.getByRole('button',{name:'待办',exact:true})).toHaveAttribute('aria-current','page');
    if(await page.getByRole('button',{name:'关闭导航',exact:true}).isVisible())await page.keyboard.press('Escape');
-   console.log('WORKSPACE_ROUTE_RETURN '+JSON.stringify({width,restoredScrollTop:240,draftGuard:width===1365,nativeBack:width!==430}));
+   console.log('WORKSPACE_ROUTE_RETURN '+JSON.stringify({width,restoredScrollTop:240,nativeBack:width!==430}));
+   if(width===1365){
+    await nav.getByRole('link',{name:/^(日记|记录)$/}).click();
+    await expect(page.getByRole('heading',{name:'记录',exact:true,level:1})).toBeVisible();
+    await page.getByText('草稿',{exact:true}).click();
+    await page.getByRole('button',{name:'未命名日记',exact:true}).click();
+    await expect(page.getByRole('textbox',{name:'正文',exact:true})).toHaveValue('只保留在合成日记中的草稿');
+    await page.getByRole('button',{name:'关闭编辑',exact:true}).click();
+    assert.deepEqual(writes,[]);
+   }
    if(width===430){
     await page.getByRole('button',{name:'LifeOS 总览',exact:true}).click();
     await expect(page.getByRole('heading',{name:'总览',exact:true,level:1})).toBeVisible();
