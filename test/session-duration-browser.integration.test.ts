@@ -186,8 +186,12 @@ test('OPT-IN real login page and mounted expiry guard preserve device choice, ke
     await expect(preview).toBeVisible();
 
     const beforePoll=deviceReads;
+    const healthyOwnerCheck=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/platform/status'&&response.status()===200);
     await page.clock.fastForward(60000);
     await expect.poll(()=>deviceReads).toBeGreaterThan(beforePoll);
+    await (await healthyOwnerCheck).finished();
+    await expect(page.locator('dialog:modal')).toHaveCount(1);
+    await expect(draft).toBeFocused();
     await expect(draft).toHaveValue('Synthetic native preview draft');
     ownerReady=false;
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
