@@ -16,7 +16,7 @@ function text(node:any):string{if(node==null||typeof node==='boolean')return'';i
 const settle=async()=>{for(let index=0;index<15;index++)await new Promise<void>(resolve=>setImmediate(resolve));};
 function fixture(){
  const repo=new MemoryPort();repo.readCurrentSnapshot=async owner=>structuredClone([...repo.rows.values()].filter(row=>row.ownerId===owner));
- let owner='finance-ui-fixture-owner',lost=false,failReadback=false,forcedRejection:{status:number;code:string}|null=null,fixtureKey=0,detailGate:Promise<void>|null=null,releaseDetail=()=>{};const spaceId='finance-ui-fixture-space',baseURL='https://finance.example.test',writes:{key:string;body:any}[]=[],values=new Map<string,string>();
+ let owner='finance-ui-fixture-owner',lost=false,failReadback=false,forcedRejection:{status:number;code:string}|null=null,fixtureKey=0,detailGate:Promise<void>|null=null,releaseDetail=()=>{},statusGate:Promise<void>|null=null,releaseStatus=()=>{};const spaceId='finance-ui-fixture-space',baseURL='https://finance.example.test',writes:{key:string;body:any}[]=[],values=new Map<string,string>();
  const store={getItem:(key:string)=>values.get(key)??null,setItem:(key:string,value:string)=>{values.set(key,value);},removeItem:(key:string)=>{values.delete(key);}};
  const fetcher=(async(input:RequestInfo|URL,init:RequestInit={})=>{
   const headers={host:'finance.example.test',origin:baseURL,...Object.fromEntries(new Headers(init.headers))},service=new PersonalFinanceService(repo,{ownerId:owner,spaceId,enabled:true,writable:true});
@@ -25,13 +25,14 @@ function fixture(){
   if(!init.method&&failReadback&&/\/[a-f0-9-]{36}$/.test(String(input)))return Response.json({error:{code:'UNAVAILABLE',message:'Explicit synthetic unavailable readback'}},{status:503});
   let response:Response;try{response=(await handlePersonalFinance(new Request(baseURL+String(input),{...init,headers}),{ownerId:owner,baseURL,service,assertOwner:async()=>{},guard:async()=>{}}))!;}catch(error:any){return Response.json({error:{code:error.code,message:error.message}},{status:error.status??503});}
   if(!init.method&&/\/[a-f0-9-]{36}$/.test(String(input))&&detailGate)await detailGate;
+  if(!init.method&&String(input).endsWith('/finance/status')&&statusGate)await statusGate;
   if(init.method&&lost){lost=false;throw Error('synthetic committed response lost');}return response;
  }) as typeof fetch;
  const service=()=>new PersonalFinanceService(repo,{ownerId:owner,spaceId,enabled:true,writable:true});
- return{repo,writes,values,store,fetcher,lose(){lost=true;},failReadback(){failReadback=true;},reject(status:number,code:string){forcedRejection={status,code};},holdDetail(){detailGate=new Promise<void>(resolve=>{releaseDetail=resolve;});},releaseDetail(){detailGate=null;releaseDetail();},switchOwner(){owner='finance-ui-new-owner';},async seed(fields:Partial<FinanceDraft>={}){return service().create(owner,{spaceId,confirmed:true,fields:{kind:'expense',amountMinor:8000,currency:'CNY',occurredOn:'2030-11-05',category:null,fromAccountRef:null,toAccountRef:null,originalEntryId:null,notes:'Explicit seeded finance fixture',...fields}},'finance-ui-seed-'+ ++fixtureKey);},async change(id:string,fields:Partial<FinanceDraft>){const row=repo.rows.get(id)!;return service().update(owner,id,{spaceId,confirmed:true,fields:{...row.draft,...fields},expectedRevision:row.revision},'finance-ui-change-'+ ++fixtureKey);},async remoteEdit(){const row=[...repo.rows.values()][0];await service().update(owner,row.id,{spaceId,confirmed:true,fields:{...row.draft,notes:'Remote revision'},expectedRevision:row.revision},'finance-ui-remote-edit');}};
+ return{repo,writes,values,store,fetcher,lose(){lost=true;},failReadback(){failReadback=true;},reject(status:number,code:string){forcedRejection={status,code};},holdDetail(){detailGate=new Promise<void>(resolve=>{releaseDetail=resolve;});},releaseDetail(){detailGate=null;releaseDetail();},holdStatus(){statusGate=new Promise<void>(resolve=>{releaseStatus=resolve;});},releaseStatus(){statusGate=null;releaseStatus();},switchOwner(){owner='finance-ui-new-owner';},async seed(fields:Partial<FinanceDraft>={}){return service().create(owner,{spaceId,confirmed:true,fields:{kind:'expense',amountMinor:8000,currency:'CNY',occurredOn:'2030-11-05',category:null,fromAccountRef:null,toAccountRef:null,originalEntryId:null,notes:'Explicit seeded finance fixture',...fields}},'finance-ui-seed-'+ ++fixtureKey);},async change(id:string,fields:Partial<FinanceDraft>){const row=repo.rows.get(id)!;return service().update(owner,id,{spaceId,confirmed:true,fields:{...row.draft,...fields},expectedRevision:row.revision},'finance-ui-change-'+ ++fixtureKey);},async remoteEdit(){const row=[...repo.rows.values()][0];await service().update(owner,row.id,{spaceId,confirmed:true,fields:{...row.draft,notes:'Remote revision'},expectedRevision:row.revision},'finance-ui-remote-edit');}};
 }
 /** Real component, client, validation and transactional service; React/DOM and ReUI rendering are ports. */
-function harness(f:ReturnType<typeof fixture>){
+function harness(f:ReturnType<typeof fixture>,ownerVerification:{active:boolean}|null=null){
  let cursor=0,changed=false,tree:any,tableOptions:any;const values:any[]=[],effects=new Map<number,{run:()=>void|(()=>void);deps:any[];cleanup?:()=>void;pending:boolean}>(),listeners=new Map<string,Set<Function>>();
  const same=(a:any[],b:any[])=>a.length===b.length&&a.every((value,index)=>Object.is(value,b[index]));
  const react={useState(initial:any){const index=cursor++;if(!(index in values))values[index]=typeof initial==='function'?initial():initial;return[values[index],(next:any)=>{const value=typeof next==='function'?next(values[index]):next;if(!Object.is(value,values[index])){values[index]=value;changed=true;}}];},useRef(initial:any){return values[cursor]??(values[cursor++]={current:initial});},useMemo(fn:()=>unknown,deps:any[]){const index=cursor++;if(!values[index]||!same(values[index].deps,deps))values[index]={value:fn(),deps};return values[index].value;},useEffect(run:()=>void|(()=>void),deps:any[]){const index=cursor++,old=effects.get(index);if(!old||!same(old.deps,deps))effects.set(index,{run,deps,cleanup:old?.cleanup,pending:true});}};
@@ -40,7 +41,7 @@ function harness(f:ReturnType<typeof fixture>){
  const listen={addEventListener(name:string,fn:Function){if(!listeners.has(name))listeners.set(name,new Set());listeners.get(name)!.add(fn);},removeEventListener(name:string,fn:Function){listeners.get(name)?.delete(fn);}};
  const window={...listen,confirm:()=>false,matchMedia:()=>({matches:false,addEventListener(){},removeEventListener(){}})},document={...listen,visibilityState:'visible'};
  const jsx={jsx:(type:unknown,props:any)=>({type,props}),jsxs:(type:unknown,props:any)=>({type,props}),Fragment:'fragment'},module={exports:{} as any};
- const imports:Record<string,unknown>={'react/jsx-runtime':jsx,react,'@tanstack/react-table':{useTable:(options:any)=>{tableOptions=options;return{};}},'../ui-review/reui/data-grid':{DataGrid:'grid',DataGridContainer:'grid-container',dataGridFeatures:{}},'../ui-review/reui/data-grid-table-virtual':{DataGridTableVirtual:'virtual'},'../ui-review/ui/button':{Button:'button'},'../ui-review/ui/dialog':{Dialog:'dialog',DialogContent:'dialog-content',DialogTitle:'h2',DialogDescription:'p'},'./domain':domain,'./account-flow':{AccountFlowDiagram:'account-flow'},'./recorded-flow':{RecordedFlowDiagram:'recorded-flow'},'./client':client,'./workbench.module.css':{default:{}}};
+ const imports:Record<string,unknown>={'react/jsx-runtime':jsx,react:{...react,useLayoutEffect:react.useEffect},'../personal-candidate/privacy':{useOwnerPageVerification:()=>ownerVerification?.active??null},'@tanstack/react-table':{useTable:(options:any)=>{tableOptions=options;return{};}},'../ui-review/reui/data-grid':{DataGrid:'grid',DataGridContainer:'grid-container',dataGridFeatures:{}},'../ui-review/reui/data-grid-table-virtual':{DataGridTableVirtual:'virtual'},'../ui-review/ui/button':{Button:'button'},'../ui-review/ui/dialog':{Dialog:'dialog',DialogContent:'dialog-content',DialogTitle:'h2',DialogDescription:'p'},'./domain':domain,'./account-flow':{AccountFlowDiagram:'account-flow'},'./recorded-flow':{RecordedFlowDiagram:'recorded-flow'},'./client':client,'./workbench.module.css':{default:{}}};
  const code=ts.transpileModule(readFileSync(new URL('../src/personal-finance/workbench.tsx',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText;
  new Function('require','module','exports','window','document','fetch','sessionStorage',code)((key:string)=>{assert.ok(key in imports,'unexpected import '+key);return imports[key];},module,module.exports,window,document,f.fetcher,f.store);
  const guard:{current:(()=>boolean)|null}={current:null};
@@ -57,6 +58,27 @@ test('finance empty state records exact cents and reopens the separately read re
 test('finance uncertain save keeps input locked and retries only the same key before refreshing the real list',async()=>{
  const f=fixture(),h=harness(f);try{await start(h);await enter(h);f.lose();find(h.render(),node=>node.type==='form')!.props.onSubmit({preventDefault(){}});await settle();assert.match(text(h.render()),/有一笔保存等待确认/);assert.equal(h.guard.current?.(),false);assert.equal(f.repo.rows.size,1);
  h.button('重试原请求').props.onClick();await settle();assert.equal(f.writes.length,2);assert.deepEqual(f.writes[1],f.writes[0]);assert.equal(f.repo.rows.size,1);assert.equal(f.values.size,0);assert.match(text(h.render()),/流水已保存并独立读回/);
+ }finally{h.dispose();}
+});
+test('finance owner recheck cancels an old save before dispatch and retains the frozen request',async()=>{
+ const f=fixture(),verification={active:true},h=harness(f,verification);
+ try{
+  await start(h);await enter(h);f.holdStatus();
+  find(h.render(),node=>node.type==='form')!.props.onSubmit({preventDefault(){}});
+  await settle();
+  const original=[...f.values.values()][0];assert.ok(original);assert.equal(f.writes.length,0);
+  verification.active=false;
+  const hidden=h.render();assert.doesNotMatch(text(hidden),/Private finance fixture/);
+  const modal=find(hidden,node=>node.type==='dialog');assert.equal(modal?.props.open,false);
+  f.releaseStatus();await settle();assert.equal(f.writes.length,0);
+  assert.equal([...f.values.values()][0],original);
+  verification.active=true;await start(h);
+  const form=find(h.render(),node=>node.type==='form');
+  assert.ok(form);assert.match(text(form),/Private finance fixture/);
+  const retry=find(form,node=>node.type==='button'&&text(node)==='重试原请求');
+  assert.ok(retry);retry.props.onClick();await settle();
+  assert.equal(f.writes.length,1);assert.equal(f.writes[0].key,JSON.parse(original).command.key);
+  assert.equal(f.repo.rows.size,1);assert.equal(f.values.size,0);
  }finally{h.dispose();}
 });
 test('finance conceals dirty input while hidden and drops it after current owner changes',async()=>{

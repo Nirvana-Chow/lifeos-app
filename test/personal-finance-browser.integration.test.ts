@@ -111,7 +111,7 @@ test('OPT-IN finance focus-only session lock releases the editor and keeps uncon
  failWriteResponse=true;
  await dialog.getByRole('button',{name:'保存流水',exact:true}).click();
  const pending=page.getByRole('dialog',{name:'待确认的流水',exact:true});
- await expect(pending.getByRole('button',{name:'重试原请求',exact:true})).toBeVisible();
+ await expect(pending.getByRole('button',{name:'重试原请求',exact:true})).toBeEnabled();
  assert.equal(repo.rows.size,1);
  assert.equal(writes.length,1);
  await expire();
