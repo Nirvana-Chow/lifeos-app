@@ -27,12 +27,15 @@ test('OPT-IN canonical journal calendar filters verified periods, preserves draf
  const browser=await chromium.launch({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});t.after(()=>browser.close());
  for(const [width,theme] of [[1365,'light'],[390,'dark']] as const){
   const page=await browser.newPage({viewport:{width,height:900},colorScheme:theme,timezoneId:'America/Los_Angeles'});
-  const original=journalFixture(1,'2025-11-13'),current={...original,revision:2,draft:{...original.draft,text:'Synthetic current revision'}},today=journalFixture(2,'2026-11-13'),undated=journalFixture(3,null);
+  const activityTopic=topicFixture(102,'合成徒步');
+  const original=journalFixture(1,'2025-11-13'),current=journalWithTopic({...original,revision:2,draft:{...original.draft,text:'Synthetic current revision'}},activityTopic);
+  const today=journalWithTopic(journalFixture(2,'2026-11-13'),activityTopic),undated=journalFixture(3,null);
   const topic=topicFixture(101,'随手记');
   const memo=journalWithTopic(journalFixture(70,'2025-11-13','Exact existing memo text'),topic);
   let items=[current,today,undated,memo,journalFixture(4,'2025-12-29'),journalFixture(5,'2026-01-01'),journalFixture(71,'2026-11-14','Future record not counted'),...Array.from({length:21},(_,i)=>journalFixture(10+i,'2026-11-13'))];
-  let authorized=true,wrongScope=false,detail=current,delayed=false;
+  let authorized=true,topicsAllowed=true,wrongScope=false,detail=current,delayed=false;
   let release:(()=>void)|undefined;const held:Promise<void>[]=[];
+  let holdTopicCheck=false,releaseTopicCheck:(()=>void)|undefined;
   const external:string[]=[],writes:string[]=[],errors:string[]=[],originalReads:string[]=[],apiReads:string[]=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.route('**/*',async route=>{
@@ -40,15 +43,24 @@ test('OPT-IN canonical journal calendar filters verified periods, preserves draf
    if(!url.pathname.startsWith('/api/'))return route.continue();if(request.method()==='GET')apiReads.push(url.pathname);else writes.push(request.method());
    if(!authorized)return route.fulfill({status:401,json:{error:{message:'Synthetic session ended'}}});
    const snapshot={scope:'full-current-snapshot',items,total:items.length,truncated:false,observedAt:'2026-11-12T16:00:00.000Z'};
+   const access={...journalStatus,writable:true,allowedTypes:topicsAllowed?['journal','topic']:['journal'],...wrongScope?{spaceId:'another-synthetic-space'}:{}};
+   if(url.pathname==='/api/platform/personal/status'&&holdTopicCheck){
+    holdTopicCheck=false;
+    await new Promise<void>(accept=>{
+     const timer=setTimeout(accept,5000);
+     releaseTopicCheck=()=>{clearTimeout(timer);accept();};
+    });
+    return route.fulfill({status:200,json:access});
+   }
    if(url.pathname==='/api/platform/personal/journal/snapshot'&&delayed){
     const gate=new Promise<void>(accept=>{release=accept;});held.push(gate);await gate;
     return route.fulfill({status:200,json:snapshot});
    }
    if(url.pathname==='/api/platform/personal/journal/'+current.id)originalReads.push(url.pathname);
    const values:Record<string,unknown>={
-    '/api/platform/personal/status':{...journalStatus,writable:true,allowedTypes:['journal','topic'],...wrongScope?{spaceId:'another-synthetic-space'}:{}},
+    '/api/platform/personal/status':access,
     '/api/platform/personal/journal/snapshot':snapshot,
-    '/api/platform/personal/topic/snapshot':{scope:'full-current-snapshot',items:[topic],total:1,truncated:false},
+    '/api/platform/personal/topic/snapshot':{scope:'full-current-snapshot',items:[topic,activityTopic],total:2,truncated:false},
     '/api/platform/personal/overview':{items:[]},
     ['/api/platform/personal/journal/'+current.id]:{entry:detail},
     ['/api/platform/personal/journal/'+memo.id]:{entry:memo},
@@ -107,6 +119,55 @@ test('OPT-IN canonical journal calendar filters verified periods, preserves draf
   const day=calendar.getByRole('button',{name:'2026-11-13，22 条记录',exact:true});
   await day.focus();await page.keyboard.press('Enter');await expect(calendar.getByLabel('资料周期')).toHaveValue('day');
   await expect(calendar.getByText(/已保存 22 条，分布在 1 个记录日期/)).toBeVisible();
+  const similar=calendar.getByRole('region',{name:'相似的一天',exact:true});
+  const similarToggle=calendar.getByText('相似的一天',{exact:true});
+  topicsAllowed=false;
+  await similarToggle.click();
+  await expect(similar.getByRole('status')).toHaveText('当前无法读取关联主题。',{timeout:5000});
+  await expect(similar.getByRole('link')).toHaveCount(0);
+  await expect(calendar.getByText(/已保存 22 条，分布在 1 个记录日期/)).toBeVisible();
+  topicsAllowed=true;
+  await journal.getByRole('button',{name:'重新读取历史',exact:true}).click();
+  await expect(calendar.getByLabel('参考日期')).toHaveValue('2026-11-13');
+  const readsBeforeSimilar=apiReads.length;
+  await similarToggle.focus();await page.keyboard.press('Enter');
+  await expect(similar.getByText('共同主题 合成徒步',{exact:true})).toBeVisible();
+  await expect(similar.locator('time')).toHaveText('2025-11-13');
+  const similarOriginal=similar.getByRole('link',{name:'Synthetic diary 1 · 日记 · 版本 2',exact:true});
+  await expect(similarOriginal).toHaveAttribute('href','/personal/activity/source?'+new URLSearchParams({
+   record:current.id,source:current.source.id,revision:String(current.revision),date:'2025-11-13',
+  }));
+  assert.deepEqual(apiReads.slice(readsBeforeSimilar),['/api/platform/personal/status'],'similar-day disclosure must check live scope once');
+  await similarOriginal.focus();await page.keyboard.press('Enter');
+  await expect(journal.getByRole('article',{name:'日记原文'})).toContainText('Synthetic current revision');
+  await journal.getByRole('button',{name:'关闭原文',exact:true}).click();
+  await expect(similarOriginal).toBeFocused();
+  await expect(calendar.getByLabel('参考日期')).toHaveValue('2026-11-13');
+  const dateField=calendar.getByLabel('参考日期');
+  holdTopicCheck=true;
+  await dateField.fill('2025-11-13');
+  await expect.poll(()=>!!releaseTopicCheck).toBe(true);
+  await expect(similar.getByRole('status')).toHaveText('正在核对关联主题…');
+  await expect(similar.locator('time')).toHaveCount(0);
+  topicsAllowed=false;
+  await dateField.fill('2026-11-12');
+  await expect(similar.getByRole('status')).toHaveText('当前无法读取关联主题。');
+  releaseTopicCheck?.();
+  await expect(similar.getByRole('status')).toHaveText('当前无法读取关联主题。');
+  await expect(similar.locator('time')).toHaveCount(0);
+  await expect(dateField).toHaveValue('2026-11-12');
+  await dateField.fill('2025-11-13');
+  await expect(dateField).toHaveValue('2025-11-13');
+  await calendar.getByLabel('资料周期').selectOption('month');
+  await expect(calendar.getByText(/已保存 1 条，分布在 1 个记录日期/)).toBeVisible();
+  topicsAllowed=true;
+  await journal.getByRole('button',{name:'重新读取历史',exact:true}).click();
+  await expect(dateField).toHaveValue('2026-11-13');
+  await calendar.getByLabel('资料周期').selectOption('day');
+  await similarToggle.click();
+  await expect(similarOriginal).toBeVisible();
+  await similarToggle.click();
+  const readsAfterSimilarSource=apiReads.length;
   await calendar.getByRole('button',{name:'显示更多日记',exact:true}).click();
   await expect(calendar.getByText('显示 22 / 22 条日记',{exact:true})).toBeVisible();
   await calendar.getByRole('button',{name:'下个月',exact:true}).click();
@@ -129,7 +190,7 @@ test('OPT-IN canonical journal calendar filters verified periods, preserves draf
   await expect(calendar.getByText('2025-11-13 至 2025-11-13（含首尾日）',{exact:true})).toBeVisible();
   await reviewToggle.click();
   await expect(review.getByText('日记 1 条，已核对随手记 1 条。',{exact:true})).toBeVisible();
-  assert.equal(apiReads.length,readsBeforeReview,'period changes and checks must stay local');
+  assert.equal(apiReads.length,readsAfterSimilarSource,'period changes and checks must stay local');
   assert.deepEqual(writes,[]);
   const coverageLink=calendar.getByRole('link',{name:'Synthetic diary 1',exact:true});
   await expect(coverageLink).toHaveAttribute('href','/personal/journal?record='+current.id);
@@ -184,6 +245,36 @@ test('OPT-IN canonical journal calendar filters verified periods, preserves draf
   await expect(page.getByRole('article',{name:'日记原文'})).toHaveCount(0);
   delayed=false;await page.evaluate(()=>{Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});document.dispatchEvent(new Event('visibilitychange'));});
   await expect(calendar).toBeVisible();
+  await similarToggle.click();
+  const staleSimilarLink=similar.getByRole('link',{name:'Synthetic diary 1 · 日记 · 版本 3',exact:true});
+  await expect(staleSimilarLink).toBeVisible();
+  topicsAllowed=false;
+  await staleSimilarLink.click();
+  await expect(journal.getByRole('alert')).toHaveText(/主题读取权限已变化/);
+  await expect(calendar.getByLabel('参考日期')).toHaveValue('2026-11-13');
+  await expect(similar.getByRole('status')).toHaveText('当前无法读取关联主题。');
+  await expect(similar.getByRole('link')).toHaveCount(0);
+  await expect(page.getByRole('article',{name:'日记原文'})).toHaveCount(0);
+  await journal.getByRole('button',{name:'重新读取历史',exact:true}).click();
+  await expect(calendar.getByLabel('参考日期')).toHaveValue('2026-11-13');
+  await similarToggle.click();
+  await expect(similar.getByRole('status')).toHaveText('当前无法读取关联主题。');
+  await expect(similar.getByRole('link')).toHaveCount(0);
+  topicsAllowed=true;
+  await journal.getByRole('button',{name:'重新读取历史',exact:true}).click();
+  await similarToggle.click();
+  await expect(staleSimilarLink).toBeVisible();
+  topicsAllowed=false;
+  await originalLink.click();
+  await expect(journal.getByRole('article',{name:'日记原文'})).toContainText('Synthetic superseding revision');
+  await expect(similar.getByRole('status')).toHaveText('当前无法读取关联主题。');
+  await expect(similar.getByRole('link')).toHaveCount(0);
+  topicsAllowed=true;
+  await journal.getByRole('button',{name:'重新读取历史',exact:true}).click();
+  await expect(calendar).toBeVisible();
+  wrongScope=true;await similarToggle.click();
+  await expect(calendar).toHaveCount(0);await expect(journal.getByRole('alert')).toHaveText(/本人空间已变化/);
+  wrongScope=false;
   authorized=false;await journal.getByRole('button',{name:'重新读取历史',exact:true}).click();
   await expect(calendar).toHaveCount(0);await expect(journal.getByRole('alert')).toHaveText(/请登录/);
   authorized=true;items=[];await journal.getByRole('button',{name:'重新读取历史',exact:true}).click();
