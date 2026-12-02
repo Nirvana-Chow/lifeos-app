@@ -1,4 +1,4 @@
-import{PersonalMutationSession,makePersonalCommand,type PersonalBinding,type PersonalFetch,type PersonalCommand}from'./client.ts';
+import{PersonalMutationSession,makePersonalCommand,makeNamedTodoCommand,type PersonalBinding,type PersonalFetch,type PersonalCommand}from'./client.ts';
 import {planningKeys} from './planning.ts';
 import{personalTypes,personalReferences}from'./business.ts';
 import{clonePersonalJSON,editorFromEntry,todoDraftFromEditor,type PersonalEditorFields}from'./editor.ts';
@@ -212,8 +212,8 @@ export class PersonalWorkspaceController{
   const baseline=context.base??current;
   if(baseline&&(saved.kind!==baseline.kind||canonical(saved.source)!==canonical(baseline.source)))throw Error('保存回执的来源或版本不符，请重新读取核对。');
   let observed=saved;
-  if(isTaskStatusBatchCommand(command)){
-   if(!state.observed)throw Error('批量待办回读未确认。');
+  if(isTaskStatusBatchCommand(command)||command.body.topicNames){
+   if(!state.observed)throw Error('待办回读未确认。');
    observed=state.observed;
   }else if(command.id&&'status'in saved.draft&&planningKeys.some(key=>Object.hasOwn(saved.draft,key)||baseline&&Object.hasOwn(baseline.draft,key))){
    this.planningReadbackRequired=true;
@@ -233,9 +233,14 @@ export class PersonalWorkspaceController{
   // A newer authoritative snapshot stays intact even after the original key resolves.
   if(current&&current.revision>saved.revision||command.id&&!current){this.pending=null;return clonePersonalJSON(saved);}
   const already=current&&(canonical(current)===canonical(observed)||
-   isTaskStatusBatchCommand(command)&&canonical(current)===canonical(saved));
+   (isTaskStatusBatchCommand(command)||command.body.topicNames)&&canonical(current)===canonical(saved));
   if(current&&!already&&(!command.id||current.revision!==command.body.expectedRevision))throw Error('本地版本或内容已变化，请重新读取核对。');
   const entries=this.entries.map(e=>e.id===saved.id?clonePersonalJSON(observed):e);if(!current)entries.push(clonePersonalJSON(observed));
+  for(const topic of state.observedTopics??[]){
+   const index=entries.findIndex(entry=>entry.id===topic.id);
+   if(index===-1)entries.push(clonePersonalJSON(topic));
+   else if(entries[index].revision<topic.revision)entries[index]=clonePersonalJSON(topic);
+  }
   const data=this.value.state.data,checked=workspaceData({items:entries,total:entries.length,scope:'full-current-snapshot',truncated:false,today:data.today,observedAt:data.asOf},this.binding.spaceId,data.today);
   this.entries=checked.entries;this.planningReadbackRequired=false;
   if(context.priorStatus!==undefined&&observed.revision===saved.revision){this.undo={id:saved.id,revision:saved.revision,status:context.priorStatus,deadline:this.now()+10000};}
@@ -297,12 +302,12 @@ export class PersonalWorkspaceController{
    if(session===this.session&&token===this.generation){this.busy=false;this.readMutation();}
   }
  }
- async saveTask(task:Pick<WorkspaceTask,'id'|'revision'>|null,fields:PersonalEditorFields):Promise<PublicEntry|null>{
+ async saveTask(task:Pick<WorkspaceTask,'id'|'revision'>|null,fields:PersonalEditorFields,topicNames?:readonly string[]):Promise<PublicEntry|null>{
   const entry=task?this.getTaskEntry(task):null,previous=entry&&this.binding?editorFromEntry(entry,this.binding.spaceId).fields:null;
   const priorStatus=previous&&previous.status!==fields.status&&canonical({...previous,status:fields.status})===canonical(fields)?previous.status:undefined;
-  return this.save(task,fields,priorStatus);
+  return this.save(task,fields,topicNames?.length?undefined:priorStatus,undefined,topicNames);
  }
- private async save(task:Pick<WorkspaceTask,'id'|'revision'>|null,fields:PersonalEditorFields,priorStatus?:WorkspaceTask['status'],batchCommand?:PersonalCommand):Promise<PublicEntry|null>{
+ private async save(task:Pick<WorkspaceTask,'id'|'revision'>|null,fields:PersonalEditorFields,priorStatus?:WorkspaceTask['status'],batchCommand?:PersonalCommand,topicNames?:readonly string[]):Promise<PublicEntry|null>{
   if(this.planningReadbackRequired){this.emit({mutationError:'排期回读尚未确认，请先重新读取当前记录。'});return null;}
   if(this.busy||this.value.saving||this.value.uncertain||this.value.state.status!=='ready'||!this.value.access.writable||!this.value.access.allowedTypes?.includes('todo')||!this.binding||!this.session)return null;
   const entry=task?this.getTaskEntry(task):null;if(task&&!entry){this.emit({mutationError:'记录不存在或版本已变化，请重新读取后再操作。'});return null;}
@@ -312,7 +317,10 @@ export class PersonalWorkspaceController{
    for(const {type,link} of personalReferences(draft)){const target=this.entries.find(e=>e.id===link.id);if(!target||target.source.id!==link.sourceId||target.revision!==link.revision||editorFromEntry(target,binding.spaceId).type!==type)throw Error('关联记录或版本已变化，请重新选择后保存。');}
    const check=await this.json('/api/platform/personal/status',preflight.signal);if(token!==this.generation||session!==this.session)return null;
    if(!check.response.ok||!obj(check.body)||check.body.scope!=='personal-manual-candidate'||check.body.ownerId!==binding.ownerId||check.body.spaceId!==binding.spaceId||check.body.storageVerified!==true||check.body.writable!==true||!Array.isArray(check.body.allowedTypes)||!check.body.allowedTypes.includes('todo')){this.suspend();this.emit({state:{status:'forbidden',message:'会话或写入权限已变化，请重新登录核对。'}});return null;}
-   const command=makePersonalCommand(binding,'todo',task?.id??null,draft,batchCommand?.key??this.options.key(),true,task?.revision);
+   if(topicNames?.length&&!check.body.allowedTypes.includes('topic'))throw Error('当前未获准新建标签，请重新核对。');
+   const command=topicNames?.length
+    ?makeNamedTodoCommand(binding,task?.id??null,{...draft,personal:draft.personal??{domain:null,project:null,topics:[]}},topicNames,this.options.key(),task?.revision)
+    :makePersonalCommand(binding,'todo',task?.id??null,draft,batchCommand?.key??this.options.key(),true,task?.revision);
    if(batchCommand&&canonical(command)!==canonical(batchCommand))throw Error('保留的行请求内容不符，未发送。');
    this.pending={command,base:entry,generation:token,session,...(priorStatus!==undefined?{priorStatus}:{})};await session.submit(command,command.id===null);return await this.applyReceipt(this.pending??{command,base:entry,generation:token,session});
   }catch(error){if(token===this.generation)this.emit({mutationError:error instanceof Error?error.message:'操作未确认，请重新读取核对。'});return null;}

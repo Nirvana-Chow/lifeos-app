@@ -10,6 +10,7 @@ import {appleOriginMarker,readAppleOrigin} from './apple-origin.ts';
 import {normalizePersonalFields,personalTypes,personalReferences,type ObjectFields} from './business.ts';
 import {preserveOmittedPlanning} from './planning.ts';
 import {readManualTodoSource,validateTodoExpression,validateTodoOriginalLine,type TodoCaptureChannel,type TodoExpression} from './todo-capture.ts';
+import {confirmedTopicNames,topicNameKey,todoTopicNamesVersion,type TodoTopicNamesReceipt} from './todo-topic-names.ts';
 import {extendedMediaKind} from '../personal-media/domain.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {PlatformError,object,validateId,validateIdempotencyKey,validateRevision,validateTodo,validateInbox,type TodoDraft,type InboxDraft} from '../platform/domain.ts';
@@ -18,12 +19,18 @@ import {compareWindowKeys,windowKey} from '../platform/window-domain.ts';
 import type {PersonalConfig,PersonalType} from './config.ts';
 export type PersonalGuard=()=>Promise<void>;
 export type PersonalFields=TodoDraft|ObjectFields|Pick<InboxDraft,'title'|'text'|'occurredOn'>;
-export type PersonalBody={spaceId:string;confirmed:true;fields:PersonalFields;expectedRevision?:number;originalLine?:string;expression?:TodoExpression};
+export type PersonalBody={spaceId:string;confirmed:true;fields:PersonalFields;expectedRevision?:number;originalLine?:string;expression?:TodoExpression;topicNames?:readonly string[]};
 export type PersonalPage={items:PublicEntry[];truncated:boolean;scanned:number;limit:number;scope:'bounded-window';total:null};
 const fail=(status:number,code:string,message:string):never=>{throw new PlatformError(status,code,message);};
 const missing=():never=>fail(404,'NOT_FOUND','没有可访问的本人记录。');
 const canonical=(value:unknown):string=>Array.isArray(value)?'['+value.map(canonical).join(',')+']':value&&typeof value==='object'?'{'+Object.entries(value).sort(([a],[b])=>a.localeCompare(b,'en')).map(([key,item])=>JSON.stringify(key)+':'+canonical(item)).join(',')+'}':JSON.stringify(value);
 const publicEntry=(entry:StoredEntry):PublicEntry=>{const{ownerId,...result}=structuredClone(entry);void ownerId;return result;};
+function newPersonalEntry(ownerId:string,spaceId:string,type:PersonalType,draft:StoredEntry['draft'],input:unknown,now:string):StoredEntry{
+ const id=randomUUID();
+ return {id,ownerId,kind:type==='todo'?'todo':'inbox',draft,
+  source:{id:randomUUID(),system:'website',externalId:id,version:1,asOf:now,original:{marker:'personal-manual-v1',spaceId,type,input}},
+  revision:1,createdAt:now,updatedAt:now,syncState:'draft',externalStatus:null};
+}
 function cookingRecipe(fields:PersonalFields|PublicEntry['draft']):CookingRecipePin|null {
  const personal='personal' in fields?fields.personal:undefined;
  return personal&&'type' in personal&&personal.type==='cooking'?personal.recipe:null;
@@ -82,6 +89,16 @@ export class PersonalService{
  private owner(owner:string){if(owner!==this.config.ownerId)fail(403,'OWNER_ONLY','只允许已绑定本人身份。');}
  private matches(entry:StoredEntry|null,owner:string,type?:PersonalType|'person',id?:string):entry is StoredEntry{return !!entry&&entry.ownerId===owner&&(!id||entry.id===id)&&!!personalEntryType(entry,this.config.spaceId)&&this.allows(personalEntryType(entry,this.config.spaceId)!)&&(!type||personalEntryType(entry,this.config.spaceId)===type);}
  async get(owner:string,type:PersonalType,id:string):Promise<PublicEntry>{this.owner(owner);this.enabled(type);id=validateId(id);const entry=await this.repository.get(owner,type==='todo'?'todo':'inbox',id);if(!this.matches(entry,owner,type,id))return missing();return publicEntry(entry);}
+ async topicRevision(owner:string,id:string,sourceId:string,revision:number):Promise<PublicEntry>{
+  id=validateId(id);sourceId=validateId(sourceId);revision=validateRevision(revision);
+  const current=await this.get(owner,'topic',id);
+  if(current.source.id!==sourceId||revision>current.revision)return missing();
+  if(!this.repository.readRecordRevision)return fail(503,'TOPIC_REVISION_UNAVAILABLE','暂时无法核对标签原版本。');
+  const original=await this.repository.readRecordRevision(owner,'inbox',id,sourceId,revision);
+  if(!this.matches(original,owner,'topic',id)||original.revision!==revision||
+   canonical(original.source)!==canonical(current.source))return missing();
+  return publicEntry(original);
+ }
  private async page(owner:string,mode:'current'|'history',limit:number,type?:PersonalType,id?:string):Promise<PersonalPage>{
   this.owner(owner);if(type&&['media','career','portfolio','cooking','article'].includes(type))this.enabled(type);if(!Number.isInteger(limit)||limit<1||limit>100)fail(400,'INVALID_LIMIT','读取上限为1至100。');
   if(!this.repository.readWindow)return fail(503,'PERSONAL_WINDOW_UNAVAILABLE','未配置有界读取，已停止。');
@@ -122,8 +139,26 @@ export class PersonalService{
  }
  async referenceStates(owner:string,id:string){this.owner(owner);const entry=await this.repository.get(owner,'todo',validateId(id));if(!this.matches(entry,owner,'todo',id))return missing();return Promise.all(personalReferences(entry.draft as TodoDraft).map(async({type,link})=>{const target=await this.repository.get(owner,'inbox',link.id),allowed=this.matches(target,owner,type,link.id)&&target.source.id===link.sourceId;return{type,link,status:!allowed?'unavailable':target!.revision===link.revision?'current':'updated',current:allowed?publicEntry(target!):null};}));}
  async mutate(owner:string,type:PersonalType,id:string|null,input:unknown,key:string,guard:PersonalGuard=async()=>{},transactionGuard?:(tx:Transaction)=>Promise<void>,channel?:TodoCaptureChannel):Promise<MutationResult>{
-  this.owner(owner);this.enabled(type);validateIdempotencyKey(key);if(id)id=validateId(id);validatePersonalBody(type,id,input,this.config.spaceId);const raw=structuredClone(input),body=validatePersonalBody(type,id,raw,this.config.spaceId),kind=type==='todo'?'todo':'inbox';
-  const digest=createHash('sha256').update(canonical({action:'personal-manual-v1',owner,spaceId:this.config.spaceId,type,id,raw})).digest('hex');
+  return this.writePersonal(owner,type,id,input,key,guard,transactionGuard,channel);
+ }
+ async mutateTodoWithTopicNames(owner:string,id:string|null,input:unknown,key:string,guard:PersonalGuard,
+  channel:TodoCaptureChannel,transactionGuard?:(tx:Transaction)=>Promise<void>):Promise<MutationResult>{
+  this.owner(owner);this.enabled('todo');this.enabled('topic');
+  return this.writePersonal(owner,'todo',id,input,key,guard,transactionGuard,channel,true);
+ }
+ private async writePersonal(owner:string,type:PersonalType,id:string|null,input:unknown,key:string,guard:PersonalGuard,
+  transactionGuard?: (tx:Transaction)=>Promise<void>,channel?:TodoCaptureChannel,resolveNames=false):Promise<MutationResult>{
+  this.owner(owner);this.enabled(type);validateIdempotencyKey(key);if(id)id=validateId(id);
+  const raw=structuredClone(input),kind=type==='todo'?'todo':'inbox';
+  let sourceInput=raw,names:ReadonlyMap<string,string>|undefined;
+  if(resolveNames){
+   const {topicNames,...rest}=object(raw,['spaceId','confirmed','fields',...(id?['expectedRevision']:[]),'topicNames']);
+   sourceInput=rest;
+   names=confirmedTopicNames(topicNames);
+  }
+  const body=validatePersonalBody(type,id,sourceInput,this.config.spaceId);
+  if(names&&!(body.fields as TodoDraft).personal)fail(400,'TOPIC_RELATIONS_REQUIRED','请提交当前待办的项目、领域和标签关系。');
+  const digest=createHash('sha256').update(canonical({action:names?todoTopicNamesVersion:'personal-manual-v1',owner,spaceId:this.config.spaceId,type,id,raw,...(names?{channel}:{})})).digest('hex');
   await guard();
   return this.repository.transaction(owner,key,async tx=>{
    await guard();await transactionGuard?.(tx);const receipt=await tx.receipt();
@@ -140,9 +175,43 @@ export class PersonalService{
    }
    // The compatibility reader recovers exact receipts before closing fresh provenance requests.
    if(body.originalLine!==undefined||body.expression!==undefined)fail(409,'TODO_CAPTURE_WRITE_DISABLED','当前只支持读取与核对已保存的录入来源。');
-   const now=new Date().toISOString(),draft=type==='todo'?body.fields as TodoDraft:{...body.fields,disposition:'reference'} as InboxDraft;let entry:StoredEntry;
+   const spaceId=this.config.spaceId,now=new Date().toISOString();
+   let draft=type==='todo'?body.fields as TodoDraft:{...body.fields,disposition:'reference'} as InboxDraft;
+   const newTopics=new Map<string,{entry:StoredEntry;input:PersonalBody}>();
+   const labels:TodoTopicNamesReceipt['labels']=[];
+   if(names||type==='topic')await tx.lockPersonalTopicCatalog?.(spaceId);
+   if(names){
+    if(!tx.lockPersonalTopicCatalog||!tx.readPersonalTopicCatalog)
+     return fail(503,'TOPIC_CATALOG_UNAVAILABLE','当前标签目录无法安全核对。');
+    await guard();
+    const catalog=await tx.readPersonalTopicCatalog(spaceId);
+    if(catalog.length>10000||catalog.some(topic=>!this.matches(topic,owner,'topic')))
+     return fail(503,'TOPIC_CATALOG_UNAVAILABLE','当前标签目录无法安全核对。');
+    const byName=new Map<string,StoredEntry|null>();
+    for(const topic of catalog){
+     const name=topicNameKey((topic.draft as InboxDraft).title);
+     if(names.has(name))byName.set(name,byName.has(name)?null:topic);
+    }
+    const relations=(draft as TodoDraft).personal!;
+    const links=new Map(relations.topics.map(link=>[link.id,link]));
+    for(const [name,title] of names){
+     let topic=byName.get(name);
+     if(topic===null)return fail(409,'TOPIC_NAME_AMBIGUOUS','有多个同名标签，请明确选择其中一个。');
+     if(!topic){
+      const input:PersonalBody={spaceId,confirmed:true,fields:{title,text:'',occurredOn:null,personal:{type:'topic'}}};
+      const fields=validatePersonalBody('topic',null,input,spaceId).fields;
+      topic=newPersonalEntry(owner,spaceId,'topic',{...fields,disposition:'reference'} as InboxDraft,input,now);
+      newTopics.set(topic.id,{entry:topic,input});
+     }
+     const pin={id:topic.id,sourceId:topic.source.id,revision:topic.revision};
+     if(!links.has(pin.id))links.set(pin.id,pin);
+     labels.push({name:title,reference:pin});
+    }
+    draft=validateTodo({...draft,personal:{...relations,topics:[...links.values()]}});
+   }
+   let entry:StoredEntry;
    const references=personalReferences(draft);
-   const records=await lockPersonalRecords(tx,[...(id?[{kind,id} as const]:[]),...references.map(({link})=>({kind:'inbox' as const,id:link.id}))]);
+   const records=await lockPersonalRecords(tx,[...(id?[{kind,id} as const]:[]),...references.filter(({link})=>!newTopics.has(link.id)).map(({link})=>({kind:'inbox' as const,id:link.id}))]);
    const old=id?records.get(JSON.stringify([kind,id]))??null:null;
    if(id){
     if(!this.matches(old,owner,type,id))return missing();
@@ -154,16 +223,21 @@ export class PersonalService{
    if(savedMediaKind&&extendedMediaKind(draft.personal)!==savedMediaKind)
     fail(409,'MEDIA_KIND_CHANGED','已保存的音乐或摄影记录可以编辑内容，不能更改作品类型。');
    if(old){if(type==='cooking')checkNewCookingPin(draft,old.draft);entry={...old,draft:preserveOmittedPlanning(type,(raw as {fields:unknown}).fields,old.draft,draft),revision:old.revision+1,updatedAt:now};}
-   else{if(type==='cooking')checkNewCookingPin(draft);const recordId=randomUUID();entry={id:recordId,ownerId:owner,kind,draft,source:{id:randomUUID(),system:'website',externalId:recordId,version:1,asOf:now,original:{marker:'personal-manual-v1',spaceId:this.config.spaceId,type,input:raw}},revision:1,createdAt:now,updatedAt:now,syncState:'draft',externalStatus:null};}
+   else{if(type==='cooking')checkNewCookingPin(draft);entry=newPersonalEntry(owner,spaceId,type,draft,sourceInput,now);}
    for(const reference of references){
-    const {type:targetType,link}=reference,target=records.get(JSON.stringify(['inbox',link.id]))??null;
+    const {type:targetType,link}=reference,target=newTopics.get(link.id)?.entry??records.get(JSON.stringify(['inbox',link.id]))??null;
     if(!this.matches(target,owner,targetType,link.id)||target.source.id!==link.sourceId||target.revision!==link.revision)fail(409,'REFERENCE_CONFLICT','关联记录已变化或不可访问，请重新核对。');
     if('expectedKinds'in reference&&reference.expectedKinds){
      const personal=target&&'personal'in target.draft?target.draft.personal:undefined,subtype=personal&&'type'in personal?(personal.type==='career'?personal.careerKind:personal.type==='portfolio'?personal.portfolioKind:null):null;
      if(!subtype||!(reference.expectedKinds as readonly string[]).includes(subtype))fail(409,'REFERENCE_CONFLICT','关联记录子类型不符合当前字段，请重新核对。');
     }
    }
-   await guard();await tx.write(entry,raw,!id);const result={entry:publicEntry(entry),duplicate:false};await tx.saveReceipt({digest,result});return result;
+   await guard();
+   for(const topic of newTopics.values())await tx.write(topic.entry,topic.input,true);
+   if(newTopics.size)await guard();
+   await tx.write(entry,raw,!id);
+   const result:MutationResult={entry:publicEntry(entry),duplicate:false,...(names?{topicNamesReceipt:{version:todoTopicNamesVersion,labels}}:{})};
+   await tx.saveReceipt({digest,result});return result;
   });
  }
 }

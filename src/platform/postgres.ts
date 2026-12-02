@@ -8,6 +8,7 @@ import {classificationQueries,classificationCommandKey,classificationUnavailable
 import type {AgentModules} from '../agent-api/config.ts';
 import {requiresExplicitArticlePermission,requiresExplicitRecipeSelectionPermission,type OperationScope} from '../agent-api/personal-operation-registry.ts';
 import type {AgentGrantBinding} from '../agent-api/grant-fence.ts';
+import type {NamedTodoTopicApproval} from '../agent-api/named-todo-topics.ts';
 import type {WindowMode,WindowPosition,WindowRow} from './window-contracts.ts';
 import {windowKey} from './window-domain.ts';
 import {ownerMaintenanceKey} from '../deployment-candidate/owner-maintenance-key.ts';
@@ -74,8 +75,8 @@ export async function lockCurrentAgentGrant(client:SqlClient,owner:string,grant:
 }
 export class PostgresPlatformRepository implements ClassificationRepository{
  private pool:SqlPool;private personalOwnerGate:boolean;private readonly agentWriteFenceEnabled:boolean;private readonly businessFeatures?:AgentModules;private readonly requirementEventsEnabled:boolean;
- private readonly recipeSelectionEnabled:boolean;
- constructor(pool:SqlPool,personalOwnerGate=false,agentWriteFenceEnabled=false,businessFeatures?:AgentModules,requirementEventsEnabled=false,recipeSelectionEnabled=false){this.recipeSelectionEnabled=recipeSelectionEnabled;this.requirementEventsEnabled=requirementEventsEnabled;this.businessFeatures=businessFeatures;this.pool=pool;this.personalOwnerGate=personalOwnerGate;this.agentWriteFenceEnabled=agentWriteFenceEnabled;}
+ private readonly recipeSelectionEnabled:boolean;private readonly namedTodoTopicApprovalEnabled:boolean;
+ constructor(pool:SqlPool,personalOwnerGate=false,agentWriteFenceEnabled=false,businessFeatures?:AgentModules,requirementEventsEnabled=false,recipeSelectionEnabled=false,namedTodoTopicApprovalEnabled=false){this.namedTodoTopicApprovalEnabled=namedTodoTopicApprovalEnabled;this.recipeSelectionEnabled=recipeSelectionEnabled;this.requirementEventsEnabled=requirementEventsEnabled;this.businessFeatures=businessFeatures;this.pool=pool;this.personalOwnerGate=personalOwnerGate;this.agentWriteFenceEnabled=agentWriteFenceEnabled;}
  private async scoped<T>(owner:string,fn:(client:SqlClient)=>Promise<T>,consistentRead=false):Promise<T>{
   const client=await this.pool.connect();try{await client.query(consistentRead?'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY':'BEGIN ISOLATION LEVEL READ COMMITTED');await client.query("SELECT set_config('lifeos.owner_id',$1,true)",[owner]);const result=await fn(client);await client.query('COMMIT');return result;}catch(error){await client.query('ROLLBACK').catch(()=>undefined);throw error;}finally{client.release();}
  }
@@ -113,6 +114,15 @@ export class PostgresPlatformRepository implements ClassificationRepository{
  async list(owner:string,kind:Kind):Promise<StoredEntry[]>{return this.scoped(owner,async c=>(await c.query(select+' WHERE r.owner_id=$1 AND r.kind=$2 ORDER BY r.created_at DESC,r.id',[owner,kind])).rows.map(decode));}
  async exportSnapshot(owner:string):Promise<{entries:StoredEntry[];history:StoredEntry[]}>{return this.scoped(owner,async client=>({entries:(await client.query(select+' WHERE r.owner_id=$1 ORDER BY r.id',[owner])).rows.map(decode),history:(await client.query('SELECT snapshot FROM lifeos_platform.platform_history WHERE owner_id=$1 ORDER BY record_id,revision',[owner])).rows.map(row=>row.snapshot as StoredEntry)}),true);}
  async history(owner:string,kind:Kind,id:string):Promise<StoredEntry[]>{return this.scoped(owner,async client=>(await client.query('SELECT h.snapshot FROM lifeos_platform.platform_history h JOIN lifeos_platform.platform_record r ON r.owner_id=h.owner_id AND r.id=h.record_id WHERE h.owner_id=$1 AND r.kind=$2 AND h.record_id=$3 ORDER BY h.revision DESC LIMIT 100',[owner,kind,id])).rows.map(row=>row.snapshot as StoredEntry));}
+ async readRecordRevision(owner:string,kind:Kind,id:string,sourceId:string,revision:number):Promise<StoredEntry|null>{
+  return this.scoped(owner,async client=>{
+   const result=await client.query(`SELECT h.snapshot FROM lifeos_platform.platform_history h
+    JOIN lifeos_platform.platform_record r ON r.owner_id=h.owner_id AND r.id=h.record_id
+    WHERE h.owner_id=$1 AND r.kind=$2 AND h.record_id=$3 AND r.source_id=$4
+      AND h.revision=$5 AND r.revision>=h.revision`,[owner,kind,id,sourceId,revision]);
+   return (result.rows[0]?.snapshot as StoredEntry|undefined)??null;
+  },true);
+ }
  async get(owner:string,kind:Kind,id:string):Promise<StoredEntry|null>{return this.scoped(owner,async c=>{const result=await c.query(select+' WHERE r.owner_id=$1 AND r.kind=$2 AND r.id=$3',[owner,kind,id]);return result.rows[0]?decode(result.rows[0]):null;});}
  async transaction<T>(owner:string,key:string,fn:(tx:Transaction)=>Promise<T>):Promise<T>{return this.transactionImpl(owner,key,(tx)=>fn(tx));}
  async classificationTransaction<T>(owner:string,spaceId:string,key:string,fn:(tx:ClassificationTransaction)=>Promise<T>):Promise<T>{
@@ -132,8 +142,24 @@ export class PostgresPlatformRepository implements ClassificationRepository{
     admitRequirementExecution:(binding:import('../requirement-events/admission.ts').ExecutionAdmissionBinding)=>admitPostgresExecution(client,owner,binding),
    }:{}),
    lockRecordIdentity:async(kind,id)=>{await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[JSON.stringify(['record-identity-v1',owner,kind,id])]);},
+   lockPersonalTopicCatalog:async spaceId=>{
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[JSON.stringify(['personal-topic-catalog-v1',owner,spaceId])]);
+   },
+   readPersonalTopicCatalog:async spaceId=>(await client.query(select+` WHERE r.owner_id=$1 AND r.kind='inbox'
+    AND s.original->>'spaceId'=$2 AND s.original->>'type'='topic' AND s.original->>'marker'='personal-manual-v1'
+    ORDER BY r.id LIMIT 10001`,[owner,spaceId])).rows.map(decode),
    lockOAuthAgentGrant:(grant,scopes)=>grant.oauthFence?lockGrant(grant,scopes):Promise.resolve(false),
    ...(ordinaryGrants?{lockAgentGrant:lockGrant}:{}),
+   ...(this.namedTodoTopicApprovalEnabled&&this.personalOwnerGate&&this.agentWriteFenceEnabled&&
+     this.businessFeatures?.businessDataPolicy&&this.businessFeatures.organization?{
+    lockNamedTodoTopicApproval:async(approval:NamedTodoTopicApproval)=>{
+     if(approval.ownerId!==owner)return false;
+     const checked=await client.query('SELECT lifeos_agent.assert_named_todo_topic_approval($1,$2,$3,$4,$5,$6::text[],$7::text[]) AS allowed',[
+      approval.grantId,owner,approval.spaceId,approval.operationId,approval.revision,approval.requiredScopes,approval.requiredOperations,
+     ]);
+     return checked.rows.length===1&&checked.rows[0]?.allowed===true;
+    },
+   }:{}),
    ...(this.recipeSelectionEnabled&&this.businessFeatures?.recipeSelection?{lockRecipeSelectionAgentGrant:async(grant:AgentGrantBinding,scopes:readonly OperationScope[])=>{
     if(grant.ownerId!==owner||grant.businessDataPolicy||grant.oauthFence||grant.fileHandoff||!requiresExplicitRecipeSelectionPermission(grant.operationId,scopes))return false;
     const checked=await client.query('SELECT lifeos_agent.assert_recipe_selection_grant($1,$2,$3,$4::text[],$5::text) AS allowed',[grant.grantId,owner,grant.spaceId,scopes,grant.operationId??null]);

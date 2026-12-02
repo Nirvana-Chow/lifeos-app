@@ -1,5 +1,10 @@
 import test from'node:test';import assert from'node:assert/strict';import{createHash,randomUUID}from'node:crypto';import{validateAcceptanceEnvironment}from'./helpers/platform-pg.ts';import{PostgresPlatformRepository,verifyRestrictedPool,type SqlPool}from'../src/platform/postgres.ts';import{DraftService}from'../src/platform/service.ts';import{StorageReviewService,isStorageReviewEntry}from'../src/storage-review/service.ts';
 // No schema/role/account creation. Only enable after approval of the exact pre-migrated isolated test target and synthetic writes.
+import {setTimeout as delay} from 'node:timers/promises';
+import {PersonalService,personalEntryType} from '../src/personal-candidate/service.ts';
+import type {PublicEntry} from '../src/platform/contracts.ts';
+import type {TodoDraft,InboxDraft} from '../src/platform/domain.ts';
+import {acceptancePool} from './helpers/platform-pg.ts';
 const enabled=process.env.RUN_PLATFORM_POSTGRES_TESTS==='1';
 test('REAL PostgreSQL restricted-role/RLS, retry concurrency and readback through a new pool (not a process restart)',{skip:enabled?false:'No approved isolated PostgreSQL target or synthetic-write configuration supplied'},async t=>{
  const config=validateAcceptanceEnvironment(process.env,process.execArgv);const{Pool}=await import('pg');
@@ -14,11 +19,112 @@ test('REAL PostgreSQL restricted-role/RLS, retry concurrency and readback throug
   const restricted=await pool.connect();try{for(const table of ['platform_record','platform_source','platform_history','platform_command']){const rows=await restricted.query('SELECT count(*)::int AS n FROM lifeos_platform.'+table);assert.equal(rows.rows[0].n,0,'RLS without owner context');}await assert.rejects(restricted.query('CREATE TABLE lifeos_platform.fixture_forbidden(id integer)'),e=>typeof e==='object'&&e!==null&&'code'in e&&e.code==='42501');}finally{restricted.release();}
   await pool.end();reopened=open();await verifyRestrictedPool(reopened as SqlPool);const readback=await new DraftService(new PostgresPlatformRepository(reopened as SqlPool)).get(config.ownerId,'todo',first.entry.id);assert.equal(readback.source.id,first.entry.source.id);assert.equal(readback.revision,1);
   await verifyStorageReviewPersistence(config.databaseURL,config.ownerId);
+  await verifyNamedTodoPersistence(config);
   t.diagnostic('PASS: storage review snapshots, revision history and fresh service readback on restricted PostgreSQL.');
  }finally{if(!pool.ended)await pool.end();if(reopened)await reopened.end();}
 });
 
 function storageReviewIdentity(owner:string,spaceId:string){const hex=createHash('sha256').update(JSON.stringify(['personal-storage-review-v1',owner,spaceId])).digest('hex').slice(0,32).split('');hex[12]='5';hex[16]=((parseInt(hex[16]!,16)&3)|8).toString(16);const value=hex.join('');return`${value.slice(0,8)}-${value.slice(8,12)}-${value.slice(12,16)}-${value.slice(16,20)}-${value.slice(20)}`;}
+
+// Keep the real named-label check inside the existing fixed-count CI case.
+async function verifyNamedTodoPersistence(platform:ReturnType<typeof validateAcceptanceEnvironment>){
+    const pool = acceptancePool(platform.databaseURL);
+    const readerPool = acceptancePool(platform.databaseURL);
+    const owner = platform.ownerId;
+    const caseId = randomUUID();
+    const config = {ownerId:owner, ownerEmail:platform.ownerEmail, spaceId:`synthetic-task-topic-${caseId}`,
+      databaseName:new URL(platform.databaseURL).pathname.slice(1), approval:'personal-manual-v1', baseURL:platform.baseURL,
+      allowedTypes:['todo','topic']} as const;
+    const withPool = (sqlPool: SqlPool) => new PersonalService(new PostgresPlatformRepository(sqlPool,true),config);
+    const guard = async () => {};
+    const fields = {title:'Synthetic atomic topic case', notes:'', dueOn:null, status:'open', personal:{project:null,domain:null,topics:[]}};
+    const body = {spaceId:config.spaceId, confirmed:true, fields};
+    const command = (title: string) => ({...body, expectedRevision:1, topicNames:[title]});
+    const key = (suffix: string) => `synthetic-${caseId}-${suffix}`;
+    const links = (entry: PublicEntry) => (entry.draft as TodoDraft).personal!.topics;
+    const release = Promise.withResolvers<void>();
+    const holdingCatalog = Promise.withResolvers<void>();
+    let writes: Promise<unknown>[] = [];
+
+    try {
+      await verifyRestrictedPool(pool as SqlPool);
+      await verifyRestrictedPool(readerPool as SqlPool);
+      const service = withPool(pool as SqlPool);
+      const reader = withPool(readerPool as SqlPool);
+      const [one,two,three] = await Promise.all(['one','two','three'].map(async name =>
+        (await service.mutate(owner,'todo',null,body,key(name))).entry));
+      const otherSpace = {...config,spaceId:`${config.spaceId}-other`};
+      const other = new PersonalService(new PostgresPlatformRepository(pool as SqlPool,true),otherSpace);
+      const foreign = await other.mutate(owner,'topic',null,{...body,spaceId:otherSpace.spaceId,
+        fields:{title:'Synthetic label',text:'',occurredOn:null,personal:{type:'topic'}}},key('other-space'));
+      const foreignOwner = new PersonalService(new PostgresPlatformRepository(pool as SqlPool,true),
+        {...config,ownerId:'fixture-owner-b',ownerEmail:'other@example.invalid'});
+      const unowned = await foreignOwner.mutate('fixture-owner-b','topic',null,{...body,
+        fields:{title:'Synthetic label',text:'',occurredOn:null,personal:{type:'topic'}}},key('other-owner'));
+      const firstCommand = command('Synthetic label');
+      let checks = 0;
+      const first = service.mutateTodoWithTopicNames(owner,one!.id,firstCommand,key('save-one'),async () => {
+        if (++checks === 3) { holdingCatalog.resolve(); await release.promise; }
+      },'owner-web');
+      writes = [first];
+      await Promise.race([holdingCatalog.promise,first]);
+      const second = service.mutateTodoWithTopicNames(owner,two!.id,command(' synthetic\u00a0label '),key('save-two'),guard,'owner-web');
+      writes.push(second);
+      // Observe the second live client blocked on the first transaction's advisory lock.
+      const deadline = Date.now()+1500;
+      let waiting = false;
+      do {
+        const result = await readerPool.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+          WHERE datname=current_database() AND usename=current_user AND wait_event_type='Lock'
+          AND wait_event='advisory' AND query LIKE 'SELECT pg_advisory_xact_lock(%') AS waiting`);
+        waiting = result.rows[0]?.waiting === true;
+        if (!waiting) await delay(10);
+      } while (!waiting && Date.now()<deadline);
+      assert.equal(waiting,true,'the second different-key command waits for the current space catalog');
+      release.resolve();
+      const [savedOne,savedTwo] = await Promise.all([first,second]);
+      assert.deepEqual(links(savedOne.entry),links(savedTwo.entry));
+      const [link] = links(savedOne.entry);
+      assert.notEqual(link!.id,foreign.entry.id);
+      assert.notEqual(link!.id,unowned.entry.id);
+      assert.deepEqual(await reader.get(owner,'todo',one!.id),savedOne.entry);
+      assert.deepEqual(await reader.get(owner,'todo',two!.id),savedTwo.entry);
+      const topic = await reader.get(owner,'topic',link!.id);
+      assert.equal((topic.draft as InboxDraft).title,'Synthetic label');
+      assert.equal(topic.source.id,link!.sourceId);
+      assert.deepEqual(await service.mutateTodoWithTopicNames(owner,one!.id,firstCommand,key('save-one'),guard,'owner-web'),{...savedOne,duplicate:true});
+
+      const faulty = withPool({connect:async () => {
+        const client = await pool.connect();
+        return {release:() => client.release(), query:async (sql,params) => {
+          if (sql.startsWith('UPDATE lifeos_platform.platform_record') && params?.[1] === three!.id)
+            throw Error('synthetic failure before todo update');
+          return client.query(sql,params);
+        }};
+      }});
+      const failingCommand = command('Rolled back label');
+      await assert.rejects(faulty.mutateTodoWithTopicNames(owner,three!.id,failingCommand,key('save-three'),guard,'owner-web'),/synthetic failure/);
+      assert.deepEqual(await reader.get(owner,'todo',three!.id),three);
+      const topics = (await reader.currentSnapshot(owner)).filter(entry => personalEntryType(entry,config.spaceId) === 'topic');
+      assert.deepEqual(topics,[topic]);
+      const retried = await service.mutateTodoWithTopicNames(owner,three!.id,failingCommand,key('save-three'),guard,'owner-web');
+      assert.equal(retried.duplicate,false);
+      assert.equal(links((await reader.get(owner,'todo',three!.id))).length,1);
+
+      const rename = await service.mutate(owner,'topic',topic.id,{...body,expectedRevision:topic.revision,
+        fields:{title:'Synthetic renamed label',text:'',occurredOn:null,personal:{type:'topic'}}},key('rename-label'),guard);
+      assert.equal(rename.entry.revision,2);
+      assert.deepEqual(await reader.topicRevision(owner,link!.id,link!.sourceId,link!.revision),topic);
+      const missing = (error:unknown) => typeof error==='object'&&error!==null&&'status' in error&&error.status===404;
+      await assert.rejects(reader.topicRevision(owner,foreign.entry.id,foreign.entry.source.id,1),missing);
+      await assert.rejects(reader.topicRevision(owner,unowned.entry.id,unowned.entry.source.id,1),missing);
+      await assert.rejects(reader.topicRevision(owner,topic.id,unowned.entry.source.id,1),missing);
+    } finally {
+      release.resolve();
+      await Promise.allSettled(writes);
+      await Promise.all([pool.end(),readerPool.end()]);
+    }
+}
 // The release workflow pins the number of outer PostgreSQL fixture cases.
 // Keep these assertions mandatory inside the existing restricted-role case.
 async function verifyStorageReviewPersistence(databaseURL:string,ownerId:string){

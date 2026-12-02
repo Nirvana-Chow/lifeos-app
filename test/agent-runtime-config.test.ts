@@ -68,6 +68,25 @@ test('protected startup admits exact optional business modules with a complete A
   }
 });
 
+test('protected startup qualifies named Todo topics only with the explicit Agent and original organization binding',()=>{
+ const flag='LIFEOS_AGENT_NAMED_TODO_TOPICS';
+ const baseline={...platform,...personal,...agent,LIFEOS_PERSONAL_B_CANDIDATE:'project-domain-v1',
+  LIFEOS_PERSONAL_ALLOWED_TYPES:'todo,journal,project,domain,topic',LIFEOS_AGENT_ORGANIZATION:'organization-v1',
+  LIFEOS_AGENT_ALL_BUSINESS_DATA:'all-personal-business-v1'};
+ const supported={...baseline,[flag]:'named-todo-topic-approval-v1'};
+ const approved=validateReviewConfig(supported);
+ const config=readPersonalConfig(approved,readPlatformConfig(approved)!)!;
+ assert.equal(readAgentBusinessModules(approved,config).namedTodoTopics,true);
+ assert.equal(readAgentBusinessModules(baseline,config).namedTodoTopics,undefined);
+ for(const invalid of [
+  {[flag]:'1'},{[flag]:''},{LIFEOS_AGENT_API_ENABLED:undefined},{LIFEOS_AGENT_ORGANIZATION:undefined},
+  {LIFEOS_AGENT_ALL_BUSINESS_DATA:undefined},{LIFEOS_PERSONAL_B_CANDIDATE:undefined,LIFEOS_PERSONAL_ALLOWED_TYPES:'todo,journal'},
+ ])assert.throws(()=>validateReviewConfig({...supported,...invalid}),/^Error: Isolated review configuration unavailable$/);
+ const sink:Record<string,string|undefined>={[flag]:'named-todo-topic-approval-v1'};
+ applyReviewEnvironment(baseline,sink);
+ assert.equal(sink[flag],undefined);
+});
+
 test('protected startup accepts only the exact Agent cooking logs opt-out, independently of web cooking',()=>{
   const flag='LIFEOS_AGENT_COOKING_LOGS';
   const binding={...platform,...personal,...agent,LIFEOS_AGENT_ALL_BUSINESS_DATA:'all-personal-business-v1',

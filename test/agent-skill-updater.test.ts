@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {createHash} from 'node:crypto';
 import {buildSkillRelease} from '../src/agent-api/skill-update-channel.ts';
+import {skill2026120201ArchiveBase64,skill2026120201ManifestBase64,skill2026120201ManifestSha256} from '../src/agent-api/skill-release-2026120201.generated.ts';
 import {updateSkillBeforeUse,withUpdatedLifeOSSkill} from '../src/agent-api/skill-updater.ts';
 const origin='https://lifeos.nirvanachow.com';
 const manifestURL=origin+'/api/platform/agent-skill/manifest';
@@ -87,6 +88,27 @@ test('monotonic high-water rejects rollback and same-sequence substitution; loca
   await writeFile(join(f.skillDirectory,'SKILL.md'),'user local edit');
   await assert.rejects(updateSkillBeforeUse(f.options),/local.*modified/);
   assert.equal(await readFile(join(f.skillDirectory,'SKILL.md'),'utf8'),'user local edit');
+});
+
+test('upgrading the published Skill keeps its exact previous manifest and rejects a later downgrade',async t=>{
+  const f=await fixture(t);
+  const previous=Buffer.from(skill2026120201ManifestBase64,'base64');
+  assert.equal(hash(previous),skill2026120201ManifestSha256);
+  assert.equal(hash(previous),'52a0beb0a6c86ce016893ac9b69c60bddec2d389d675af2975b57ae24d6e4cd0');
+  f.setManifest(previous);
+  f.setArchive(Buffer.from(skill2026120201ArchiveBase64,'base64'));
+  assert.equal((await updateSkillBeforeUse(f.options)).releaseSequence,2026120201);
+
+  const latest=buildSkillRelease();
+  f.setManifest(latest.manifestBytes);
+  f.setArchive(latest.archive);
+  assert.equal((await updateSkillBeforeUse(f.options)).releaseSequence,2026120301);
+  const current=await readlink(f.skillDirectory);
+  assert.match(await readFile(join(f.skillDirectory,'SKILL.md'),'utf8'),/for named Todo writes/);
+  assert.equal(await readFile(join(f.skillDirectory,'references','local-runtime.md'),'utf8'),'Preserve legacy reader');
+  f.setManifest(previous);
+  await assert.rejects(updateSkillBeforeUse(f.options),/rollback/);
+  assert.equal(await readlink(f.skillDirectory),current);
 });
 
 test('failed trusted host validation rolls back the active pointer and keeps original docs recoverable',async t=>{

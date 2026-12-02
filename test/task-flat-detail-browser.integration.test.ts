@@ -69,6 +69,7 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    repository.readCurrentSnapshot=async verifiedOwner=>structuredClone([...repository.rows.values()].filter(row=>row.ownerId===verifiedOwner));
    let writable=true;
    let dropBatchResponse=false,batchAttempts=0;
+   let dropNamedResponse=false;
    const make=(type:PersonalType,fields:object,key:string)=>new PersonalService(repository,config).mutate(ownerId,type,null,{spaceId,confirmed:true,fields},key);
    const reference=(entry:PublicEntry)=>({id:entry.id,sourceId:entry.source.id,revision:entry.revision});
    const domain=reference((await make('domain',{title:'合成旧领域',text:'',occurredOn:null,personal:{type:'domain'}},'flat-fixture-domain')).entry);
@@ -91,7 +92,7 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    const runtime=createPersonalPlatformHandler({repository,config,storageVerified:true,assertWritable:async()=>{
     if(!writable)throw Error('Synthetic permission closes writes');
    },sessions:{read:async headers=>hasSession(headers)?{userId:ownerId,email:owner.email}:null}});
-   const requests:{method:string;path:string;body:unknown;key:string|null}[]=[],errors:string[]=[];
+   const requests:{method:string;path:string;search:string;body:unknown;key:string|null}[]=[],errors:string[]=[];
    page.on('pageerror',error=>errors.push(error.message));
    const rootPath='/api/platform/personal/';
    await page.route('**/api/platform/**',async route=>{
@@ -99,8 +100,21 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
     assert.equal(url.origin,origin);
     const headers=new Headers(await request.allHeaders());headers.set('host',url.host);
     const body=request.postData()??undefined;
-    requests.push({method,path:url.pathname,body:body?JSON.parse(body):null,key:headers.get('idempotency-key')});
+    requests.push({method,path:url.pathname,search:url.search,body:body?JSON.parse(body):null,key:headers.get('idempotency-key')});
     const reply=await runtime(new Request(url,{method,headers,body}));
+    if(dropNamedResponse&&method==='POST'&&url.pathname===rootPath+'todo'){
+     dropNamedResponse=false;
+     assert.equal(reply.status,201);
+     const {reference}= (await reply.json()).topicNamesReceipt.labels[0];
+     // Simulate a later authorized rename while this tab still has an unknown result.
+     const renamed=await runtime(new Request(new URL(rootPath+'topic/'+reference.id,origin),{
+      method:'PATCH',headers:{host:url.host,cookie:sessionCookie+'=owner',origin,'content-type':'application/json','idempotency-key':'flat-named-rename'},
+      body:JSON.stringify({spaceId,confirmed:true,expectedRevision:reference.revision,
+       fields:{title:'Synthetic 已改名标签',text:'',occurredOn:null,personal:{type:'topic'}}}),
+     }));
+     assert.equal(renamed.status,200);
+     return route.abort();
+    }
     if(dropBatchResponse&&method==='PATCH'&&headers.get('idempotency-key')?.startsWith('todo-status-batch-')&&++batchAttempts===2){
      assert.equal(reply.status,200);
      await reply.text();
@@ -202,7 +216,9 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    await chooser.selectOption(nextProject.id);
    await expect(detail.getByText('原有领域 合成旧领域',{exact:true})).toBeVisible();
    await detail.getByText('标签（可选）',{exact:false}).click();
-   await detail.getByRole('checkbox',{name:'合成新标签',exact:true}).check();
+   await detail.getByRole('textbox',{name:'输入标签名称',exact:true}).fill('　合成新标签　');
+   await detail.getByRole('button',{name:'加入已有标签：合成新标签',exact:true}).click();
+   await expect(detail.getByRole('checkbox',{name:'合成新标签',exact:true})).toBeChecked();
    assert.equal(writes().length,0);
    await detail.getByRole('button',{name:'保存待办',exact:true}).click();
    await expect(detail).toHaveCount(0);
@@ -432,6 +448,46 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
     await expect(page).toHaveURL(origin+'/personal?page=tasks');
     await expect(search).toHaveValue('');
    }
+   const sameTitle='合成历史同名';
+   await make('topic',{title:sameTitle,text:'',occurredOn:null,personal:{type:'topic'}},'flat-named-older-first');
+   const chosen=reference((await make('topic',{title:sameTitle,text:'',occurredOn:null,personal:{type:'topic'}},'flat-named-older-second')).entry);
+   const beforeNamed=writes().length;
+   await page.goto(origin+'/personal?page=tasks&create=todo',{waitUntil:'domcontentloaded'});
+   const namedForm=page.getByRole('dialog',{name:'新建待办',exact:true});
+   await namedForm.getByLabel('标题',{exact:true}).fill('合成单位新待办');
+   await namedForm.getByText('标签（可选）',{exact:true}).click();
+   const label=namedForm.getByRole('textbox',{name:'输入标签名称',exact:true});
+   await label.fill(sameTitle);
+   await expect(namedForm.getByText('有多个同名标签，请明确选择。',{exact:true})).toBeVisible();
+   await namedForm.getByRole('button',{name:'选用 '+sameTitle+' · '+chosen.id,exact:true}).click();
+   await label.fill(' Synthetic   新标签 ');
+   await namedForm.getByRole('button',{name:'加入新标签草稿',exact:true}).click();
+   await expect(namedForm.getByText('待新建：Synthetic 新标签',{exact:true})).toBeVisible();
+   await label.fill('synthetic 新标签');
+   await namedForm.getByRole('button',{name:'此名称已加入草稿',exact:true}).click();
+   assert.equal(writes().length,beforeNamed);
+   dropNamedResponse=true;
+   await namedForm.getByRole('button',{name:'保存待办',exact:true}).click();
+   await namedForm.getByRole('button',{name:'重试同一请求',exact:true}).click();
+   await expect(namedForm).toHaveCount(0);
+   const [namedSave,namedRetry]=writes().slice(beforeNamed);
+   assert.ok(namedSave.key);
+   assert.equal(namedRetry.key,namedSave.key);
+   assert.deepEqual(namedRetry.body,namedSave.body);
+   assert.deepEqual((namedSave.body as {topicNames:string[]}).topicNames,['Synthetic 新标签']);
+   const namedTodo=[...repository.rows.values()].find(row=>'title'in row.draft&&row.draft.title==='合成单位新待办');
+   assert.ok(namedTodo);
+   const savedNamed=(await read('todo/'+namedTodo.id)).entry;
+   assert.equal(savedNamed.revision,1);
+   assert.deepEqual(savedNamed.draft.personal.topics[0],chosen);
+   const namedTopic=savedNamed.draft.personal.topics[1];
+   const currentTopic=(await read('topic/'+namedTopic.id)).entry;
+   assert.equal(currentTopic.revision,2);
+   assert.equal(currentTopic.draft.title,'Synthetic 已改名标签');
+   assert.ok(requests.some(call=>call.method==='GET'&&call.path===rootPath+'topic/'+namedTopic.id));
+   assert.ok(requests.some(call=>call.method==='GET'&&call.path===rootPath+'topic/'+namedTopic.id+'/history'&&
+    call.search==='?revision=1&sourceId='+namedTopic.sourceId));
+   assert.equal(writes().length,beforeNamed+2);
    assert.deepEqual(errors,[]);
    console.log('TASK_FLAT_DETAIL_PASS '+JSON.stringify({width,scroll:before,shell:true,inlineDraft:true,manualWrites:writes().length,readonly:true}));
    await page.close();

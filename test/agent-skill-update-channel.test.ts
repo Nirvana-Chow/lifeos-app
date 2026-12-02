@@ -102,10 +102,23 @@ test('release advances beyond the previous published source sequence',()=>{
   assert.ok(Number.isSafeInteger(manifest.releaseSequence)&&manifest.releaseSequence>2026111404);
 });
 
-test('the media compatibility and write releases share a fixed Skill package',()=>{
+test('the current Skill declares the discoverable named Todo operations in a new release',()=>{
  const release=buildSkillRelease();
  const manifest=JSON.parse(release.manifestBytes.toString());
- assert.equal(manifest.releaseSequence,2026120201);
- assert.equal(manifest.releaseId,'sha256:fee05b2c081dbdbbfd6478b875adbd21e53491d55d1cb800a5415fbcdcba3bdc');
- assert.equal(release.manifestSha256,'52a0beb0a6c86ce016893ac9b69c60bddec2d389d675af2975b57ae24d6e4cd0');
+ assert.equal(manifest.releaseSequence,2026120301);
+ const {documents}=verifySkillRelease(release.manifestBytes,release.archive,options(release.manifestSha256));
+ assert.match(documents['SKILL.md'],/current v2 capability discovery.*named Todo/i);
+ assert.match(documents['references/operations.md'],/createTodoWithTopicNames.*POST.*\/v1\/todos\/named-topics/);
+ assert.match(documents['references/operations.md'],/updateTodoWithTopicNames.*PATCH.*\/v1\/todos\/\{id\}\/named-topics/);
+});
+
+test('the published 2026120201 archive remains downloadable at its exact immutable address',async()=>{
+ const {GET}=await import('../app/api/platform/agent-skill/releases/[digest]/route.ts');
+ const digest='fee05b2c081dbdbbfd6478b875adbd21e53491d55d1cb800a5415fbcdcba3bdc';
+ const filename=digest+'.tar.gz';
+ const url='https://lifeos.nirvanachow.com/api/platform/agent-skill/releases/'+filename;
+ const response=await GET(new Request(url),{params:Promise.resolve({digest:filename})});
+ assert.equal(response.status,200);
+ assert.equal(response.headers.get('cache-control'),'public, max-age=31536000, immutable');
+ assert.equal(sha(new Uint8Array(await response.arrayBuffer())),digest);
 });

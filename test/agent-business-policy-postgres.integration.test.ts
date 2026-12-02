@@ -6,12 +6,14 @@ import {mkdtemp,readFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
 import {randomUUID,createHmac} from 'node:crypto';
-import {Pool} from 'pg';
+import {Pool,type PoolClient} from 'pg';
 import {readBusinessPolicyCatalog} from '../src/agent-api/business-policy-postgres.ts';
 import {readCurrentAgentGrant} from '../src/agent-api/runtime.ts';
 import {agentOperations} from '../src/agent-api/capabilities.ts';
 import {createPostgresKeyIssuer,readKeyIssuerConfig} from '../src/agent-api/key-issuer.ts';
 import {createAgentHandler} from '../src/agent-api/http.ts';
+import {createNamedTodoTopicApprovalReader} from '../src/agent-api/named-todo-topics-postgres.ts';
+import {namedTodoTopicDependencies,namedTodoTopicScopes,type NamedTodoTopicApproval,type NamedTodoTopicOperation} from '../src/agent-api/named-todo-topics.ts';
 import {PostgresPlatformRepository,type SqlPool} from '../src/platform/postgres.ts';
 import {prepareBusinessPolicyCI,policyCIPassword} from './helpers/business-policy-stage-pg.ts';
 import {tmpdir} from 'node:os';
@@ -143,6 +145,9 @@ test('OPT-IN fresh synthetic PostgreSQL all-business-policy qualification',{
    assert.equal(await fence(all,policy,['todo:read'],'foreign-owner'),false);assert.equal(await fence(all,policy,['todo:read'],owner,'foreign-space'),false);
    for(const role of [manager,verifier,runtime]){await assert.rejects(role.query('UPDATE lifeos_agent.business_policy_control SET enabled=true'),{code:'42501'});await assert.rejects(role.query('UPDATE lifeos_agent.apikey SET metadata=\'{}\' WHERE id=$1',[all]),{code:'42501'});}
    await admin.query('UPDATE lifeos_agent.apikey SET enabled=false WHERE id=$1',[all]);assert.equal(await fence(all,policy),false);await admin.query('UPDATE lifeos_agent.apikey SET enabled=true,"expiresAt"=clock_timestamp()-interval \'1 second\' WHERE id=$1',[all]);assert.equal(await fence(all,policy),false);
+   const scopedPermissions={todo:['read','write'],organization:['read','write']};
+   const grant=await seed();await cas(grant,await digest(grant),policy,session,scopedPermissions);
+   await verifyNamedTodoTopicApproval({admin,manager,verifier,runtime,owner,space,grant,legacyDigest:()=>digest(legacy)});
   });
   for(const leader of ['fence','revoke','remove-policy'] as const)await t.test(`authorization row serializes ${leader} against a pending write fence`,async()=>{
    const id=await seed();await cas(id,await digest(id),policy);
@@ -280,3 +285,168 @@ test('OPT-IN fresh synthetic PostgreSQL all-business-policy qualification',{
   await Promise.all(pools.map(pool=>pool.end()));if(!ci)execFileSync(join(bin!,'pg_ctl'),['-D',data,'-m','immediate','-w','stop'],{stdio:'pipe'});
  }
 });
+
+// Run within the existing restricted-policy leaf to preserve the fixed CI case count.
+async function verifyNamedTodoTopicApproval({admin,manager,verifier,runtime,owner,space,grant,legacyDigest}:{
+ admin:Pool;manager:Pool;verifier:Pool;runtime:Pool;owner:string;space:string;grant:string;legacyDigest:()=>Promise<string>;
+}){
+ const modules={organization:true,classification:false,businessDataPolicy:true};
+ const create='createTodoWithTopicNames',update='updateTodoWithTopicNames';
+ const claims=(operationId:NamedTodoTopicOperation)=>({grantId:grant,ownerId:owner,spaceId:space,operationId,
+  requiredScopes:namedTodoTopicScopes,requiredOperations:namedTodoTopicDependencies[operationId]});
+ const reader=createNamedTodoTopicApprovalReader(verifier as SqlPool,runtime as SqlPool,'lifeos_platform_test_local');
+ const catalog=await readBusinessPolicyCatalog(verifier),oldDigest=await legacyDigest();
+ assert.equal(await reader.ready(),false);
+ const migration=await admin.connect();
+ try{
+  await migration.query(`SELECT set_config('lifeos.agent_expected_database','lifeos_platform_test_local',false),
+   set_config('lifeos.agent_expected_owner',$1,false),set_config('lifeos.agent_expected_space',$2,false),
+   set_config('lifeos.named_todo_topic_approval_migration','named-todo-topic-approval-v1',false)`,[owner,space]);
+  await migration.query(await readFile('db/0030_named_todo_topic_approval.proposed.sql','utf8'));
+ }finally{migration.release(true);}
+ assert.equal(await reader.ready(),true);
+ assert.deepEqual(await readBusinessPolicyCatalog(verifier),catalog,'the old reader recognizes the unchanged operation catalog');
+ assert.equal(await legacyDigest(),oldDigest);
+ assert.equal(await reader.readApproval(claims(create)),null,'the migration creates no approval');
+ const approve=(operationId:NamedTodoTopicOperation)=>admin.query(`INSERT INTO lifeos_agent.named_todo_topic_approval
+   (grant_id,owner_id,space_id,operation_id,revision,approved) VALUES($1,$2,$3,$4,1,true)
+   ON CONFLICT(grant_id,owner_id,space_id,operation_id)
+   DO UPDATE SET approved=true,revision=lifeos_agent.named_todo_topic_approval.revision+1`,[grant,owner,space,operationId]);
+ await approve(create);
+ await approve(update);
+ assert.equal(await reader.readApproval({...claims(create),spaceId:'foreign-space'}),null);
+ assert.equal(await reader.readApproval({...claims(create),ownerId:'foreign-owner'}),null);
+ assert.equal(await reader.readApproval({...claims(create),grantId:randomUUID()}),null);
+ for(const role of [runtime,verifier,manager]){
+  await assert.rejects(role.query('SELECT revision FROM lifeos_agent.named_todo_topic_approval'),{code:'42501'});
+  await assert.rejects(role.query('UPDATE lifeos_agent.named_todo_topic_approval SET approved=true'),{code:'42501'});
+ }
+ await assert.rejects(runtime.query('SELECT lifeos_agent.read_named_todo_topic_approval($1,$2,$3,$4)',[grant,owner,space,create]),{code:'42501'});
+ await assert.rejects(verifier.query('SELECT lifeos_agent.assert_named_todo_topic_approval($1,$2,$3,$4,$5,$6,$7)',
+  [grant,owner,space,create,1,namedTodoTopicScopes,namedTodoTopicDependencies[create]]),{code:'42501'});
+ const directFence=(client:PoolClient,approval:NamedTodoTopicApproval)=>
+  client.query('SELECT lifeos_agent.assert_named_todo_topic_approval($1,$2,$3,$4,$5,$6,$7) AS allowed',
+   [approval.grantId,approval.ownerId,approval.spaceId,approval.operationId,approval.revision,approval.requiredScopes,approval.requiredOperations]);
+ const blocked=async(waiter:number,holder:number)=>{
+  const deadline=Date.now()+3000;
+  do{
+   if((await admin.query('SELECT $2::int=ANY(pg_blocking_pids($1)) AS blocked',[waiter,holder])).rows[0].blocked)return;
+   await new Promise(resolve=>setTimeout(resolve,5));
+  }while(Date.now()<deadline);
+  assert.fail('Expected the policy, grant or approval row to block the second PostgreSQL client');
+ };
+ const operations=[
+  {operation:create,updateRow:"UPDATE lifeos_agent.business_policy_operation SET enabled=false WHERE operation_id='createOrganization'",
+   restore:"UPDATE lifeos_agent.business_policy_operation SET enabled=true WHERE operation_id='createOrganization'"},
+  {operation:create,updateRow:"UPDATE lifeos_agent.business_policy_operation SET enabled=false WHERE operation_id='createTodo'",
+   restore:"UPDATE lifeos_agent.business_policy_operation SET enabled=true WHERE operation_id='createTodo'"},
+  {operation:update,updateRow:"UPDATE lifeos_agent.business_policy_operation SET enabled=false WHERE operation_id='updateTodo'",
+   restore:"UPDATE lifeos_agent.business_policy_operation SET enabled=true WHERE operation_id='updateTodo'"},
+  {operation:create,updateRow:'UPDATE lifeos_agent.business_policy_control SET enabled=false',
+   restore:'UPDATE lifeos_agent.business_policy_control SET enabled=true'},
+  {operation:create,updateRow:`UPDATE lifeos_agent.apikey SET permissions='{"todo":["read","write"]}' WHERE id=$1`,
+   restore:`UPDATE lifeos_agent.apikey SET permissions='{"todo":["read","write"],"organization":["read","write"]}' WHERE id=$1`,args:[grant]},
+  {operation:create,updateRow:`UPDATE lifeos_agent.named_todo_topic_approval SET approved=false,revision=revision+1
+    WHERE grant_id=$1 AND owner_id=$2 AND space_id=$3 AND operation_id=$4`,args:[grant,owner,space,create]},
+ ] as const;
+ for(const {operation,updateRow,...row}of operations){
+  const args='args'in row?[...row.args]:[];
+  for(const changeFirst of [true,false]){
+   const approval=await reader.readApproval(claims(operation));
+   assert.ok(approval);
+   const writer=await runtime.connect(),changer=await admin.connect();
+   let pending:Promise<unknown>|undefined;
+   try{
+    await writer.query('BEGIN');await changer.query('BEGIN');
+    await writer.query("SELECT set_config('lifeos.owner_id',$1,true)",[owner]);
+    const writerPid=(await writer.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    const changerPid=(await changer.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    if(changeFirst){
+     await changer.query(updateRow,args);
+     const check=directFence(writer,approval);
+     pending=check;
+     void pending.catch(()=>undefined);
+     await blocked(writerPid,changerPid);
+     await changer.query('COMMIT');
+     assert.equal((await check).rows[0].allowed,false,operation);
+     await writer.query('ROLLBACK');
+    }else{
+     assert.equal((await directFence(writer,approval)).rows[0].allowed,true,operation);
+     pending=changer.query(updateRow,args);
+     void pending.catch(()=>undefined);
+     await blocked(changerPid,writerPid);
+     await writer.query('COMMIT');
+     await pending;await changer.query('COMMIT');
+    }
+    assert.equal(await reader.readApproval(claims(operation)),null);
+   }finally{
+    // Unblock either lock holder before draining an assertion's interrupted run.
+    if(changeFirst)await changer.query('ROLLBACK');else await writer.query('ROLLBACK');
+    await pending?.catch(()=>undefined);
+    if(changeFirst)await writer.query('ROLLBACK');else await changer.query('ROLLBACK');
+    writer.release();changer.release();
+    if('restore'in row)await admin.query(row.restore,args);else await approve(operation);
+   }
+  }
+ }
+ assert.equal((await readBusinessPolicyCatalog(verifier)).operations.some(row=>row.id===create||row.id===update),false);
+ const repository=new PostgresPlatformRepository(runtime as SqlPool,true,true,modules,false,false,true);
+ const originalRepository=new PostgresPlatformRepository(runtime as SqlPool,true,true,modules);
+ const approval=await reader.readApproval(claims(create));assert.ok(approval);
+ assert.equal(await originalRepository.transaction(owner,randomUUID(),async tx=>tx.lockNamedTodoTopicApproval!==undefined),false);
+ assert.equal(await repository.transaction(owner,randomUUID(),async tx=>tx.lockNamedTodoTopicApproval!(approval)),true);
+ await approve(create);
+ assert.equal(await repository.transaction(owner,randomUUID(),async tx=>tx.lockNamedTodoTopicApproval!(approval)),false);
+ const personal={ownerId:owner,ownerEmail:'policy@example.test',spaceId:space,baseURL:'https://policy.example.test',
+  databaseName:'lifeos_platform_test_local',approval:'personal-manual-v1',allowedTypes:['todo','topic']} as const;
+ const resolver=async()=>{
+  const current=await readBusinessPolicyCatalog(verifier);
+  return {ownerId:owner,spaceId:space,policyEnabled:current.enabled,registry:agentOperations,
+   operationAvailable:(id:string)=>current.operations.some(row=>row.id===id&&row.enabled)};
+ };
+ let closeOrganization=false;
+ const handler=createAgentHandler({enabled:true,config:personal,modules,repository,fenceWrites:true,namedTodoTopics:reader,
+  verify:async()=>readCurrentAgentGrant(verifier,grant,resolver),readCurrentGrant:id=>readCurrentAgentGrant(verifier,id,resolver),
+  operationAvailable:async id=>(await resolver()).operationAvailable(id),assertWritable:async()=>{
+   if(closeOrganization){
+    closeOrganization=false;
+    await admin.query("UPDATE lifeos_agent.business_policy_operation SET enabled=false WHERE operation_id='createOrganization'");
+   }
+  }});
+ const send=(path:string,method:string,body:unknown,key:string)=>handler(new Request(personal.baseURL+path,{
+  method,headers:{host:'policy.example.test',authorization:'Bearer synthetic-pg-named-topic',...(key?{'idempotency-key':key}:{}),
+   ...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),
+ }));
+ const input={confirmed:true,fields:{title:'Synthetic named SQL Todo',notes:'',dueOn:null,status:'open',
+  personal:{project:null,domain:null,topics:[]}},topicNames:['Synthetic named SQL label']};
+ const namedPath='/v1/todos/named-topics',commandKey=randomUUID();
+ const records=async()=> (await admin.query('SELECT count(*)::int AS n FROM lifeos_platform.platform_record WHERE owner_id=$1',[owner])).rows[0].n as number;
+ const before=await records();
+ closeOrganization=true;
+ try{
+  const denied=await send(namedPath,'POST',input,commandKey);
+  assert.equal(denied.status,403);
+  assert.deepEqual(await denied.json(),{error:'WRITE_GRANT_REVOKED'});
+  assert.equal(await records(),before);
+  assert.equal((await admin.query('SELECT command_key FROM lifeos_platform.platform_command WHERE owner_id=$1 AND command_key=$2',[owner,commandKey])).rowCount,0);
+ }finally{await admin.query("UPDATE lifeos_agent.business_policy_operation SET enabled=true WHERE operation_id='createOrganization'");}
+ const saved=await send(namedPath,'POST',input,commandKey);
+ assert.equal(saved.status,201);
+ const receipt=await saved.json();
+ const replay=await send(namedPath,'POST',input,commandKey);
+ assert.equal(replay.status,200);
+ assert.deepEqual(await replay.json(),{...receipt,duplicate:true});
+ assert.equal(await records(),before+2);
+ const todo=await send('/v1/todos/'+receipt.entry.id,'GET',undefined,'');
+ assert.equal(todo.status,200);assert.deepEqual(await todo.json(),receipt.entry);
+ const label=receipt.topicNamesReceipt.labels[0].reference;
+ const topic=await send('/v1/organization/topic/'+label.id,'GET',undefined,'');
+ assert.equal(topic.status,200);assert.equal((await topic.json()).sourceId,label.sourceId);
+ await admin.query('GRANT EXECUTE ON FUNCTION lifeos_agent.read_named_todo_topic_approval(text,text,text,text) TO PUBLIC');
+ try{assert.equal(await reader.ready(),false);assert.equal(await reader.readApproval(claims(create)),null);}
+ finally{await admin.query('REVOKE EXECUTE ON FUNCTION lifeos_agent.read_named_todo_topic_approval(text,text,text,text) FROM PUBLIC');}
+ await admin.query("UPDATE lifeos_agent.apikey SET \"expiresAt\"=clock_timestamp()-interval '1 second' WHERE id=$1",[grant]);
+ assert.equal((await manager.query('DELETE FROM lifeos_agent.apikey WHERE id=$1',[grant])).rowCount,1);
+ assert.equal((await admin.query('SELECT count(*)::int AS n FROM lifeos_agent.named_todo_topic_approval')).rows[0].n,0);
+ assert.deepEqual(await readBusinessPolicyCatalog(verifier),catalog);
+}

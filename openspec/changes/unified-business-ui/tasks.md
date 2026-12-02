@@ -310,6 +310,12 @@ Continue the approved batch attribute request in [Issue #5](https://github.com/N
 
 Extend the existing batch status picker to the statuses available in the ordinary Todo editor. Preview and confirm one destination for the exact selected records and revisions. Preserve the frozen destination and original request across interruption. Continue older stored batches with their original in-progress destination, and preserve confirmed rows and unattempted rows when recovering a single unknown result.
 
+### Save Todo labels by name (LO-TASK-001)
+
+Continue [Issue #5](https://github.com/Nirvana-Chow/lifeos-app/issues/5) under the existing 1.2/3.1/3.2. Resolve confirmed names within the current owner's space. Reuse a unique matching label and require an exact reference when historical labels are ambiguous. Create any missing labels in the same transaction as the Todo and its receipt. Recover an already submitted command by its original key and verify the recorded label revision independently even after unrelated history or later edits.
+
+The paired direct Agent operations require current v2 discovery, the original Todo and organization scopes, and approval of that exact credential and operation. Verify both orders of concurrent revocation and the same-transaction boundary before receipt lookup. The versioned Skill describes only the approved discovered routes and preserves the previous public archive by its exact content address. Validate real PostgreSQL qualification, deployed discovery and owner experience separately. Production activation remains subject to the existing approval and release gates.
+
 ### Return from an existing Todo project link (LO-UI-001 / LO-TASK-001)
 
 Continue the existing detail navigation under [Issue #5](https://github.com/Nirvana-Chow/lifeos-app/issues/5) and [Issue #7](https://github.com/Nirvana-Chow/lifeos-app/issues/7). From a Todo with a verified existing project association, open that exact project and return to the original Todo view. Preserve the current search and filters within the same workspace and restore focus to the original Todo when it remains visible to the same owner and space. Direct project links keep their usual entry. Reloading without an in-memory origin returns to the default Todo view. Retain draft and uncertain-save navigation guards, and verify desktop and phone without writes or new persisted navigation state. Production and owner verification remain open.

@@ -120,7 +120,7 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
   else if(!editor?.singleCreate)queueMicrotask(restoreFocus);
   setEditor(null);
  };
- const save=async(task:TaskIdentity|null,fields:PersonalEditorFields)=>{if(!commandStorage.current)return null;const saved=await controller.current?.saveTask(task,fields)??null;if(saved){cellDrafts.confirm(saved);editor?.onSaved?.();}return saved;};
+ const save=async(task:TaskIdentity|null,fields:PersonalEditorFields,topicNames?:readonly string[])=>{if(!commandStorage.current)return null;const saved=await controller.current?.saveTask(task,fields,topicNames)??null;if(saved){cellDrafts.confirm(saved);editor?.onSaved?.();}return saved;};
  const retry=async()=>{const saved=await controller.current?.retry()??null;if(saved){cellDrafts.confirm(saved);editor?.onSaved?.();}return saved;};
  const getTaskFields=(task:TaskIdentity)=>{
   const host=controller.current,current=host?.getSnapshot();
@@ -134,6 +134,8 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
   initialFields={editor.initialFields} inPlaceDetail={editor.inPlaceDetail} LabelSuggestionAction={LabelSuggestionAction}
   relations={concealed?{}:controller.current?.getRelationOptions()??{}}
   writable={snapshot.access.writable===true} saving={snapshot.saving} uncertain={snapshot.uncertain}
+  canCreateTopic={snapshot.access.allowedTypes?.includes('topic')===true}
+  onRefreshTopics={()=>void controller.current?.refresh(initialTaskId)}
   error={snapshot.mutationError} onSave={save} onClose={close} onRetry={retry}
   onStopWaiting={()=>controller.current?.cancel()}
   onBatch={editor.singleCreate?undefined:()=>{const binding=controller.current?.getEditorBinding();if(binding){setEditor(null);setBatchBinding(binding);}}}

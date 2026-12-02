@@ -29,6 +29,7 @@ import {agentVerifierRole, readAgentRuntimeConfig, readAgentBusinessModules,type
 import {decodeAgentPermissions} from './scopes.ts';
 import {resolveBusinessPolicyGrant,type PolicyResolutionOptions,type PolicyGrantRow} from './business-policy.ts';
 import {readBusinessPolicyCatalog} from './business-policy-postgres.ts';
+import {createNamedTodoTopicApprovalReader} from './named-todo-topics-postgres.ts';
 import {createAgentHandler} from './http.ts';
 import {organizationTypes} from './organization.ts';
 import {agentOperations,agentCapabilityOperations} from './capabilities.ts';
@@ -225,7 +226,9 @@ async function initialize(platform: PlatformConfig, personal: PersonalConfig, co
     const eventReady=async()=>{await verifyRequirementEventReadiness(business);};
     const openEventNotifications=singleRequirementNotifications(async()=>{await eventReady();notifications??=new Pool({...limits,max:1,connectionString:platform.databaseURL,options:'-c search_path=pg_catalog,lifeos_platform'});return openRequirementNotifications(notifications as SqlPool);});
     const eventService=modules.requirementEvents?new RequirementEventService(new PostgresRequirementEventStore(business as SqlPool,true)):undefined;
-    const repository=new PostgresPlatformRepository(business as SqlPool,true,true,modules,modules.requirementEvents===true,personal.recipeSelectionEnabled===true&&modules.recipeSelection===true);
+    const repository=new PostgresPlatformRepository(business as SqlPool,true,true,modules,modules.requirementEvents===true,
+      personal.recipeSelectionEnabled===true&&modules.recipeSelection===true,modules.namedTodoTopics===true);
+    const namedApproval=modules.namedTodoTopics?createNamedTodoTopicApprovalReader(verifier as SqlPool,business as SqlPool,personal.databaseName):undefined;
     let fileHandoff:FileHandoffRuntime|undefined;
     if(modules.fileHandoff)try{const fileConfig=readFileHandoffConfig(process.env);if(fileConfig)fileHandoff=await createFileHandoffRuntime(business as SqlPool,personal,fileConfig,modules.businessDataPolicy,async()=>requirePersonalBusinessWrite(personal,process.env.LIFEOS_REVIEW_GIT_SHA??''));}catch{/* Optional file readiness never substitutes for legacy business authority. */}
     const classificationReady=async()=>{await verifyAgentBusinessReadiness(business);await verifyClassificationPool(business as SqlPool);};
@@ -253,6 +256,14 @@ async function initialize(platform: PlatformConfig, personal: PersonalConfig, co
           assertLearningWriteFence(client,binding,grant.grantId,operation,scopes)))}}:{}),
       ...(eventService?{requirementEvents:{service:eventService,ready:async()=>{try{await eventReady();return true;}catch{return false;}},openNotifications:openEventNotifications}}:{}),
       ...(modules.recipeSelection?{recipeSelectionReady:()=>recipeSelectionFenceReady(business)}:{}),
+      ...(namedApproval?{namedTodoTopics:{
+        readApproval:namedApproval.readApproval,
+        ready:async()=>{
+          if(!readAgentBusinessModules(process.env,personal).namedTodoTopics)return false;
+          await verifyAgentRequirementsReadiness(business);
+          return namedApproval.ready();
+        },
+      }}:{}),
       modules,
       fenceWrites: true,
       mountPath: '/api/platform/agent',

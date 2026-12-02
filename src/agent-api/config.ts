@@ -5,6 +5,7 @@ import {isHTTPSOrigin, type PlatformConfig} from '../platform/config.ts';
 import type {PersonalConfig} from '../personal-candidate/config.ts';
 import {readBusinessOAuthConfig} from '../business-mcp-oauth/boundary.ts';
 import {fileHandoffRuntimeKeys,readFileHandoffConfig} from '../file-handoff/config.ts';
+import {organizationTypes} from './organization.ts';
 
 const businessOAuthRuntimeKeys=['LIFEOS_BUSINESS_MCP_OAUTH','LIFEOS_BUSINESS_MCP_GRANT_ID','LIFEOS_BUSINESS_MCP_SCOPES'] as const;
 
@@ -16,6 +17,7 @@ export const agentRuntimeKeys = [
   'LIFEOS_AGENT_REQUIREMENTS',
   'LIFEOS_AGENT_CLASSIFICATION',
   'LIFEOS_AGENT_ALL_BUSINESS_DATA',
+  'LIFEOS_AGENT_NAMED_TODO_TOPICS',
   'LIFEOS_AGENT_PERSONAL_RECORDS',
   'LIFEOS_AGENT_COOKING_LOGS',
   'LIFEOS_AGENT_ARTICLE',
@@ -76,7 +78,7 @@ export function readAgentRuntimeConfig(
   return Object.freeze({databaseURL, secret});
 }
 
-export type AgentModules = Readonly<{organization:boolean;classification:boolean;requirements?:boolean;businessDataPolicy?:boolean;personalRecords?:boolean;cookingLogsDisabled?:true;article?:boolean;recipeSelection?:boolean;learning?:boolean;storageReview?:boolean;requirementEvents?:boolean;fileHandoff?:boolean}>;
+export type AgentModules = Readonly<{organization:boolean;classification:boolean;requirements?:boolean;businessDataPolicy?:boolean;namedTodoTopics?:true;personalRecords?:boolean;cookingLogsDisabled?:true;article?:boolean;recipeSelection?:boolean;learning?:boolean;storageReview?:boolean;requirementEvents?:boolean;fileHandoff?:boolean}>;
 export function readAgentBusinessModules(env: Record<string,string|undefined>, personal: PersonalConfig|null): AgentModules {
   const files=readFileHandoffConfig(env);if(files&&(!personal||personal.requirementsEnabled!==true||env.LIFEOS_AGENT_REQUIREMENTS!=='requirements-v1'))throw Error('Agent file configuration unavailable');
   const events=env.LIFEOS_AGENT_REQUIREMENT_EVENTS;
@@ -98,5 +100,9 @@ export function readAgentBusinessModules(env: Record<string,string|undefined>, p
   const requirement=env.LIFEOS_AGENT_REQUIREMENTS;if(requirement!==undefined&&requirement!=='requirements-v1'||requirement&&personal?.requirementsEnabled!==true)throw Error('Agent requirements configuration unavailable');
   const org = env.LIFEOS_AGENT_ORGANIZATION; const classification = env.LIFEOS_AGENT_CLASSIFICATION;
   if (org !== undefined && org !== 'organization-v1' || classification !== undefined && classification !== 'todo-classification-v1' || classification && !org || org && !personal) throw Error('Agent business configuration unavailable');
-  return Object.freeze({...(files?{fileHandoff:true}:{}),...(events?{requirementEvents:true}:{}),...(review?{storageReview:true}:{}),...(records?{personalRecords:true}:{}),...(cookingLogs==='disabled'?{cookingLogsDisabled:true as const}:{}),...(article?{article:true}:{}),...(recipeSelection?{recipeSelection:true}:{}),...(learning?{learning:true}:{}),...(policy?{businessDataPolicy:true}:{}),...(requirement?{requirements:true}:{}),organization:org === 'organization-v1',classification:classification === 'todo-classification-v1'});
+  const namedTodoTopics=env.LIFEOS_AGENT_NAMED_TODO_TOPICS;
+  if(namedTodoTopics!==undefined&&(namedTodoTopics!=='named-todo-topic-approval-v1'||env.LIFEOS_AGENT_API_ENABLED!=='1'||
+    policy!=='all-personal-business-v1'||org!=='organization-v1'||!personal?.allowedTypes.includes('todo')||
+    !organizationTypes.every(type=>personal.allowedTypes.includes(type))))throw Error('Agent named Todo configuration unavailable');
+  return Object.freeze({...(files?{fileHandoff:true}:{}),...(events?{requirementEvents:true}:{}),...(review?{storageReview:true}:{}),...(records?{personalRecords:true}:{}),...(cookingLogs==='disabled'?{cookingLogsDisabled:true as const}:{}),...(article?{article:true}:{}),...(recipeSelection?{recipeSelection:true}:{}),...(learning?{learning:true}:{}),...(policy?{businessDataPolicy:true}:{}),...(namedTodoTopics?{namedTodoTopics:true as const}:{}),...(requirement?{requirements:true}:{}),organization:org === 'organization-v1',classification:classification === 'todo-classification-v1'});
 }
