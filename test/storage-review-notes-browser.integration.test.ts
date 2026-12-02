@@ -16,7 +16,7 @@ test('OPT-IN original storage route saves notes, retains drafts/CAS/unknown and 
  memory.transaction=(owner,key,run)=>transaction(owner,key,tx=>run({...tx,lockRecordIdentity:async()=>{}}));
  const service=new StorageReviewService(memory,{ownerId:owner,spaceId:space}),checklist={schema:1 as const,revision:'synthetic-browser-notes-v1',context:{summary:'Synthetic only'},items:['pending','processed','protected'].map((status,index)=>({id:'N-'+index,title:'Synthetic '+status,body:'Preserved original body',question:'',group:'Synthetic',kind:'file' as const,status:status as 'pending'|'processed'|'protected'}))};
  await service.saveChecklist(owner,{expectedRevision:null,checklist},'synthetic-browser-note-create');
- let lose=false,offline=false,conflict=false,denied=false;
+ let lose=false,offline=false,conflict=false,denied=false,competingSameNote=false;
  const wire:{url:string;body:string;key:string|null}[]=[];
  const responseTrace:{method:string|undefined;status:number;path:string}[]=[];
  const businessWrites:string[]=[];
@@ -34,7 +34,11 @@ test('OPT-IN original storage route saves notes, retains drafts/CAS/unknown and 
      wire.push({url:url.pathname,body,key:headers.get('idempotency-key')});
      if(conflict){conflict=false;const command=JSON.parse(body);await service.saveNote(owner,{...command,note:'Concurrent synthetic note'},'synthetic-note-concurrent-'+wire.length);}
     }
-    if(req.method==='GET'&&offline)response=Response.json({error:'synthetic-offline'},{status:503});
+    if(competingSameNote&&req.method==='PATCH'&&url.pathname.endsWith('/notes')){
+     competingSameNote=false;
+     await service.saveNote(owner,JSON.parse(body),'synthetic-same-text-competing-command');
+     response=Response.json({error:'synthetic-unconfirmed-original'},{status:503});
+    }else if(req.method==='GET'&&offline)response=Response.json({error:'synthetic-offline'},{status:503});
     else response=(await handleStorageReviewRequest(new Request(url,{method:req.method,headers,...(body?{body}:{})}),{ownerId:owner,baseURL:origin,service,assertOwner:async()=>{if(denied)throw new PlatformError(401,'OWNER_ONLY','Synthetic denial');},assertWritable:async()=>{}}))!;
     if(lose&&req.method==='PATCH'){lose=false;response=Response.json({error:'synthetic-lost-receipt'},{status:503});}
    }
@@ -97,6 +101,64 @@ test('OPT-IN original storage route saves notes, retains drafts/CAS/unknown and 
  await row('N-1').getByRole('button',{name:'清空并保存',exact:true}).click();await expect(page.locator('#notice')).toHaveText('备注已保存，并已读回 LifeOS。');await page.reload();await expect(row('N-1').getByLabel('备注与处理要求')).toHaveValue('');
  denied=true;await page.locator('#open-server').click();await expect(page.locator('.row')).toHaveCount(0);assert.equal(await page.locator('body').textContent().then(text=>text?.includes('later note')),false);
  denied=false;await page.locator('#open-server').click();await expect(row('N-2').getByLabel('备注与处理要求')).toHaveValue('later note');
+ for(const committed of [false,true])await t.test(committed
+  ? 'a lost receipt for a committed note is recovered only with the original request'
+  : 'same text from another command cannot confirm an original request with no receipt',async()=>{
+  const isolated=await browser.newPage();
+  try{
+   await isolated.goto(origin+'/personal/storage-review');
+   await expect(isolated.locator('#sync-state')).toHaveText('LifeOS 已保存清单');
+   const originalRevision=(await service.get(owner))!.revision,originalReceipts=memory.receipts.size;
+   const note=committed?'  合成已提交原备注\n保留换行  ':'  合成同文的另一请求\n保留换行  ';
+   const entry=isolated.locator('[data-id="N-1"]');
+   if(committed)lose=true;else competingSameNote=true;
+   await entry.getByLabel('备注与处理要求').fill(note);
+   await entry.getByRole('button',{name:'保存备注',exact:true}).click();
+   await expect(isolated.locator('#pending-input')).toBeVisible();
+   await expect(isolated.locator('#pending-description')).toContainText('原请求结果未知');
+   await expect(isolated.locator('#pending-description')).toContainText(note);
+   await expect(isolated.locator('#notice')).toContainText('未确认本次保存');
+   const original=wire.at(-1)!;
+   assert.equal((await service.get(owner))!.notes!.find(n=>n.id==='N-1')!.note,note);
+   assert.equal(memory.receipts.size,originalReceipts+1);
+   assert.equal(JSON.parse(original.body).expectedRevision,originalRevision);
+
+   const attempted=wire.length;
+   await isolated.reload();
+   await expect(isolated.locator('#retry-decision')).toBeEnabled();
+   await expect(entry.getByLabel('备注与处理要求')).toHaveValue(note);
+   assert.equal(wire.length,attempted,'reloading cannot replay a request automatically');
+   const beforeRetry=responseTrace.length;
+   const [replay]=await Promise.all([
+    isolated.waitForResponse(response=>response.request().method()==='PATCH'&&response.url().endsWith('/storage-review/notes')),
+    isolated.locator('#retry-decision').click(),
+   ]);
+   assert.equal(replay.status(),committed?200:409);
+   assert.deepEqual(wire.at(-1),original,'retry must send the exact original endpoint, body and key');
+   assert.equal(wire.length,attempted+1);
+   assert.equal(memory.receipts.size,originalReceipts+1);
+   assert.equal((await service.get(owner))!.revision,originalRevision+1);
+   if(committed){
+    await expect(isolated.locator('#pending-input')).toBeHidden();
+    await expect(isolated.locator('#notice')).toHaveText('备注已保存，并已读回 LifeOS。');
+    const trace=responseTrace.slice(beforeRetry);
+    const receipt=trace.findIndex(step=>step.method==='PATCH'&&step.status===200);
+    assert.ok(receipt>=0);
+    assert.ok(trace.slice(receipt+1).some(step=>step.method==='GET'&&step.path==='/api/platform/personal/storage-review'&&step.status===200));
+    const retained=await isolated.evaluate(()=>Object.keys(sessionStorage).some(key=>key.startsWith('lifeos.storage-review.pending.v1:')));
+    assert.equal(retained,false);
+   }else{
+    await expect(isolated.locator('#notice')).toContainText('未确认本次保存');
+    await expect(isolated.locator('#pending-input')).toBeVisible();
+    await expect(entry.getByLabel('备注与处理要求')).toHaveValue(note);
+    const retained=await isolated.evaluate(()=>{
+     const key=Object.keys(sessionStorage).find(key=>key.startsWith('lifeos.storage-review.pending.v1:'));
+     return key?JSON.parse(sessionStorage.getItem(key)!).pending.command:null;
+    });
+    assert.deepEqual(retained,{...original,method:'PATCH'});
+   }
+  }finally{await isolated.close();}
+ });
  await page.evaluate(()=>{const set=Storage.prototype.setItem;Object.defineProperty(Storage.prototype,'setItem',{configurable:true,value:function(key:string,value:string){if(this===sessionStorage)throw Error('synthetic session full');return set.call(this,key,value);}});});
  const beforeDenied=wire.length;await row('N-1').getByLabel('备注与处理要求').fill('unretained draft');await row('N-1').getByRole('button',{name:'保存备注',exact:true}).click();await expect(page.locator('#notice')).toContainText('尚未发送');assert.equal(wire.length,beforeDenied);
  assert.deepEqual(errors,[]);assert.equal((await service.get(owner))!.decisions[0]!.decision,'keep');
