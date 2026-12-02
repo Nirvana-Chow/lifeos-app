@@ -139,6 +139,7 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   const sleep = nav.getByRole('link',{name:'睡眠',exact:true});
   const row = (name:string) => page.getByRole('button',{name,exact:true});
   const dialog = page.getByRole('dialog');
+  const heatmap = page.getByRole('group',{name:'已读运动日历热力图',exact:true});
   const filters = page.getByRole('region',{name:'运动记录筛选'});
   const skip = page.getByRole('link',{name:'跳到主要内容',exact:true});
   const main = page.locator('main#personal-main');
@@ -171,22 +172,46 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
       })).toBe(true);
     }
   });
-  await t.test('canonical exercise heatmap opens the matching owner record by date',async()=>{
+  await t.test('canonical exercise heatmap restores focus to the selected record on a multi-record day',async()=>{
     await page.goto(origin+'/personal/health#exercise');
     await row('日历').click();
-    const heatmap = page.getByRole('group',{name:'已读运动日历热力图',exact:true});
     const date = heatmap.getByRole('button',{name:'2030-11-02，运动次数 2',exact:true});
     await expect(date).toBeVisible();
     await expect(heatmap.getByRole('button')).toHaveCount(1);
     await date.press('Enter');
     const records = page.getByRole('group',{name:'2030-11-02 的运动记录',exact:true});
+    const trigger = records.getByRole('button',{name:/^合成健身/});
     await expect(records).toBeFocused();
-    await records.getByRole('button',{name:/合成健身/}).click();
+    await page.keyboard.press('Tab');
+    await expect(records.getByRole('button',{name:'收起当日记录',exact:true})).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(trigger).toBeFocused();
+    const before = detailReads.length;
+    await page.keyboard.press('Enter');
     await expect(dialog.getByRole('textbox',{name:'标题',exact:true})).toHaveValue('合成健身');
     await expect(dialog.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
-    assert.equal(detailReads.at(-1),items[1].id);
+    assert.deepEqual(detailReads.slice(before),[items[1].id]);
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await records.getByRole('button',{name:'收起当日记录',exact:true}).press('Enter');
+    await expect(date).toBeFocused();
+  });
+  await t.test('canonical exercise heatmap restores focus to a single-record date after keyboard readback',async()=>{
+    await page.goto(origin+'/personal/health#exercise');
+    await row('日历').click();
+    await page.getByRole('textbox',{name:'搜索健康',exact:true}).fill('合成飞盘实绩');
+    const date = heatmap.getByRole('button',{name:'2030-11-02，运动次数 1',exact:true});
+    await expect(heatmap.getByRole('button')).toHaveCount(1);
+    await expect(date).toBeVisible();
+    const before = detailReads.length;
+    await date.press('Space');
+    await expect(dialog.getByRole('textbox',{name:'标题',exact:true})).toHaveValue('合成飞盘实绩');
+    await expect(dialog.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
+    assert.deepEqual(detailReads.slice(before),[items[3].id]);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(date).toBeFocused();
   });
   await page.setViewportSize({width:1365,height:900});
   await page.goto(origin+'/personal/health');
@@ -457,7 +482,7 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   const plan = plans.getByRole('button',{name:'合成健身计划',exact:true});
   const completion = row('合成健身');
   const calendar = page.getByRole('region',{name:'运动日历与记录',exact:true});
-  await expect(calendar.getByRole('group',{name:'已读运动日历热力图',exact:true}).getByRole('button')).toHaveCount(1);
+  await expect(heatmap.getByRole('button')).toHaveCount(1);
   await expect(plans.getByRole('row',{name:/2031-02-01.*合成健身计划/})).toBeVisible();
   const analysisHeading = calendar.getByRole('heading',{name:'训练日记分析'});
   for (const activity of [calendar.getByRole('heading',{name:'最近已读运动'}),plans,calendar.getByRole('heading',{name:/^运动热力图/})]) {
@@ -492,7 +517,15 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   const search = page.getByRole('textbox',{name:'搜索健康',exact:true});
   await search.fill('合成飞盘实绩');
   await expect(calendar.getByRole('button',{name:'合成飞盘实绩',exact:true})).toBeVisible();
-  await expect(calendar.getByRole('img',{name:/^已读运动日历，1 个/})).toBeVisible();
+  const filteredDate = heatmap.getByRole('button',{name:'2030-11-02，运动次数 1',exact:true});
+  await expect(heatmap.getByRole('button')).toHaveCount(1);
+  const beforeFilteredRead = detailReads.length;
+  await filteredDate.click();
+  await expect(dialog.getByRole('textbox',{name:'标题',exact:true})).toHaveValue('合成飞盘实绩');
+  await expect(dialog.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
+  assert.deepEqual(detailReads.slice(beforeFilteredRead),[items[3].id]);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
   await expect(plans.getByText('当前没有匹配的运动计划。',{exact:true})).toBeVisible();
   await expect(plan).toHaveCount(0);
   await search.clear();
@@ -530,7 +563,7 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   items = [healthRecord(5,'合成健身计划','strength','planned','2031-02-01')];
   await row('刷新').click();
   await expect(plan).toBeVisible();
-  await expect(calendar.getByRole('img',{name:/^已读运动日历/})).toHaveCount(0);
+  await expect(heatmap).toHaveCount(0);
   await row('表格').click();
 
   items = [healthRecord(4,'合成飞盘实绩','frisbee')];

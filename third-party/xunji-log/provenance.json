@@ -31,10 +31,10 @@
     {
       "derivedFrom": "web/src/pages/Calendar.tsx",
       "localPath": "src/personal-health/xunji-log/calendar.tsx",
-      "sha256": "d97e3881cc6d7371384dad9ce529f45ccbe0182ad8e60c9a44d0a547a0e9215f",
+      "sha256": "e0ce3061223bead21e0c28a154884912152cfb077ad7bc317f850d715b816546",
       "changes": [
         "Adapt the upstream Calendar date ranges, metric controls, day selection and recent table.",
-        "Replace upstream Analysis/DrillPanel with validated owner health records and a single existing onOpenRecord(id) callback; multi-record days preserve original titles for selection.",
+        "Replace upstream Analysis/DrillPanel with validated owner health records and the existing onOpenRecord callback, passing the heatmap or day-list button so the detail dialog can restore focus. Multi-record days preserve original titles for selection.",
         "Keep plans separate, omit unsupported volume/calories/heart-rate fields, preserve source units/nulls and avoid absent-day zeros.",
         "Use native ReUI Button, existing semantic tokens and responsive calendar orientation; no second page h1 or source sync claims.",
         "Show the recent completed records and separate plan list before the heatmap and optional training-file analysis. Focus the multi-record day panel and restore focus to the date button when dismissed."

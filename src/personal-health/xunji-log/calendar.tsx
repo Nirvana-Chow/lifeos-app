@@ -10,7 +10,7 @@ import {adaptTrainingRecords,trainingCalendarCells,trainingCalendarRange,trainin
 import {TrainingAnalyticsPanel} from '../training-analytics/panel';
 import s from './calendar.module.css';
 
-export type TrainingCalendarProps = {records:readonly TrainingCalendarRecord[];onOpenRecord:(id:string)=>void};
+export type TrainingCalendarProps = {records:readonly TrainingCalendarRecord[];onOpenRecord:(id:string,trigger?:HTMLButtonElement)=>void};
 const activityLabels = {strength:'力量训练',cardio:'有氧运动',other:'其他运动'};
 const recordMetrics = (row:TrainingRow) => `${activityLabels[row.activity]} · ${row.durationMinutes === null ? '时长未知' : row.durationMinutes+' 分钟'} · ${row.distance === null ? '距离未知' : row.distance.value+' '+row.distance.unit}`;
 
@@ -36,7 +36,7 @@ export function TrainingCalendar({records,onOpenRecord}:TrainingCalendarProps) {
 
   function openDay(date:string, trigger:HTMLButtonElement) {
     const ids = trainingDayRecordIds(data,date);
-    if (ids.length === 1) onOpenRecord(ids[0]);
+    if (ids.length === 1) onOpenRecord(ids[0],trigger);
     else if (ids.length > 1) {
       drillTrigger.current = trigger;
       if (selectedDate === date) drillPanel.current?.focus();
@@ -76,7 +76,7 @@ export function TrainingCalendar({records,onOpenRecord}:TrainingCalendarProps) {
         <h3>运动热力图 · {metricLabel}</h3>
         <p className={s.hint}>{dateRange.start} 至 {dateRange.end}{currentRange === 'recent' ? '（截至最新已读日期）' : ''}。</p>
         <TrainingHeatmap range={dateRange} cells={cells} metricLabel={metricLabel} expandedDate={selectedDate} onOpenDay={openDay}/>
-        {selectedDay && <div ref={drillPanel} tabIndex={-1} className={s.dayRecords} role="group" aria-label={selectedDay.date+' 的运动记录'}><div className={s.header}><h3>{selectedDay.date} · {selectedDay.records.length} 条记录</h3><Button type="button" variant="ghost" size="sm" onClick={closeDay}>收起当日记录</Button></div>{selectedDay.records.map(row => <Button type="button" key={row.id} variant="outline" className={s.dayRecord} onClick={() => onOpenRecord(row.id)}><span>{row.title}</span><small>{recordMetrics(row)}</small></Button>)}</div>}
+        {selectedDay && <div ref={drillPanel} tabIndex={-1} className={s.dayRecords} role="group" aria-label={selectedDay.date+' 的运动记录'}><div className={s.header}><h3>{selectedDay.date} · {selectedDay.records.length} 条记录</h3><Button type="button" variant="ghost" size="sm" onClick={closeDay}>收起当日记录</Button></div>{selectedDay.records.map(row => <Button type="button" key={row.id} variant="outline" className={s.dayRecord} onClick={event => onOpenRecord(row.id,event.currentTarget)}><span>{row.title}</span><small>{recordMetrics(row)}</small></Button>)}</div>}
       </div> : <p className={s.empty}>已完成记录的日期尚未填写，补充日期后可查看日历。</p>)}
     <TrainingAnalyticsPanel />
   </section>;

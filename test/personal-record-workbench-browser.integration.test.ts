@@ -268,7 +268,7 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    const plans=calendar.getByRole('region',{name:'运动计划',exact:true});
    const noMatchingPlan=plans.getByText('当前没有匹配的运动计划。',{exact:true});
    const noCompletion=calendar.getByText('暂无已读完成记录。',{exact:true});
-   const heatmap=calendar.getByRole('img',{name:/^已读运动日历/});
+   const heatmap=calendar.getByRole('group',{name:'已读运动日历热力图',exact:true});
    await expect(noCompletion).toBeVisible();
    await expect(noMatchingPlan).toBeVisible();
    await expect(heatmap).toHaveCount(0);
@@ -290,6 +290,26 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    await search.clear();
    await expect(plan).toBeVisible();
    await expect(noMatchingPlan).toHaveCount(0);
+
+   const completion=emptyHealthFields('training','Asia/Shanghai');
+   assert.ok(completion.personal.healthKind==='training');
+   completion.personal.state='completed';
+   const {entry:completed}=await service.mutate(config.ownerId,'health',null,{spaceId:config.spaceId,confirmed:true,fields:{
+    ...completion,title:'Synthetic completed exercise',occurredOn:'2031-01-31',
+   }},'record-browser-exercise-completed');
+   await page.getByRole('button',{name:'刷新',exact:true}).click();
+   await expect(plan).toBeVisible();
+   await expect(noCompletion).toHaveCount(0);
+   await expect(heatmap.getByRole('button')).toHaveCount(1);
+   const date=heatmap.getByRole('button',{name:'2031-01-31，运动次数 1',exact:true});
+   const beforeDetail=reads.length;
+   await date.click();
+   await expect(title).toHaveValue('Synthetic completed exercise');
+   assert.ok(reads.slice(beforeDetail).includes('/api/platform/personal/health/'+completed.id));
+   await page.keyboard.press('Escape');
+   await expect(page.getByRole('dialog')).toHaveCount(0);
+   await expect(date).toBeFocused();
+
    const body=healthNav.getByRole('link',{name:'身体指标',exact:true});
    await body.click();
    await expect(page).toHaveURL(origin+'/?type=health#body');

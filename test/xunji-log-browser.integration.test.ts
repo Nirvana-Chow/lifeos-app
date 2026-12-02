@@ -38,9 +38,9 @@ export default function Page(){const [records,setRecords]=useState<TrainingCalen
   await page.goto(origin,{waitUntil:'networkidle',timeout:60_000});
   const calendar = page.getByRole('region',{name:'运动日历与记录',exact:true});
   await expect(page.getByText('暂无已读完成记录。',{exact:true})).toBeVisible();
-  await expect(calendar.getByRole('img')).toHaveCount(0);
-  await page.getByRole('button',{name:'加载内部合成记录',exact:true}).click();
   const chart = calendar.getByRole('group',{name:'已读运动日历热力图',exact:true});
+  await expect(chart).toHaveCount(0);
+  await page.getByRole('button',{name:'加载内部合成记录',exact:true}).click();
   await expect(chart).toBeVisible();
   await expect(chart.getByRole('button')).toHaveCount(2);
   await expect(chart.locator('[data-date="2026-11-06"]')).toHaveCount(0);
