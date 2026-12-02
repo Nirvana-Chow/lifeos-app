@@ -275,3 +275,7 @@ The compatibility reader and its safe rollback version must be verified in the r
 ### Record history links (LO-JOURNAL-001 / LO-ARTICLE-001)
 
 Continue [Issue #6](https://github.com/Nirvana-Chow/lifeos-app/issues/6) and [Issue #13](https://github.com/Nirvana-Chow/lifeos-app/issues/13) under the same 1.2/3.1/3.2 gate. A same-page link from Long Notes to an original opens the matching record in Diary and Thoughts. Cancelled transitions restore the complete accepted address and preserve the draft. Browser back and forward open the matching original; unknown saves retain their original retry. Desktop and narrow Todo detail tests exercise the existing owner editor, and the isolated Records browser test covers the original link, rejected draft navigation and accepted history traversal. Real-site verification and owner acceptance remain open.
+
+### Exact CI evidence availability (LO-OPS-001)
+
+Continue [Issue #30](https://github.com/Nirvana-Chow/lifeos-app/issues/30) under 3.2. [Run 46939331100, attempt 1](https://github.com/Nirvana-Chow/lifeos-app/actions/runs/46939331100/attempts/1) failed at the eligibility check with `REQUIRED_JOB_UNCONFIRMED`. Its dependency report had succeeded. The same exact verifier later accepted the run's corroborated job and compiled artifact metadata. Keep the failed run as evidence. Re-observe only pending or missing required job rows within the same attempt and stop on conflicting evidence. The full original policy, named steps, artifacts, authorized event and production readback remain required.
