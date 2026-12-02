@@ -11,7 +11,7 @@ import {privateHrefs} from '../../src/workbench/private-navigation.ts';
 import {trustFixtureCA} from './owner-recovery-browser-fixture.ts';
 import {renderedContrast,type ContrastLayer} from './personal-contrast.ts';
 import {themeStorageKey} from '../../src/workbench/theme.ts';
-import {requireTaskGrid,taskGridTitleCell,taskGridInput} from './task-grid-browser-driver.ts';
+import {requireTaskGrid,taskGridTitleButton,taskGridInput} from './task-grid-browser-driver.ts';
 import {confirmDiscard,verifyPersonalPresentations,presentationDensity} from './personal-workspace-browser-fixture.ts';
 
 export const privateOrigin='https://review.example.test' as const;
@@ -33,12 +33,12 @@ export function assertPrivateHandoff(h:PrivateBrowserHandoff|undefined):asserts 
   assert.deepEqual(h.entries[0].draft,{title:titles[0],text:'隔离合成领域说明',occurredOn:null,disposition:'reference',personal:{type:'domain'}});
   const ref=(e:PublicEntry)=>({id:e.id,sourceId:e.source.id,revision:e.revision});
   assert.deepEqual(h.entries[1].draft,{title:titles[1],text:'隔离合成项目目标',occurredOn:null,disposition:'reference',personal:{type:'project',stage:'idea',purpose:null,nextStep:'',domain:ref(h.entries[0]),topics:[]}});
-  assert.deepEqual(h.entries[2].draft,{title:titles[2],notes:'仅用于隔离浏览器的合成更正内容',dueOn:'2030-11-03',status:'in_progress',personal:{project:ref(h.entries[1]),domain:ref(h.entries[0]),topics:[]}});
+  assert.deepEqual(h.entries[2].draft,{title:titles[2],notes:'仅用于隔离浏览器的合成更正内容',dueOn:'2030-11-03',status:'in_progress',personal:{project:ref(h.entries[1]),domain:null,topics:[]}});
   const c=h.cookies[0];if(c.name!=='__Secure-lifeos-platform-candidate.session_token'||c.domain!=='review.example.test'||c.path!=='/'||!c.secure||!c.httpOnly||c.sameSite!=='Strict'||!c.value||(c.expires!==-1&&(!Number.isFinite(c.expires)||c.expires<=Date.now()/1000)))throw Error();
  }catch{throw Error('BROWSER_PRIVATE_HANDOFF_UNAVAILABLE');}
 }
-export function assertPrivateSnapshot(value:unknown,entries:readonly PublicEntry[]):void{
- try{const s=value as {scope:string;truncated:boolean;total:number;items:PublicEntry[]};assert.equal(s.scope,'full-current-snapshot');assert.equal(s.truncated,false);assert.equal(s.total,3);assert.equal(s.items.length,3);assert.equal(new Set(s.items.map(e=>e.id)).size,3);assert.equal(new Set(entries.map(e=>e.id)).size,3);for(const e of s.items)assert.deepEqual(e,entries.find(expected=>expected.id===e.id));}catch{throw Error('PRIVATE_SNAPSHOT_DENIED');}
+export function assertPrivateSnapshot(value:unknown,entries:readonly PublicEntry[],scope='full-current-snapshot'):void{
+ try{const s=value as {scope:string;truncated:boolean;total:number;items:PublicEntry[]};assert.equal(s.scope,scope);assert.equal(s.truncated,false);assert.equal(s.total,3);assert.equal(s.items.length,3);assert.equal(new Set(s.items.map(e=>e.id)).size,3);assert.equal(new Set(entries.map(e=>e.id)).size,3);for(const e of s.items)assert.deepEqual(e,entries.find(expected=>expected.id===e.id));}catch{throw Error('PRIVATE_SNAPSHOT_DENIED');}
 }
 export async function privateRead(page:Page,path:string):Promise<any>{
  const value=await page.evaluate(async path=>{const r=await fetch(path,{credentials:'same-origin',cache:'no-store'});return {ok:r.ok,cache:r.headers.get('cache-control'),body:await r.json()};},path);
@@ -223,7 +223,8 @@ export async function readyHeading(page:Page,heading:string){
   await expect(page.getByRole('button',{name:'新建待办',exact:true})).toHaveCount(0);
   if(heading==='健康'||heading==='人物'){
    await expect(page.locator('[data-personal-record-module]').getByRole('alert')).toHaveText('此模块尚未开放。');
-   await expect(page.getByRole('button',{name:'新增'+heading,exact:true})).toBeDisabled();
+   if(heading==='健康')await expect(page.getByRole('button',{name:'新增身体测量',exact:true})).toBeDisabled();
+   else await expect(page.getByRole('button',{name:'新增人物',exact:true})).toHaveCount(0);
   }else if(heading==='财务'){
    await expect(page.getByRole('heading',{level:3,name:'财务记录尚未开放',exact:true})).toBeVisible();
    await expect(page.getByRole('button',{name:'记一笔',exact:true})).toBeDisabled();
@@ -272,20 +273,24 @@ export async function assertWorkspaceModule(navigation:Locator,module:string,ite
  }
  await expect(navigation.locator('summary')).toHaveCount(0,options);
 }
-export async function assertPrivateFixtureNavigation(page:Page){
+export async function assertPrivateFixtureNavigation(page:Page,desktopModuleLinks=false){
  const drawerOpen=await page.getByRole('button',{name:'关闭导航',exact:true}).isVisible();
  const navigation=page.getByRole('navigation',{name:'主导航',exact:true});
  const switcher=(drawerOpen?page.getByRole('dialog',{name:'LifeOS',exact:true}):page.locator('header')).getByRole('navigation',{name:'切换模块',exact:true});
- await expect(switcher.getByRole('button')).toHaveText(['日常','兴趣学习']);
+ await expect(switcher.getByRole('button').or(switcher.getByRole('link'))).toHaveText(['日常','兴趣学习']);
  // The modal drawer hides the header from the accessibility tree until it closes.
- const headerSearch=page.locator('header a[aria-label="搜索本人记录"]');
+ const headerSearch=page.locator('header button[aria-label="搜索本人记录"]');
  const searchInHeader=await headerSearch.count()>0;
- if(searchInHeader)await expect(headerSearch).toHaveAttribute('href','/personal/search');
+ if(searchInHeader)await expect(headerSearch).toHaveAttribute('aria-haspopup','dialog');
  const modules=[
-  ['日常',[['总览'],['待办'],['个人项目'],['领域'],['记录','/personal/journal'],...(searchInHeader?[]:[['搜索本人记录','/personal/search']] as const)]],
+  ['日常',[['总览'],['待办'],['记录','/personal/journal'],...(searchInHeader?[]:[['搜索本人记录']] as const)]],
   ['兴趣学习',[['做饭','/personal/cooking']]],
  ] as const;
  for(const [module,items] of modules){
+  if(desktopModuleLinks&&!drawerOpen&&module==='兴趣学习'){
+   await expect(switcher.getByRole('link',{name:module,exact:true})).toHaveAttribute('href','/personal/cooking');
+   continue;
+  }
   const button=switcher.getByRole('button',{name:module,exact:true});
   await button.click();
   await expect(switcher.getByRole('button',{pressed:true})).toHaveAccessibleName(module);
@@ -326,7 +331,7 @@ export async function verifyPrivateRouteBoundaries(f:PrivateFixture){
   for(const width of [1365,390]){await page.setViewportSize({width,height:width===1365?900:844});await page.goto(privateOrigin+'/personal',{waitUntil:'domcontentloaded'});
    await readyHeading(page,'总览');
    if(await page.getByRole('button',{name:'打开导航',exact:true}).isVisible())await page.getByRole('button',{name:'打开导航',exact:true}).click();
-   const navigation=await assertPrivateFixtureNavigation(page);
+   const navigation=await assertPrivateFixtureNavigation(page,true);
    await navigation.getByRole('button',{name:'待办',exact:true}).click();await readyHeading(page,'待办');
    for(const [id,path,heading] of [...privateDestinations.filter(r=>r[0]!=='journal'),privateDestinations.find(r=>r[0]==='journal')!]){await navigateDestination(page,id,path,heading);routes++;}
   }
@@ -364,7 +369,7 @@ async function verifyPrivateAppearanceAndDraftsBody(f:PrivateFixture,setPhase:(p
   setPhase('todo-list');await page.goto(privateOrigin+'/personal?page=tasks',{waitUntil:'domcontentloaded'});await readyHeading(page,'待办');await page.getByRole('group',{name:'待办视图',exact:true}).getByRole('button',{name:'列表',exact:true}).click();const todo=entries[2],savedTitle='title'in todo.draft?todo.draft.title:'';
   setPhase('todo-dialog');await page.getByRole('button',{name:'展开详情：'+savedTitle,exact:true}).click();const detail=page.getByRole('dialog',{name:'待办详情',exact:true});await expect(detail.getByRole('heading',{name:'待办详情',exact:true})).toBeVisible();await expect(detail.locator('form')).toHaveCount(1);await expect(detail.getByRole('button',{name:'编辑待办',exact:true})).toHaveCount(0);const title=page.getByRole('dialog').getByLabel('标题',{exact:true});await title.fill('合成主题切换草稿');await page.emulateMedia({colorScheme:'dark'});await themeState(page,'dark','system');await expect(title).toHaveValue('合成主题切换草稿');await confirmDiscard(page,false,async()=>{await page.getByRole('button',{name:'关闭待办详情',exact:true}).click();});await expect(title).toHaveValue('合成主题切换草稿');await confirmDiscard(page,true,async()=>{await page.getByRole('button',{name:'关闭待办详情',exact:true}).click();});
   // Keep the dirty input focused: using the header theme button would deliberately blur-save.
-  setPhase('todo-grid');await themeState(page,'dark','system');await page.getByRole('group',{name:'待办视图',exact:true}).getByRole('button',{name:'表格',exact:true}).click();await requireTaskGrid(page,savedTitle);await taskGridTitleCell(page,savedTitle).dblclick();const cell=taskGridInput(page);await expect(cell).toBeVisible();await cell.fill('合成主题原生草稿');await page.emulateMedia({colorScheme:'light'});await themeState(page,'light','system');await page.evaluate(()=>{Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});document.dispatchEvent(new Event('visibilitychange'));});await page.evaluate(()=>{Reflect.deleteProperty(document,'visibilityState');document.dispatchEvent(new Event('visibilitychange'));});await expect(cell).toBeVisible();await expect(cell).toHaveValue('合成主题原生草稿');await cell.fill(savedTitle);await cell.press('Escape');
+  setPhase('todo-grid');await themeState(page,'dark','system');await page.getByRole('group',{name:'待办视图',exact:true}).getByRole('button',{name:'表格',exact:true}).click();await requireTaskGrid(page,savedTitle,1,true);await taskGridTitleButton(page,savedTitle).press('F2');const cell=taskGridInput(page);await expect(cell).toBeVisible();await cell.fill('合成主题原生草稿');await page.emulateMedia({colorScheme:'light'});await themeState(page,'light','system');await page.evaluate(()=>{Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});document.dispatchEvent(new Event('visibilitychange'));});await page.evaluate(()=>{Reflect.deleteProperty(document,'visibilityState');document.dispatchEvent(new Event('visibilitychange'));});await expect(cell).toBeVisible();await expect(cell).toHaveValue('合成主题原生草稿');await cell.fill(savedTitle);await cell.press('Escape');
   setPhase('journal');await page.goto(privateOrigin+'/personal/edit?type=journal',{waitUntil:'domcontentloaded'});const journal=page.getByLabel('标题',{exact:true});await expect(journal).toBeEnabled();await journal.fill('合成未保存日记');await page.getByLabel(/^说明 \/ 正文/).fill('合成日记主题检查');await switchTheme(page,'dark');await expect(journal).toHaveValue('合成未保存日记');await confirmDiscard(page,false,async()=>{await page.getByRole('link',{name:'返回总览',exact:true}).click();},5000,'beforeunload');await expect(journal).toHaveValue('合成未保存日记');await confirmDiscard(page,true,async()=>{await page.getByRole('link',{name:'返回总览',exact:true}).click();},5000,'beforeunload');await readyHeading(page,'总览');setPhase('receipt-readback');await assertPrivateReceipts(page,entries);
  }finally{await transport.close();}
  // Only this fresh isolated context denies the theme key; sessionStorage remains real.
@@ -635,8 +640,8 @@ async function openPrivateSettings(page:Page,path:string,entries:PrivateFixture[
  const [response]=await Promise.all([
   page.waitForResponse(response=>{
    const url=new URL(response.url());
-   return url.origin===privateOrigin&&url.pathname==='/api/platform/personal/overview'
-     &&/^\?today=\d{4}-\d{2}-\d{2}$/.test(url.search)&&response.request().method()==='GET'
+   return url.origin===privateOrigin&&url.pathname==='/api/platform/personal/todo/workspace-snapshot'
+     &&/^\?today=\d{4}-\d{2}-\d{2}&include=access$/.test(url.search)&&response.request().method()==='GET'
      &&response.frame()===page.mainFrame();
   }),
   page.goto(privateOrigin+path,{waitUntil:'domcontentloaded'}),
@@ -644,7 +649,7 @@ async function openPrivateSettings(page:Page,path:string,entries:PrivateFixture[
  assert.equal(response.ok(),true);
  assert.match((await response.allHeaders())['cache-control']??'',/private.*no-store/);
  const snapshot=await response.json();
- assertPrivateSnapshot(snapshot,entries);
+ assertPrivateSnapshot(snapshot,entries,'task-workspace-current-snapshot');
  const {observedAt}=snapshot;
  if(typeof observedAt!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(observedAt)
    ||!Number.isFinite(Date.parse(observedAt))||new Date(observedAt).toISOString()!==observedAt)throw Error('PRIVATE_SNAPSHOT_DENIED');

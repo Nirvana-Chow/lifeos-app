@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import {Client,InMemoryTransport} from '@modelcontextprotocol/client';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/client/validators/ajv';
@@ -38,7 +39,7 @@ async function fixture({readOnly=false,legacy=false,disabledTypes=[] as string[]
  let revoked=false,loseWrite=false;
  const repository=new MemoryPort();repository.readCurrentSnapshot=async()=>structuredClone([...repository.rows.values()]);
  const transaction=repository.transaction.bind(repository);repository.transaction=(owner,key,run)=>transaction(owner,key,tx=>run({...tx,lockRecordIdentity:async()=>{},lockAgentGrant:async()=>true}));
- const operations=agentOperations.filter(op=>op.module!=='fileHandoff'&&op.module!=='catalog'&&(!readOnly||op.method==='GET'));
+ const operations=agentOperations.filter(op=>op.module!=='fileHandoff'&&op.module!=='article'&&op.module!=='learning'&&op.module!=='catalog'&&(!readOnly||op.method==='GET'));
  const grant={grantId:'synthetic-grant',ownerId:'synthetic-owner',spaceId:'synthetic-space',scopes:legacy?['todo:read','todo:write'] as const:[...new Set(operations.flatMap(op=>op.requiredScopes))],...(!legacy?{businessDataPolicy:'all-personal-business-v1' as const,allowedOperationIds:operations.map(op=>op.id)}:{})};
  const handler=createAgentHandler({enabled:true,mountPath:'/api/platform/agent',fenceWrites:true,modules:{organization:true,classification:false,personalRecords:true,businessDataPolicy:true,requirements:true},repository,config:{ownerId:grant.ownerId,spaceId:grant.spaceId,ownerEmail:'fixture@example.invalid',databaseName:'fixture',approval:'personal-manual-v1',allowedTypes:['todo','journal','project','domain','topic'],requirementsEnabled:true,requirementSupportEnabled:true,calendarEnabled:true,healthEnabled:true,peopleEnabled:true,financeEnabled:true,...(!disabledTypes.includes('media')?{mediaEnabled:true}:{}),...(!disabledTypes.includes('career')?{careerEnabled:true}:{}),...(!disabledTypes.includes('portfolio')?{portfolioEnabled:true}:{}),...(!disabledTypes.includes('cooking')?{cookingEnabled:true}:{}),baseURL:origin},verify:async()=>revoked?null:grant,readCurrentGrant:async()=>revoked?null:grant,operationAvailable:()=>true,assertWritable:async()=>{}});
  const requests:string[]=[];
@@ -162,6 +163,48 @@ test('new record alternatives construct complete writes from their advertised sc
  }finally{await f.close();}
 });
 
+test('bridge preserves the published media schemas and refuses handcrafted new media writes through MCP',async()=>{
+ const f=await fixture();try{
+  const published={
+   snapshotMedia:'63dbc5cc85c342f296170692caa06113c4362f66f45904b94ce9e6315967bf4b',
+   getMedia:'3b7922c7d0d28b66e48059eca226b146b434b2d5f0cbd429820d97392ea1dd75',
+   createMedia:'3d45424dd5ffd22a2e29e121c50f980764f414a44c37792f0fd7cb43feb08824',
+   updateMedia:'4594f69e263118fa415ba9d4a68cb20cbba57901576ae756d51fe3d9bba0c88f',
+  };
+  for(const [id,hash] of Object.entries(published)){
+   const descriptor=f.descriptors.find(op=>op.id===id);
+   assert.ok(descriptor);
+   assert.equal(createHash('sha256').update(JSON.stringify(descriptor.inputSchema)).digest('hex'),hash,id);
+  }
+  const discovery=await f.handler(new Request(origin+'/api/platform/agent/v2/capabilities',{
+   headers:{host:new URL(origin).host,authorization:'Bearer synthetic-injected-key'},
+  }));
+  assert.equal(discovery.status,200);
+  assert.equal((await discovery.json()).mediaWriteKinds,undefined);
+  for(const kind of ['music','photography']){
+   for(const operationId of ['createMedia','updateMedia']){
+    const operation=agentOperations.find(op=>op.id===operationId)!;
+    const args=fromSchema(f.descriptors.find(op=>op.id===operationId)!.inputSchema);
+    args.fields.personal.mediaKind=kind;
+    args.idempotencyKey='synthetic-bridge-'+kind;
+    assert.throws(()=>parseArguments(operation,args),{code:'INVALID_MEDIA_FIELDS'});
+    const result=await f.client.callTool({name:'lifeos_call',arguments:{operationId,arguments:args}});
+    assert.equal(result.isError,true);
+   }
+   const create=f.descriptors.find(op=>op.id==='createMedia')!.inputSchema;
+   const {fields}=fromSchema(create);
+   fields.personal.mediaKind=kind;
+   const direct=await f.handler(new Request(origin+'/api/platform/agent/v1/records/media',{
+    method:'POST',headers:{host:new URL(origin).host,authorization:'Bearer synthetic-injected-key','content-type':'application/json','idempotency-key':'synthetic-bridge-direct-'+kind},
+    body:JSON.stringify({fields}),
+   }));
+   assert.equal(direct.status,409);
+   assert.equal((await direct.json()).error,'MEDIA_WRITE_DEFERRED');
+  }
+  assert.equal(f.writes.length,0);
+ }finally{await f.close();}
+});
+
 test('new modules stay absent for old grants, readonly writes and disabled native types',async()=>{
  for(const options of [{legacy:true},{readOnly:true},{disabledTypes:['media','career','portfolio']}]){
   const f=await fixture(options);try{
@@ -216,7 +259,7 @@ test('full current catalog pairs all 62 reviewed JSON operations and rejects alt
  const server=createLifeOSMcpServer({client:api}),client=new Client({name:'synthetic-full-catalog',version:'1'}),[a,b]=InMemoryTransport.createLinkedPair();await server.connect(b);await client.connect(a);
  try{
   const discovery=await client.callTool({name:'lifeos_discover',arguments:{}}),descriptors=(discovery.structuredContent as {operations:Descriptor[]}).operations;
-  const want=agentOperations.filter(op=>op.module!=='fileHandoff'&&!['discover','discoverV2'].includes(op.id));assert.equal(descriptors.length,62);assert.deepEqual(descriptors.map(op=>op.id).sort(),want.map(op=>op.id).sort());
+  const want=agentOperations.filter(op=>op.module!=='fileHandoff'&&op.module!=='article'&&op.module!=='learning'&&!['discover','discoverV2'].includes(op.id));assert.equal(descriptors.length,62);assert.deepEqual(descriptors.map(op=>op.id).sort(),want.map(op=>op.id).sort());
   const call=(await client.listTools()).tools.find(tool=>tool.name==='lifeos_call')!.inputSchema as Schema;assert.equal(call.oneOf.length,62);
   for(const descriptor of descriptors){const branch=call.oneOf.find((s:Schema)=>s.properties.operationId.const===descriptor.id);assert.deepEqual(branch.properties.arguments,descriptor.inputSchema);}
   assertMatches(call,{operationId:'createMedia',arguments:fromSchema(descriptors.find(op=>op.id==='createMedia')!.inputSchema)});

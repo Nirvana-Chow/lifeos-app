@@ -7,6 +7,7 @@ import {z} from 'zod';
 import {agentOperations} from '../agent-api/capabilities.ts';
 import {object,todoKeys,todoRequiredKeys,financeKeys,validateId,validateRevision,validateIdempotencyKey,validateTodo,validateFinance,PlatformError} from '../platform/domain.ts';
 import {normalizePersonalFields} from '../personal-candidate/business.ts';
+import {isExtendedMediaPersonal} from '../personal-media/domain.ts';
 import {organizationTypes,completeOrganizationFields} from '../agent-api/organization.ts';
 import {completeRecordFields,isRecordModule} from '../agent-api/personal-records.ts';
 import {requirementId,validateRequirementFields,validateBaselineBinding} from '../requirements-candidate/domain.ts';
@@ -81,8 +82,11 @@ export function parseArguments(operation:Operation,input:unknown){
    const value=object(body.fields,financeKeys);
    if(financeKeys.some(k=>!Object.hasOwn(value,k)))throw new PlatformError(400,'COMPLETE_FINANCE_REQUIRED','Complete fields required');
    validateFinance(value);
-  }else if(isRecordModule(operation.module))normalizePersonalFields(operation.module,completeRecordFields(body.fields,operation.module));
-  else if(operation.module==='organization'){
+  }else if(isRecordModule(operation.module)){
+   const fields=normalizePersonalFields(operation.module,completeRecordFields(body.fields,operation.module));
+   if(operation.module==='media'&&'personal' in fields&&isExtendedMediaPersonal(fields.personal))
+    throw new PlatformError(400,'INVALID_MEDIA_FIELDS','当前 MCP 仅支持写入书籍、电影和剧集。');
+  }else if(operation.module==='organization'){
    if(operation.method==='PATCH')completeOrganizationFields(body.fields);
    normalizePersonalFields(String(args.type),body.fields);
   }else throw new PlatformError(400,'OPERATION_UNSUPPORTED','Unsupported operation');

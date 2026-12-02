@@ -11,6 +11,32 @@
 .calendar td[data-selected] .date span{color:inherit}
 .chip{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--card);color:var(--lo-link);padding:4px;margin-bottom:2px;min-height:28px}
 .date:focus-visible,.chip:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}
+.monthDates {
+  min-inline-size: 0;
+  padding-block: 4px 12px;
+  border-block-end: 1px solid var(--border);
+}
+.monthDates header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lo-space-2);
+}
+.monthDates h3 { margin: 0; font-size: var(--lo-font-section); }
+.monthDates ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lo-space-2);
+  margin: var(--lo-space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.monthDates p,
+.monthDate small { color: var(--muted-foreground); }
+.monthDate small { font-size: var(--lo-font-meta); }
+.monthDate[aria-pressed="true"] { background: var(--lo-selected); color: var(--lo-selected-foreground); }
+.monthDate[aria-pressed="true"] small { color: inherit; }
 .agenda{border:1px solid var(--border);border-radius:var(--lo-radius-surface);padding:12px;min-width:0}
 .agenda header{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px}
 .agenda h3{margin:0;font-size:var(--lo-font-section)}

@@ -11,6 +11,7 @@ const options=(pin:string,apiVersion=2)=>({trustedManifestSha256:pin,apiVersion}
 test('release pins the actual public artifact and returns only verified-not-installed metadata',()=>{
   const release=buildSkillRelease();
   assert.deepEqual(release.archive,buildSkillArtifact());
+  assert.equal(release.archive[9],255,'gzip must not identify the publishing OS');
   assert.deepEqual(release.manifestBytes,buildSkillRelease().manifestBytes);
   assert.equal(release.manifestSha256,sha(release.manifestBytes));
   const manifest=JSON.parse(Buffer.from(release.manifestBytes).toString());
@@ -95,8 +96,16 @@ test('archive structure and per-file integrity are checked without extraction',(
   rejected(()=>Buffer.alloc(512*1024+1));
 });
 
-test('release metadata gives a positive monotonic source sequence',()=>{
+test('release advances beyond the previous published source sequence',()=>{
   const release=buildSkillRelease();
   const manifest=JSON.parse(release.manifestBytes.toString());
-  assert.ok(Number.isSafeInteger(manifest.releaseSequence)&&manifest.releaseSequence>0);
+  assert.ok(Number.isSafeInteger(manifest.releaseSequence)&&manifest.releaseSequence>2026111404);
+});
+
+test('the media compatibility and write releases share a fixed Skill package',()=>{
+ const release=buildSkillRelease();
+ const manifest=JSON.parse(release.manifestBytes.toString());
+ assert.equal(manifest.releaseSequence,2026120201);
+ assert.equal(manifest.releaseId,'sha256:fee05b2c081dbdbbfd6478b875adbd21e53491d55d1cb800a5415fbcdcba3bdc');
+ assert.equal(release.manifestSha256,'52a0beb0a6c86ce016893ac9b69c60bddec2d389d675af2975b57ae24d6e4cd0');
 });

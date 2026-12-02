@@ -19,7 +19,16 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
  const [showHappened,setShowHappened]=useState(false);
  const [returnPerson,setReturnPerson]=useState<{detail:JournalOriginal;id:string}|null>(null);
  const generation=useRef(0),guard=useRef(onBeforeOpen),originalHeading=useRef<HTMLHeadingElement>(null);guard.current=onBeforeOpen;
- useEffect(()=>{if(detail)originalHeading.current?.focus();},[detail]);
+ const originalTrigger=useRef<HTMLAnchorElement|null>(null),returnFocus=useRef<HTMLElement|null>(null);
+ const memosHeading=useRef<HTMLHeadingElement>(null),journalHeading=useRef<HTMLHeadingElement>(null);
+ useEffect(()=>{
+  if(detail){originalHeading.current?.focus();return;}
+  const target=returnFocus.current;
+  returnFocus.current=null;
+  if(!target?.isConnected)return;
+  target.focus({preventScroll:true});
+  target.scrollIntoView({block:'nearest',inline:'nearest'});
+ },[detail]);
  useEffect(()=>{
   const personal=detail?.current.personal;
   if(!detail||!snapshot||personal?.type!=='journal')return;
@@ -33,6 +42,7 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
   return()=>{active=false;};
  },[detail,snapshot]);
  const load=useCallback(async()=>{
+  originalTrigger.current=null;returnFocus.current=null;
   const token=++generation.current;setBusy(true);setError('');setSnapshot(null);setDetail(null);
   try{
    const result=await readJournalHistory();
@@ -49,7 +59,10 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
   }catch(reason){if(token===generation.current)setError(reason instanceof Error?reason.message:'日记暂时无法读取，请重试。');}
   finally{if(token===generation.current)setBusy(false);}
  },[]);
- const hide=useCallback(()=>{generation.current++;setSnapshot(null);setDetail(null);setReturnPerson(null);setError('');setBusy(false);},[]);
+ const hide=useCallback(()=>{
+  originalTrigger.current=null;returnFocus.current=null;
+  generation.current++;setSnapshot(null);setDetail(null);setReturnPerson(null);setError('');setBusy(false);
+ },[]);
  useEffect(()=>{
   const visibility=()=>{if(document.visibilityState==='hidden')hide();else if(!hasPrivacyBoundary)void load();};
   document.addEventListener('visibilitychange',visibility);window.addEventListener('pagehide',hide);
@@ -59,8 +72,14 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
  async function open(event:MouseEvent<HTMLAnchorElement>,id:string){
   if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||event.button!==0)return;
   event.preventDefault();if(busy||!snapshot||guard.current?.()===false)return;
+  const trigger=event.currentTarget;
   const token=++generation.current;setBusy(true);setError('');setDetail(null);
-  try{const reference=snapshot.history.rows.find(row=>row.id===id);if(!reference)throw Error('日记已不在当前快照中，请重新读取历史。');const original=await readJournalOriginal(fetch,id,snapshot.binding,reference);if(token===generation.current)setDetail(original);}
+  try{
+   const reference=snapshot.history.rows.find(row=>row.id===id);
+   if(!reference)throw Error('日记已不在当前快照中，请重新读取历史。');
+   const original=await readJournalOriginal(fetch,id,snapshot.binding,reference);
+   if(token===generation.current){originalTrigger.current=trigger;setDetail(original);}
+  }
   catch(reason){if(token===generation.current){setSnapshot(null);setError(reason instanceof Error?reason.message:'原文暂时无法读取，请重试。');}}
   finally{if(token===generation.current)setBusy(false);}
  }
@@ -82,8 +101,24 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
  const memoDetail=!!detail&&!!memos?.rows.some(row=>row.id===detail.entry.id);
  const detailLabel=memoDetail?'随手记原文':snapshot?.sources.unclassified.some(row=>row.id===detail?.entry.id)?'记录原文':'日记原文';
  const routine=detail&&detailLabel==='日记原文'?readJournalRoutine(detail.current.text):null;
+ function closeOriginal(){
+  generation.current++;
+  const trigger=originalTrigger.current;
+  returnFocus.current=trigger?.isConnected&&trigger.getClientRects().length
+   ?trigger:memoDetail?memosHeading.current:journalHeading.current;
+  originalTrigger.current=null;
+  const url=new URL(window.location.href);
+  if(url.searchParams.has('record')){
+   url.searchParams.delete('record');
+   window.history.replaceState(window.history.state,'',url.pathname+url.search+url.hash);
+  }
+  setDetail(null);setReturnPerson(null);setBusy(false);
+ }
  const original=detail&&<article className={s.original} aria-label={detailLabel}>
-  <h3 ref={originalHeading} tabIndex={-1}>{detailLabel}</h3>
+  <div className={s.heading}>
+   <h3 ref={originalHeading} tabIndex={-1}>{detailLabel}</h3>
+   <Button type="button" variant="ghost" onClick={closeOriginal}>关闭原文</Button>
+  </div>
   <p><strong>{detail.current.title}</strong> · {detail.current.occurredOn??'记录日期未知'} · 当前版本 {detail.entry.revision}</p>
   {memoDetail&&<p className={s.meta}>来源：LifeOS 本人记录 · 已核对关联主题</p>}
   {activityDay&&<Link href={'/personal/activity?date='+activityDay} prefetch={false} onNavigate={event=>{if(guard.current?.()===false)event.preventDefault();}}>查看当天活动</Link>}
@@ -101,14 +136,14 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
  </article>;
  return <>
   <section className={s.panel} aria-labelledby="records-memos">
-   <div className={s.heading}><h2 id="records-memos">Memos</h2>{activityLink}</div>
+   <div className={s.heading}><h2 id="records-memos" ref={memosHeading} tabIndex={-1}>Memos</h2>{activityLink}</div>
    {recentMemos.length>0?datedList(recentMemos.slice(0,3)):<p className={s.meta} role="status">{busy?'正在读取随手记…':!memos?'随手记暂时无法核对。':snapshot?.sources.unclassified.length?'部分记录分类待核对。':'当前库内暂无已核对的随手记或思考。'}</p>}
    {recentMemos.length>3&&<details className={s.disclosure}><summary>更多随手记</summary>{datedList(recentMemos.slice(3))}</details>}
    {memoDetail&&original}
   </section>
   <section className={s.panel} aria-labelledby="records-journal">
    <div className={s.heading}>
-    <div><h2 id="records-journal">日记</h2>{history&&<p className={s.meta}>北京时间 {history.today}</p>}</div>
+    <div><h2 id="records-journal" ref={journalHeading} tabIndex={-1}>日记</h2>{history&&<p className={s.meta}>北京时间 {history.today}</p>}</div>
     <Button variant="outline" disabled={busy} onClick={()=>void load()}>重新读取历史</Button>
    </div>
    {busy&&<p role="status">正在核对日记与服务器日期…</p>}

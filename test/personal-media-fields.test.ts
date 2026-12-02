@@ -21,17 +21,17 @@ function component(file:string):Record<string,any>{
  },module,module.exports);
  return module.exports;
 }
-function findKind(node:unknown):React.ReactElement<any>|null{
+function findSelect(node:unknown,name:string):React.ReactElement<any>|null{
  if(!React.isValidElement(node))return null;
  const element=node as React.ReactElement<any>;
- if(element.type==='select'&&element.props.name==='mediaKind')return element;
- for(const child of React.Children.toArray(element.props.children)){const found=findKind(child);if(found)return found;}
+ if(element.type==='select'&&element.props.name===name)return element;
+ for(const child of React.Children.toArray(element.props.children)){const found=findSelect(child,name);if(found)return found;}
  return null;
 }
 const {MediaFields}=component('../src/personal-media/fields.tsx');
 function changeKind(value:MediaPersonal,kind:MediaKind):MediaPersonal{
  let changed:MediaPersonal|null=null;
- const tree=MediaFields({value,onChange:(next:MediaPersonal)=>{changed=next;},options:{}}),selector=findKind(tree);
+ const tree=MediaFields({value,onChange:(next:MediaPersonal)=>{changed=next;},options:{}}),selector=findSelect(tree,'mediaKind');
  assert.ok(selector,'the real MediaFields kind selector is available');
  selector.props.onChange({target:{value:kind}});
  assert.ok(changed,'the real MediaFields onChange emits the edited personal fields');
@@ -53,4 +53,26 @@ test('MediaFields clears Douban platform links when crossing book and film/serie
 test('MediaFields keeps inert manual source references when a work kind changes',()=>{
  const value:MediaPersonal={...domain.emptyMediaPersonal('book'),external:{provider:'manual',id:'owner-note',url:'https://example.invalid/owner-reference'}};
  const changed=changeKind(value,'film');assert.deepEqual(changed.external,value.external);assert.doesNotThrow(()=>domain.validateMediaPersonal(changed));
+});
+
+test('legacy media forms omit unavailable writes while existing manual interests retain their original fields',()=>{
+ const legacy=domain.emptyMediaPersonal('book');
+ const form=MediaFields({value:legacy,onChange:()=>assert.fail('new kinds must not be writable'),options:{}});
+ const selector=findSelect(form,'mediaKind');
+ assert.ok(selector);
+ const optionValues=(control:React.ReactElement<any>)=>React.Children.toArray(control.props.children)
+  .map(node=>React.isValidElement<{value:string}>(node)?node.props.value:undefined);
+ assert.deepEqual(optionValues(selector),['book','film','series']);
+ for(const kind of ['music','photography'] as const){
+  selector.props.onChange({target:{value:kind}});
+  const external={provider:'manual',id:'owner-note',url:'https://example.invalid/reference'} as const;
+  const value={...domain.emptyMediaPersonal(kind),external};
+  const existing=MediaFields({value,onChange:()=>assert.fail('read-only interest must not change'),options:{}});
+  assert.equal(existing.props.disabled,true);
+  const existingKind=findSelect(existing,'mediaKind'),provider=findSelect(existing,'mediaProvider');
+  assert.ok(existingKind&&provider);
+  assert.deepEqual(optionValues(existingKind),[kind]);
+  assert.deepEqual(optionValues(provider),['manual']);
+  assert.deepEqual(domain.validateMediaPersonal(value).external,external);
+ }
 });

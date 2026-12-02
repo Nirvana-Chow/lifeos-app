@@ -44,7 +44,7 @@ async function installSyntheticReads(page:Page,origin:string){
   if(!['GET','HEAD'].includes(request.method())){writes++;return route.fulfill({status:405});}
   if(url.pathname.endsWith('/personal/status'))return route.fulfill({json:{scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:'synthetic-space',storageVerified:true,writable:true,allowedTypes:['todo','journal','domain','project','topic']}});
   if(url.pathname.endsWith('/personal/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
-  if(url.pathname.endsWith('/personal/overview'))return route.fulfill({json:{scope:'full-current-snapshot',total:items.length,truncated:false,items,today:url.searchParams.get('today'),observedAt:'2030-11-02T00:00:00Z'}});
+  if(url.pathname.endsWith('/personal/todo/workspace-snapshot'))return route.fulfill({json:{scope:'task-workspace-current-snapshot',access:{scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:'synthetic-space',storageVerified:true,writable:true,allowedTypes:['todo','journal','domain','project','topic']},total:items.length,truncated:false,items,today:url.searchParams.get('today'),observedAt:'2030-11-02T00:00:00Z'}});
   return route.continue();
  });
  return ()=>writes;
@@ -194,7 +194,7 @@ async function fixture(root:string,managedCallback=false,moduleNavigation=false,
  ]);
  await writeFile(join(root,'src/platform/runtime.ts'),'export const readPlatformMfaState=async()=>({kind:"ready"}); export const readPlatformPagePrincipal=async(headers?:Headers)=>headers?.has("x-fixture-denied")?null:({id:"synthetic-owner"}); export const readPlatformPasswordCapability=async()=>true; export const readPlatformLoginCapability=async()=>('+JSON.stringify(sessionRecovery?{mode:'personal',enabled:true,sessionDuration:true,ownerAlias:'owner'}:{sessionDuration:false})+');\n');
  if(sessionRecovery)await writeFile(join(root,'src/business-mcp-oauth/page-state.ts'),'export const readOAuthPageState=async()=>null;');
- if(moduleNavigation)await Promise.all(['journal','schedule','media','cooking','portfolio','[...section]'].map(name=>
+ if(moduleNavigation)await Promise.all(['journal','schedule','media','cooking','portfolio','career','resume','[...section]'].map(name=>
   cp(join(source,'app/personal',name),join(root,'app/personal',name),{recursive:true})));
  if(managedCallback){
   await cp(join(source,'app/account/mcp'),join(root,'app/account/mcp'),{recursive:true});
@@ -270,7 +270,7 @@ test('OPT-IN desktop modules and both Settings entry points follow the existing 
  const writes=await installSyntheticReads(page,origin);
  let overviewReads=0;
  page.on('request',request=>{
-  if(request.method()==='GET'&&new URL(request.url()).pathname==='/api/platform/personal/overview')overviewReads++;
+  if(request.method()==='GET'&&new URL(request.url()).pathname==='/api/platform/personal/todo/workspace-snapshot')overviewReads++;
  });
  let financeEnabled=true,portfolioEnabled=true;
  await page.route(origin+'/api/platform/personal/status',route=>route.fulfill({json:{
@@ -309,35 +309,40 @@ test('OPT-IN desktop modules and both Settings entry points follow the existing 
  await page.getByRole('dialog',{name:'账号操作'}).getByRole('button',{name:'刷新数据',exact:true}).click();
  await expect.poll(()=>overviewReads).toBeGreaterThan(manualReads);
  await page.keyboard.press('Escape');
- await expect(modules.getByRole('button')).toHaveText(expected.map(([name])=>name));
+ await expect(modules.getByRole('button').or(modules.getByRole('link'))).toHaveText(['日常','身体基础','兴趣学习','生活与关系','财务','职业成长']);
  const finance=modules.getByRole('link',{name:'财务',exact:true});
  await expect(finance).toHaveAttribute('href','/personal/finance');
  await expect(nav.getByRole('link',{name:'账户资产投资',exact:true})).toHaveCount(0);
- await expect(header.getByRole('link',{name:'搜索本人记录',exact:true})).toHaveAttribute('href','/personal/search');
+ await expect(header.getByRole('button',{name:'搜索本人记录',exact:true})).toHaveAttribute('aria-haspopup','dialog');
  const mainNav=nav.getByRole('button').or(nav.getByRole('link'));
  for(const [module,items] of expected){
-  const tab=modules.getByRole('button',{name:module,exact:true});
+  await header.getByRole('button',{name:'LifeOS 总览',exact:true}).click();
+  await expect(page).toHaveURL(origin+'/personal');
+  const first=items[0];
+  const tab=modules.getByRole(first.length===2?'link':'button',{name:module,exact:true});
   await tab.focus();await tab.press('Enter');
-  await expect(tab).toHaveAttribute('aria-pressed','true');
+  if(first.length===2)await expect(page).toHaveURL(origin+first[1]);
+  else await expect(tab).toHaveAttribute('aria-pressed','true');
   await expect(mainNav).toHaveText(items.map(([label])=>label));
   for(const [label,href] of items)if(href)await expect(nav.getByRole('link',{name:label,exact:true})).toHaveAttribute('href',href);
  }
- const learning=modules.getByRole('button',{name:'兴趣学习',exact:true});
+ const learning=modules.getByRole('link',{name:'兴趣学习',exact:true});
+ await learning.click();
+ await expect(page).toHaveURL(origin+'/personal/media');
  for(const [label,path] of [['书影音','/personal/media'],['做饭','/personal/cooking']] as const){
-  await learning.click();
   const response=await fetch(origin+path,{redirect:'manual',signal:AbortSignal.timeout(45_000)});
   assert.equal(response.status,200);await response.text();
-  await nav.getByRole('link',{name:label,exact:true}).click();
+  if(label==='做饭')await nav.getByRole('link',{name:label,exact:true}).click();
   await expect(page).toHaveURL(origin+path);
   await expect(page.getByRole('heading',{name:label,exact:true,level:1})).toBeVisible();
-  await expect(learning).toHaveAttribute('aria-pressed','true');
   await expect(nav.getByRole('link',{name:label,exact:true})).toHaveAttribute('aria-current','page');
  }
  await header.getByRole('button',{name:'LifeOS 总览',exact:true}).click();
  await expect(page).toHaveURL(origin+'/personal');
  await modules.getByRole('button',{name:'日常',exact:true}).click();
  await nav.getByRole('button',{name:'待办',exact:true}).click();
- await page.getByRole('button',{name:'项目分类视图',exact:true}).click();
+ await expect(page.getByRole('button',{name:'项目分类视图',exact:true})).toHaveCount(0);
+ await page.goto(origin+'/personal?page=projects',{waitUntil:'domcontentloaded'});
  await expect(page).toHaveURL(origin+'/personal?page=projects');
  await expect(modules.getByRole('button',{name:'日常',exact:true})).toHaveAttribute('aria-pressed','true');
  await modules.getByRole('button',{name:'日常',exact:true}).click();
@@ -638,10 +643,10 @@ test('OPT-IN standalone settings preserves drafts/history and bounded task viewp
    if(r.method()==='POST'&&u.pathname==='/__nextjs_original-stack-frames')return route.continue();
    if(!['GET','HEAD'].includes(r.method())){writes++;return route.fulfill({status:405});}
    // Overview widgets verify the owner independently. Count the workspace controller's availability and data reads.
-   if(u.pathname.endsWith('/personal/availability')||u.pathname.endsWith('/personal/overview'))personalReads++;
+   if(u.pathname.endsWith('/personal/availability')||u.pathname.endsWith('/personal/todo/workspace-snapshot'))personalReads++;
    if(u.pathname.endsWith('/personal/status'))return route.fulfill({json:{scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:'synthetic-space',storageVerified:true,writable:true,allowedTypes:['todo','journal','domain','project','topic']}});
    if(u.pathname.endsWith('/personal/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
-   if(u.pathname.endsWith('/personal/overview'))return route.fulfill({json:{scope:'full-current-snapshot',total:items.length,truncated:false,items,today:u.searchParams.get('today'),observedAt:'2030-11-02T00:00:00Z'}});
+   if(u.pathname.endsWith('/personal/todo/workspace-snapshot'))return route.fulfill({json:{scope:'task-workspace-current-snapshot',access:{scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:'synthetic-space',storageVerified:true,writable:true,allowedTypes:['todo','journal','domain','project','topic']},total:items.length,truncated:false,items,today:u.searchParams.get('today'),observedAt:'2030-11-02T00:00:00Z'}});
    return route.continue();
   });
   await page.goto(origin+'/personal?page=tasks');await expect(page.locator('[data-task-grid="reui"]')).toBeVisible();
@@ -675,7 +680,7 @@ test('OPT-IN standalone settings preserves drafts/history and bounded task viewp
   if(width<850)await expect(page.getByRole('button',{name:'打开导航',exact:true})).toBeHidden();
   await page.locator('aside').getByRole('button',{name:'待办',exact:true}).click();
   assert.equal(personalReads,reads,'client page transitions retain the verified data controller');
-  await viewport.evaluate(e=>e.scrollTop=0);await viewport.getByText('合成待办甲',{exact:true}).dblclick();
+  await viewport.evaluate(e=>e.scrollTop=0);await viewport.getByRole('button',{name:'查看待办详情：合成待办甲',exact:true}).press('F2');
   const input=page.getByRole('textbox',{name:'编辑待办',exact:true});await input.fill('未保存合成草稿');
   await confirmDiscard(page,false,nav);await expect(settingsPage).toHaveCount(0);
   await expect(input).toHaveValue('未保存合成草稿');assert.equal(writes,0,'refused settings departure never blur-submits or discards the draft');
@@ -928,12 +933,11 @@ test('OPT-IN settings category returns to the requested panel after requirement 
  await categories.getByRole('button',{name:'需求池',exact:true}).click();await expect(page.getByLabel('搜索需求',{exact:true})).toBeVisible();
  await categories.getByRole('button',{name:'安全与密码',exact:true}).click();
  await expect(page).toHaveURL(origin+'/personal?page=settings&panel=security');await expect(page.getByLabel('原密码',{exact:true})).toBeVisible();
- const living=page.getByRole('navigation',{name:'切换模块',exact:true}).getByRole('button',{name:'兴趣学习',exact:true});
- await living.click();
- await expect(living).toHaveAttribute('aria-pressed','true');
- await expect(page.getByRole('navigation',{name:'主导航'}).getByRole('link',{name:'做饭'})).toBeVisible();
+ const daily=page.getByRole('navigation',{name:'切换模块',exact:true}).getByRole('button',{name:'日常',exact:true});
+ await daily.click();
+ await expect(page).toHaveURL(origin+'/personal');
+ await expect(page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'总览'})).toBeVisible();
  await expect(categories).toHaveCount(0);
- await expect(page.getByLabel('原密码',{exact:true})).toBeVisible();
  await page.locator('header').getByRole('button',{name:'打开设置'}).click();
  await expect(page).toHaveURL(origin+'/personal?page=settings');
  await expect(categories.getByRole('button',{name:'标签',exact:true})).toHaveCount(0);
@@ -961,7 +965,7 @@ test('OPT-IN feedback dirty and uncertain state guards settings links and docume
   if(url.pathname==='/api/platform/status')return route.fulfill(authorized?{json:{scope:'isolated-synthetic-review',personalAccountReady:false,personalDataAuthorized:false,storage:{type:'postgresql',schemaVersion:2,restrictedRoleVerified:true},features:{training:{readable:true,writesEnabled:false,activationRequiresAcceptance:true}},extensions:{calendar:{configured:false,restrictedRoleVerified:false},chat:{configured:false,restrictedRoleVerified:false}},ai:{configured:false,settingsPersistable:false,secretStoreReady:false,externalCallsEnabled:false}}}:{status:403,json:{error:{message:'Synthetic revoked'}}});
   if(url.pathname.endsWith('/personal/status'))return route.fulfill(authorized?{json:{scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:'synthetic-space',storageVerified:true,writable:true,allowedTypes:['todo','journal','domain','project','topic'],requirementsEnabled:true,requirementSupportEnabled:true}}:{status:403,json:{error:{message:'Synthetic revoked'}}});
   if(url.pathname.endsWith('/personal/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
-  if(url.pathname.endsWith('/personal/overview'))return route.fulfill({json:{scope:'full-current-snapshot',total:items.length,truncated:false,items,today:url.searchParams.get('today'),observedAt:'2030-11-02T00:00:00Z'}});
+  if(url.pathname.endsWith('/personal/todo/workspace-snapshot'))return route.fulfill(!authorized?{status:403,json:{error:{code:'ACCOUNT_NOT_ALLOWED'}}}:{json:{scope:'task-workspace-current-snapshot',access:{scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:'synthetic-space',storageVerified:true,writable:true,allowedTypes:['todo','journal','domain','project','topic']},total:items.length,truncated:false,items,today:url.searchParams.get('today'),observedAt:'2030-11-02T00:00:00Z'}});
   if(url.pathname.endsWith('/requirements/snapshot'))return route.fulfill({json:{scope:'full-current-requirements-snapshot',total:0,truncated:false,items:[],baseline:requirements()}});
   if(url.pathname.endsWith('/requirement-support/feedback/snapshot'))return route.fulfill({json:{scope:'full-current-feedback-snapshot',total:0,truncated:false,items:[]}});
   if(url.pathname.endsWith('/requirement-support/updates'))return route.fulfill({json:{}});

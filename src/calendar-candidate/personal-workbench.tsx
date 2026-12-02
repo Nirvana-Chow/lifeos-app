@@ -7,6 +7,7 @@ import {Dialog,DialogContent,DialogTitle,DialogDescription} from '../ui-review/u
 import {Button} from '../ui-review/ui/button';
 import {dateInCalendarZone,shiftCalendarDate,calendarDayNumber,calendarWeekStart,validateCalendarWindow,type CalendarRecord} from './personal-projection';
 import {normalizeCalendarPersonalFields,type CalendarPersonalFields,type CalendarPersonal,type CalendarReference} from './personal-domain';
+import {validateCalendarZone} from './domain';
 import {readPersonalCalendarReferences,readPersonalCalendarStatus,readPersonalCalendarSnapshot,readPersonalCalendarRecord,readPersonalCalendarCommand,freezePersonalCalendarCommand,keepPersonalCalendarCommand,clearPersonalCalendarCommand,sendPersonalCalendarCommand,PersonalCalendarClientError,type PersonalCalendarStatus,type CalendarSnapshot,type PersonalCalendarCommand,type CalendarBinding} from './personal-client';
 import {PersonalCalendarGrid} from './personal-calendar-grid';
 import layout from './personal-calendar-grid.module.css';
@@ -19,7 +20,12 @@ const emptyOptions:CalendarReferenceOptions={projects:[],domains:[],people:[]};
 const labels:Record<Kind,string>={event:'日程',anniversary:'生日 / 纪念日',countdown:'倒计时','life-stage':'人生阶段'};
 const errorText=(error:unknown)=>error instanceof Error?error.message:'操作未完成，请保留输入。';
 const scopeOf=(owner:CalendarBinding)=>JSON.stringify([owner.ownerId,owner.spaceId]);
-const initialZone=()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';}catch{return'UTC';}};
+function initialZone(){
+ try{
+  // The runtime can report a legacy identifier outside the supported calendar format.
+  return validateCalendarZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
+ }catch{return 'UTC';}
+}
 const fresh=(kind:Kind='event',timeZone='UTC'):CalendarPersonalFields=>({title:'',text:'',occurredOn:null,personal:{type:'calendar',schemaVersion:1,links:{project:null,domain:null,people:[]},...kind==='event'?{calendarKind:kind,schedule:null}:kind==='anniversary'?{calendarKind:kind,occasion:'anniversary',originOn:null,monthDay:null,calendarSystem:'gregorian',repeat:'yearly',timeZone}:kind==='countdown'?{calendarKind:kind,targetOn:null,timeZone}:{calendarKind:kind,startOn:null,endOn:null}} as CalendarPersonal});
 function dateLabel(record:CalendarRecord){const p=record.fields.personal;if(p.calendarKind==='event')return!p.schedule?'未排期':p.schedule.kind==='all-day'?`${p.schedule.startDate} 至 ${p.schedule.endDate}（结束日不含）`:`${p.schedule.startAt} → ${p.schedule.endAt} · ${p.schedule.timeZone}`;if(p.calendarKind==='anniversary')return(p.originOn??p.monthDay??'日期未知')+(p.repeat==='yearly'?' · 每年':'');if(p.calendarKind==='countdown')return p.targetOn??'目标日期未设置';return`${p.startOn??'开始未知'} 至 ${p.endOn??'结束未设置'}`;}
 function shiftMonth(month:string, offset:number) {
@@ -29,7 +35,7 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  const [rowEstimate,setRowEstimate]=useState(52);
  useEffect(()=>{if(typeof window.matchMedia!=='function')return;const media=window.matchMedia('(min-width:1024px) and (pointer:fine)');const update=()=>setRowEstimate(media.matches?40:52);update();media.addEventListener('change',update);return()=>media.removeEventListener('change',update);},[]);
  const [status,setStatus]=useState<PersonalCalendarStatus|null>(null),[snapshot,setSnapshot]=useState<{scope:string;requestKey:string;value:CalendarSnapshot}|null>(null),[view,setView]=useState<View|'week'>('calendar');
- const [zone,setZone]=useState(initialZone),[day,setDay]=useState(()=>dateInCalendarZone(new Date().toISOString(),initialZone())),[search,setSearch]=useState(''),[kind,setKind]=useState('all');
+ const [zone,setZone]=useState(initialZone),[day,setDay]=useState(()=>dateInCalendarZone(new Date().toISOString(),zone)),[search,setSearch]=useState(''),[kind,setKind]=useState('all');
  const [referenceNotice,setReferenceNotice]=useState<{scope:string;text:string}|null>(null);
  const [loadedReferences,setLoadedReferences]=useState<{scope:string;value:CalendarReferenceOptions}|null>(null);
  const [editor,setEditor]=useState<Editor|null>(null),[pending,setPending]=useState<PersonalCalendarCommand|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState(''),[conflict,setConflict]=useState(false);
@@ -76,7 +82,7 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
    <div className={s.views}><div role="group" aria-label="日程视图">{([['table','表格'],['calendar','月历'],['week','周历'],['life-stages','人生阶段']] as const).map(([value,label])=><Button variant="ghost" key={value} aria-pressed={view===value} onClick={()=>setView(value)}>{label}</Button>)}</div><span role="status">{shown?`${shown.total} 条 · 已完整读取`:'尚未完整读到记录'}</span></div>
    {shownPending&&<div className={s.pending} role="status"><p>保存结果尚未确认，原请求已保留。</p><Button variant="outline" disabled={busy||!writable} onClick={()=>void send(shownPending)}>重试原请求</Button>{conflict&&shownPending.path&&<Button variant="outline" disabled={busy} onClick={()=>void rebase()}>读取最新版本，保留草稿</Button>}</div>}
    {shown&&view==='table'&&<div className={s.table} data-personal-calendar-grid="reui"><DataGridContainer><DataGrid table={table} recordCount={shown.total} i18n={{labels:{empty:'没有符合条件的日程'}}} tableLayout={{width:'fixed',headerSticky:true,columnsResizable:true,cellSelection:false}}><DataGridTableVirtual height="100%" estimateSize={rowEstimate} overscan={10}/></DataGrid></DataGridContainer></div>}
-   {shown&&(view==='calendar'||view==='week')&&<PersonalCalendarGrid snapshot={shown} mode={weekly?'week':'month'} day={day} today={today} selectDay={setDay} openRecord={record=>void open(record)}/>}
+   {shown&&(view==='calendar'||view==='week')&&<PersonalCalendarGrid snapshot={shown} mode={weekly?'week':'month'} day={day} today={today} selectDay={setDay} openRecord={record=>void open(record)} blocked={blocked}/>}
    {shown&&view==='life-stages'&&<section className={s.stages} aria-label="人生阶段记录">{stageRows.length?<ol>{stageRows.map(record=>{const stage=record.fields.personal as Extract<CalendarPersonal,{calendarKind:'life-stage'}>;return<li key={record.id}><Button variant="ghost" onClick={()=>void open(record)}>{record.fields.title}</Button><p>{stage.startOn?<time dateTime={stage.startOn}>{stage.startOn}</time>:'开始未知'} 至 {stage.endOn?<time dateTime={stage.endOn}>{stage.endOn}</time>:'结束未设置'}</p>{stage.startOn&&stage.endOn?<><svg className={s.stageTrack} viewBox="0 0 1000 18" preserveAspectRatio="none" role="img" aria-label={`${record.fields.title}：${stage.startOn} 至 ${stage.endOn}`}><rect x={(calendarDayNumber(stage.startOn)-stageStart)/(stageEnd-stageStart)*1000} y={3} width={(calendarDayNumber(stage.endOn)-calendarDayNumber(stage.startOn)+1)/(stageEnd-stageStart)*1000} height={12} rx={3}/></svg><p className={s.stageDuration}>共 {calendarDayNumber(stage.endOn)-calendarDayNumber(stage.startOn)+1} 个自然日（含首尾）</p></>:<p>日期尚不完整，未生成时间区间。</p>}</li>;})}</ol>:<p>还没有人生阶段记录。可以新建并明确起止日期。</p>}</section>}
    {!!shown?.projection.countdowns.length&&<section className={s.countdowns} aria-label="倒计时"><h3>倒计时</h3>{shown.projection.countdowns.map(item=><p key={item.recordId}>{shown.entries.find(record=>record.id===item.recordId)?.fields.title}：{item.daysRemaining===null?'日期未设置':item.daysRemaining===0?'今天':item.daysRemaining>0?`还有 ${item.daysRemaining} 天`:`已过去 ${-item.daysRemaining} 天`}<small>（按记录时区，截至 {item.asOfDate}）</small></p>)}</section>}
    {!!shown?.projection.unscheduled.length&&<p className={s.meta}>另有 {shown.projection.unscheduled.length} 条日期未完整设置，保留在表格中。</p>}

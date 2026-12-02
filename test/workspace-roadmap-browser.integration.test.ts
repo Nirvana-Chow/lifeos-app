@@ -97,17 +97,18 @@ test('OPT-IN synthetic roadmap, category navigation and topic settings use the s
    if(!['GET','HEAD'].includes(request.method())){writes++;return route.fulfill({status:405});}
    if(url.pathname==='/api/platform/personal/status')return route.fulfill({json:{scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:'synthetic-space',storageVerified:true,writable:true,allowedTypes:['todo','journal','domain','project','topic']}});
    if(url.pathname==='/api/platform/personal/availability')return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
-   if(url.pathname==='/api/platform/personal/overview')return route.fulfill({json:{scope:'full-current-snapshot',total:items.length,truncated:false,items,today:url.searchParams.get('today'),observedAt:'2030-11-02T00:00:00Z'}});
+   if(url.pathname==='/api/platform/personal/todo/workspace-snapshot')return route.fulfill({json:{scope:'task-workspace-current-snapshot',access:{scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:'synthetic-space',storageVerified:true,writable:true,allowedTypes:['todo','journal','domain','project','topic']},total:items.length,truncated:false,items,today:url.searchParams.get('today'),observedAt:'2030-11-02T00:00:00Z'}});
    return route.continue();
   });
   await page.goto(origin+'/personal?page=tasks',{waitUntil:'domcontentloaded',timeout:55000});
   await expect(page.getByRole('heading',{level:1,name:'待办',exact:true})).toBeVisible();
   await expect(page.locator('[data-task-grid="reui"]').getByText('合成待办甲',{exact:true})).toBeVisible();
   if(width<850)await expect(page.getByRole('button',{name:'打开导航',exact:true})).toBeHidden();
-  await expect(page.getByRole('navigation',{name:'主导航',exact:true}).getByRole('button')).toHaveText(['总览','待办','项目','领域']);
+  await expect(page.getByRole('navigation',{name:'主导航',exact:true}).getByRole('button')).toHaveText(['总览','待办']);
   const sections=page.getByRole('navigation',{name:'待办分类视图'});
   await expect(page.getByText('管理项目与领域',{exact:true})).toHaveCount(0);
-  await sections.getByRole('button',{name:'项目分类视图',exact:true}).click();
+  await expect(sections).toHaveCount(0);
+  await page.goto(origin+'/personal?page=projects',{waitUntil:'domcontentloaded'});
   await expect(page).toHaveURL(origin+'/personal?page=projects');
   const projects=page.locator('[data-category-grid="reui"]');
   await expect(projects.getByText('合成项目甲',{exact:true})).toBeVisible();

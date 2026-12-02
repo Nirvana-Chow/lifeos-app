@@ -42,8 +42,9 @@ test('OPT-IN signed-in mobile routes keep the shared shell, layout preference an
  const config={ownerId:'mobile-owner',ownerEmail:'fixture@example.test',spaceId:'mobile-space',databaseName:'fixture',baseURL:origin,approval:'personal-manual-v1',allowedTypes:['todo','journal','project','domain','topic'],requirementsEnabled:true,calendarEnabled:true,healthEnabled:true,mediaEnabled:true,careerEnabled:true,...(followup?{peopleEnabled:true,financeEnabled:true,portfolioEnabled:true} as const:{})} as const;
  const repo=new MemoryPort();
  repo.readCurrentSnapshot=async owner=>structuredClone([...repo.rows.values()].filter(row=>row.ownerId===owner));
+ const workspaceRepo=Object.assign(repo,{readTaskWorkspaceSnapshot:repo.readCurrentSnapshot});
  let writable=true,writes=0;
- const handler=createPersonalPlatformHandler({config,repository:repo,storageVerified:true,sessions:{read:async()=>({userId:config.ownerId,email:config.ownerEmail})},assertWritable:async()=>{if(!writable)throw Error('read only');}});
+ const handler=createPersonalPlatformHandler({config,repository:workspaceRepo,storageVerified:true,sessions:{read:async()=>({userId:config.ownerId,email:config.ownerEmail})},assertWritable:async()=>{if(!writable)throw Error('read only');}});
  async function seed(type:string,key:string,fields:object){
   const response=await handler(new Request(origin+'/api/platform/personal/'+type,{method:'POST',headers:{origin,host:new URL(origin).host,'content-type':'application/json','idempotency-key':key},body:JSON.stringify({spaceId:config.spaceId,confirmed:true,fields})}));
   const value=await response.json();
@@ -76,7 +77,7 @@ test('OPT-IN signed-in mobile routes keep the shared shell, layout preference an
   const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
   const go=async(path:string)=>{await page.goto(origin+path,{waitUntil:'domcontentloaded',timeout:80000});};
   const awaitMobile=async(title:string)=>{await expect(main.getByRole('heading',{name:title,level:1,exact:true})).toBeVisible({timeout:20000});await expect(header.getByRole('button',{name:'切换到桌面版'})).toBeVisible({timeout:20000});};
-  const readyHome=async()=>{await go('/personal');await awaitMobile('总览');await expect(header.getByRole('link',{name:'搜索本人记录'})).toBeVisible({timeout:20000});};
+  const readyHome=async()=>{await go('/personal');await awaitMobile('总览');await expect(header.getByRole('button',{name:'搜索本人记录'})).toBeVisible({timeout:20000});};
   const openDrawer=async()=>{await header.getByRole('button',{name:'打开导航',exact:true}).click();await expect(drawer).toBeVisible();};
   const checkBox=async(path:string,title:string,mode='mobile')=>{
    await expect(page).toHaveURL(origin+path,{timeout:50000});
@@ -103,10 +104,12 @@ test('OPT-IN signed-in mobile routes keep the shared shell, layout preference an
   };
   await run('followup daily task organization',async()=>{
    await readyHome();await openDrawer();
-   await drawer.getByRole('button',{name:'个人项目',exact:true}).click();
+   await expect(drawer.getByRole('button',{name:'个人项目',exact:true})).toHaveCount(0);
+   await expect(drawer.getByRole('button',{name:'领域',exact:true})).toHaveCount(0);
+   await page.goto(origin+'/personal?page=projects',{waitUntil:'domcontentloaded'});
    await checkBox('/personal?page=projects','个人项目');
    await expect(main.getByText('合成移动项目',{exact:true})).toBeVisible();
-   await openDrawer();await drawer.getByRole('button',{name:'领域',exact:true}).click();
+   await page.goto(origin+'/personal?page=areas',{waitUntil:'domcontentloaded'});
    await checkBox('/personal?page=areas','领域');
    await page.goBack({waitUntil:'domcontentloaded'});
    await checkBox('/personal?page=projects','个人项目');
@@ -128,6 +131,33 @@ test('OPT-IN signed-in mobile routes keep the shared shell, layout preference an
    await checkBox('/personal/portfolio','账户资产投资');
    await page.goBack({waitUntil:'domcontentloaded'});
    await checkBox('/personal/finance','财务');
+  });
+  await run('followup desktop module opens its first available page',async()=>{
+   await readyHome();
+   try{
+    await header.getByRole('button',{name:'切换到桌面版'}).click();
+    const modules=header.getByRole('navigation',{name:'切换模块'});
+    const interests=modules.getByRole('link',{name:'兴趣学习',exact:true});
+    await expect(interests).toHaveAttribute('href','/personal/media',{timeout:4000});
+    await interests.focus();
+    await page.keyboard.press('Enter');
+    await checkBox('/personal/media','书影音','desktop');
+    await expect(interests).toHaveAttribute('aria-current','page');
+    await expect(page.locator('aside').getByRole('link',{name:'做饭',exact:true})).toBeVisible();
+    await header.getByRole('button',{name:'切换到手机版'}).click();
+    await openDrawer();
+    await drawer.getByRole('button',{name:'生活与关系',exact:true}).click();
+    await drawer.getByRole('button',{name:'关闭导航',exact:true}).click();
+    await header.getByRole('button',{name:'切换到桌面版'}).click();
+    const historyLength=await page.evaluate(()=>history.length);
+    await interests.click();
+    await expect(page.locator('aside').getByRole('link',{name:'做饭',exact:true})).toBeVisible();
+    assert.equal(await page.evaluate(()=>history.length),historyLength);
+    await modules.getByRole('button',{name:'日常',exact:true}).click();
+    await checkBox('/personal','总览','desktop');
+   }finally{
+    await page.evaluate(()=>localStorage.removeItem('lifeos-ui-workspace-layout'));
+   }
   });
   await run('followup requirements from settings drawer',async()=>{
    await readyHome();
@@ -234,7 +264,10 @@ test('OPT-IN signed-in mobile routes keep the shared shell, layout preference an
   });
   await run('legacy linked project editor',async()=>{
    await go('/personal?page=tasks');await awaitMobile('待办');
-   await main.getByRole('link',{name:'查看项目：合成移动项目',exact:true}).click();
+   await main.getByRole('button',{name:'查看待办详情：合成移动待办',exact:true}).click();
+   const taskDetail=page.getByRole('dialog',{name:'待办详情',exact:true});
+   await taskDetail.getByText('关联',{exact:true}).click();
+   await taskDetail.getByRole('link',{name:'合成移动项目',exact:true}).click();
    const path='/personal/edit?type=project&id='+project.id;
    await checkBox(path,'项目');
    await expect(main.getByLabel('标题',{exact:true})).toHaveValue('合成移动项目',{timeout:25000});
