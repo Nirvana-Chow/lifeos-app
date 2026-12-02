@@ -124,9 +124,13 @@ test('new world associations fail closed for invalid provenance or a retired rev
   const retired = sourceUrl.replace(/oldid=\d+$/, 'oldid=1234567');
   assert.equal((await send('cooking', 'POST', world({id,sourceUrl:retired}))).status, 400);
   try {
+    recipe.sourceUrl = retired;
+    assert.equal((await send('cooking', 'POST', world({id,sourceUrl:retired}))).status, 400);
+    recipe.sourceUrl = sourceUrl;
     recipe.attribution = {...attribution!, authorsUrl:'https://example.invalid/other-history'};
     assert.equal((await send('cooking', 'POST', world({id,sourceUrl}))).status, 400);
   } finally {
+    recipe.sourceUrl = sourceUrl;
     recipe.attribution = attribution;
   }
   assert.equal(repo.rows.size, 0);

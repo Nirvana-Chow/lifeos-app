@@ -22,7 +22,6 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
  await mkdir(join(root,'app','login'));
  await Promise.all([
   cp(join(source,'src'),join(root,'src'),{recursive:true}),
-  cp(join(source,'third-party','wikibooks'),join(root,'third-party','wikibooks'),{recursive:true}),
   cp(join(source,'app','personal','cooking'),join(root,'app','personal','cooking'),{recursive:true}),
   ...['layout.tsx','globals.css','theme.css'].map(name=>cp(join(source,'app',name),join(root,'app',name))),
   cp(join(source,'postcss.config.mjs'),join(root,'postcss.config.mjs')),

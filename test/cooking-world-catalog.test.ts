@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
 import {getRecipe, getRecordableRecipe, listRecipes} from '../src/cooking/catalog.ts';
+import {parseCookingRecipeSource} from '../src/cooking/recipe-source.ts';
 import {rankRecipes, suggestionGroup} from '../src/cooking/filter.ts';
 
 const original = JSON.parse(readFileSync('src/cooking/catalog-data.json', 'utf8'));
@@ -60,6 +61,12 @@ test('world source revisions and adapted data match their separate license manif
     const recipe = getRecipe(page.id)!;
     assert.equal(recipe.sourceUrl, page.sourceUrl);
     assert.equal(recipe.attribution?.authorsUrl, page.authorsUrl);
+    assert.equal(getRecordableRecipe(page.id)?.sourceUrl,page.sourceUrl);
+    const source = parseCookingRecipeSource(page.sourceUrl);
+    assert.ok(source?.provider === 'wikibooks');
+    assert.equal(source.title,page.title);
+    assert.equal(source.revision,String(page.revision));
+    assert.equal(source.authorsUrl,page.authorsUrl);
     assert.equal(new URL(page.sourceUrl).searchParams.get('oldid'), String(page.revision));
     assert.equal(createHash('sha256').update('wikibooks:' + page.title).digest('hex').slice(0,16), page.id);
     assert.match(page.upstreamWikitextSha256, /^[a-f0-9]{64}$/);
