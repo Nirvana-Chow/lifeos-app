@@ -211,7 +211,7 @@ export async function verifyAttempt(id:Identity,needs:Row,apiRead:typeof api,wai
  if(full)await verifiedArtifact(apiRead,rendered['compiled-id'],'lifeos-compiled-'+identityString(id).replaceAll(':','-'),id);
  // GitHub can report a completed job before all of its named steps are available.
  // Re-observe incomplete evidence only. A contradictory result is terminal.
- for(const milliseconds of [1000,2000,4000,8000]) {
+ for(const milliseconds of [1000,2000,4000,8000,15000,30000,30000]) {
   if(incomplete===null)break;
   await wait(milliseconds);
   incomplete=await observe();

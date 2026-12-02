@@ -138,10 +138,10 @@ for(const [label,unready] of [['missing',withoutRendered],['pending',pendingRend
  test('fails closed after bounded reads while a required producer stays '+label,async()=>{
   const a=attempt('full');
   const snapshot=unready(a);
-  const search=observations(a,snapshot,snapshot,snapshot,snapshot,snapshot,snapshot);
+  const search=observations(a,...Array(8).fill(snapshot));
   await assert.rejects(search.verify(),/REQUIRED_JOB_UNCONFIRMED/);
-  assert.deepEqual(search.waits,[1000,2000,4000,8000]);
-  assert.equal(a.calls.filter(path=>path===attemptUrl(51,1)).length,5);
+  assert.deepEqual(search.waits,[1000,2000,4000,8000,15000,30000,30000]);
+  assert.equal(a.calls.filter(path=>path===attemptUrl(51,1)).length,8);
  });
 }
 const recoveryMfa='Run isolated native MFA PostgreSQL acceptance';
@@ -164,12 +164,20 @@ test('re-observes incomplete named steps for an already successful producer',asy
  assert.deepEqual(search.waits,[1000]);
  assert.deepEqual(a.calls,[attemptUrl(51,2),'/actions/artifacts/601',attemptUrl(51,2)]);
 });
+test('named steps that appear 60 seconds later still verify without another run',async()=>{
+ const a=attempt('full'),{response}=partiallyReportedRecovery(a);
+ const search=observations(a,...Array(6).fill(response));
+ assert.deepEqual(await search.verify(),{sourceSha:sha,runId:51,runAttempt:1,profile:'full',visual:'not-scheduled'});
+ assert.deepEqual(search.waits,[1000,2000,4000,8000,15000,30000]);
+ assert.equal(a.calls.filter(path=>path===attemptUrl(51,1)).length,7);
+ assert.equal(a.calls.filter(path=>path==='/actions/artifacts/601').length,1);
+});
 test('an already successful producer never qualifies with persistently incomplete named steps',async()=>{
  const a=attempt('full'),{response}=partiallyReportedRecovery(a);
- const search=observations(a,response,response,response,response,response,response);
+ const search=observations(a,...Array(8).fill(response));
  await assert.rejects(search.verify(),/NAMED_STEP_EVIDENCE_UNCONFIRMED/);
- assert.deepEqual(search.waits,[1000,2000,4000,8000]);
- assert.equal(a.calls.filter(path=>path===attemptUrl(51,1)).length,5);
+ assert.deepEqual(search.waits,[1000,2000,4000,8000,15000,30000,30000]);
+ assert.equal(a.calls.filter(path=>path===attemptUrl(51,1)).length,8);
 });
 test('an incomplete step cannot conceal contradictory, duplicate or malformed exact step evidence',async()=>{
  for(const contradiction of ['failed','unexpected-skip','duplicate','malformed'] as const){
