@@ -58,8 +58,8 @@ const journalAutosaveDelayMs=1200;
 class PersonalReadError extends Error{
  constructor(readonly status:number,message:string){super(message);}
 }
-async function json(path:string){
- const response=await fetch('/api/platform/personal/'+path,{credentials:'same-origin',cache:'no-store'});
+async function json(path:string,signal?:AbortSignal){
+ const response=await fetch('/api/platform/personal/'+path,{credentials:'same-origin',cache:'no-store',signal});
  const value=await response.json().catch(error=>{if(response.ok)throw error;return null;});
  if(!response.ok)throw new PersonalReadError(response.status,value?.error?.message||'读取未完成，请重试。');
  return value;
@@ -79,8 +79,8 @@ function existingThoughtTopics(entries:PublicEntry[],spaceId:string){
  });
 }
 const thoughtTopicKey=(pin:PersonalReference)=>JSON.stringify([pin.id,pin.sourceId,pin.revision]);
-async function readThoughtTopicSnapshot(spaceId:string):Promise<PublicEntry[]>{
- const snapshot=await json('topic/snapshot');
+async function readThoughtTopicSnapshot(spaceId:string,read=json):Promise<PublicEntry[]>{
+ const snapshot=await read('topic/snapshot');
  if(snapshot.scope!=='full-current-snapshot'||snapshot.truncated!==false||!Array.isArray(snapshot.items)||
   snapshot.total!==snapshot.items.length||snapshot.items.length>10000)throw Error();
  const topics=snapshot.items.map((entry:unknown)=>ownerRecord(entry,'topic',spaceId));
@@ -150,6 +150,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  },[blocked,editor,verified]);
  // Hosted traversal may cancel a passive refresh. Detail reads and mutations still own the guard.
  const refreshing=useRef(false);
+ const refreshRequest=useRef<AbortController|null>(null);
  function leave(allowRefresh=false){
   const draft=currentDraft();
   const allowed=(!busyRef.current||allowRefresh&&refreshing.current)&&!['saving','uncertain'].includes(session.current?.getSnapshot().phase??'')&&(!draft||JSON.stringify(draft.fields)===draft.initial||window.confirm('放弃尚未保存的修改？'));
@@ -160,20 +161,31 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  useEffect(()=>{const warn=(event:BeforeUnloadEvent)=>{if(dirty||blocked){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',warn);return()=>window.removeEventListener('beforeunload',warn);},[dirty,blocked]);
  async function refresh(){
   const token=++generation.current;
+  refreshRequest.current?.abort();
+  const controller=new AbortController();
+  refreshRequest.current=controller;
+  const isCurrent=()=>token===generation.current&&!controller.signal.aborted;
+  async function read(path:string){
+   if(isCurrent()){
+    const result=await json(path,controller.signal);
+    if(isCurrent())return result;
+   }
+   throw new DOMException('Background read cancelled','AbortError');
+  }
   refreshing.current=true;setBusy(true);setError('');
   try{
-   const next=readStatus(await json('status'));
+   const next=readStatus(await read('status'));
    if(!recordModuleEnabled(type,next))throw Error('此模块尚未开放。');
    if(thoughtPopup&&keyOf(next)!==thoughtPopup.scope)throw Error('本人空间已变化，请重新核对。');
    if(thoughtPopup&&!canWriteThought(next))throw Error('当前没有新增思考权限。');
-   const data=thoughtPopup?{items:[],truncated:false,total:0}:await json(type+'/snapshot');
+   const data=thoughtPopup?{items:[],truncated:false,total:0}:await read(type+'/snapshot');
    if(!Array.isArray(data.items)||data.truncated!==false||data.total!==data.items.length)throw Error('完整记录未读取完成。');
    const rows=data.items.map((entry:unknown)=>ownerRecord(entry,type,next.spaceId));
-   const references=thoughtPopup?{items:await readThoughtTopicSnapshot(next.spaceId)}:
-    await json('overview?today='+new Date().toISOString().slice(0,10));
-   let after=readStatus(await json('status'));
+   const references=thoughtPopup?{items:await readThoughtTopicSnapshot(next.spaceId,read)}:
+    await read('overview?today='+new Date().toISOString().slice(0,10));
+   let after=readStatus(await read('status'));
    if(!recordModuleEnabled(type,after))throw Error('此模块尚未开放。');
-   if(token!==generation.current)return;
+   if(!isCurrent())return;
    const scope=keyOf(after);
    if(keyOf(next)!==scope){
     if(type==='journal'){discardJournalDraft();hide();setError('本人空间已变化，请重新核对。');}
@@ -184,10 +196,9 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    let recoveredTopics:PublicEntry[]|undefined;
    if(!thoughtPopup&&draftCache.current?.editor.thoughtNeedsAuthorization){
     if(!canWriteThought(after))throw Error('本人身份或写入权限须重新核对。');
-    recoveredTopics=await readThoughtTopicSnapshot(after.spaceId);
-    if(token!==generation.current)return;
-    after=readStatus(await json('status'));
-    if(token!==generation.current)return;
+    recoveredTopics=await readThoughtTopicSnapshot(after.spaceId,read);
+    after=readStatus(await read('status'));
+    if(!isCurrent())return;
     if(keyOf(after)!==scope){discardJournalDraft();throw Error('本人空间已变化，请重新核对。');}
     if(!canWriteThought(after))throw Error('本人身份或写入权限须重新核对。');
    }
@@ -222,12 +233,15 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     setMutation(nextSession.getSnapshot());
    }
   }catch(e){
-   if(token!==generation.current)return;
+   if(!isCurrent())return;
    const retained=draftCache.current;
    hide();
    if(type!=='journal')draftCache.current=retained;
    setError(e instanceof Error?e.message:'读取未完成。');
-  }finally{if(token===generation.current){refreshing.current=false;setBusy(false);}}
+  }finally{
+   if(refreshRequest.current===controller)refreshRequest.current=null;
+   if(isCurrent()){refreshing.current=false;setBusy(false);}
+  }
  }
  function recheckJournalAuthorization(){
   hide();
@@ -283,7 +297,9 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  function hide(){
   if(type==='journal')resetJournalAutosave();
   if(current.current&&editorRef.current)draftCache.current={scope:keyOf(current.current),editor:editorRef.current,history:[]};
-  generation.current++;refreshing.current=false;current.current=null;setStatus(null);setEntries([]);setRelatedJournals(null);setResumeId('');setEditor(null);setHistory([]);setOptions(emptyOptions());session.current?.invalidateBinding();session.current=null;setMutation(null);setBusy(false);
+  generation.current++;
+  refreshRequest.current?.abort();refreshRequest.current=null;
+  refreshing.current=false;current.current=null;setStatus(null);setEntries([]);setRelatedJournals(null);setResumeId('');setEditor(null);setHistory([]);setOptions(emptyOptions());session.current?.invalidateBinding();session.current=null;setMutation(null);setBusy(false);
  }
  useEffect(()=>{
   setView(initialRecordView(type,careerSection));
