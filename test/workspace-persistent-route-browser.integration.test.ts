@@ -316,12 +316,14 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
    const thought=page.getByRole('dialog',{name:'新增思考',exact:true});
    const text=thought.getByRole('textbox',{name:'正文',exact:true});
    await text.fill('合成首页草稿 · 不应丢失');
-   const discard=page.waitForEvent('dialog');
    await page.evaluate(()=>{setTimeout(()=>history.back(),0);});
-   const prompt=await discard;
-   assert.equal(prompt.type(),'confirm');
-   await prompt.dismiss();
-   await expect(page).toHaveURL(origin+'/personal');
+   await expect(page).toHaveURL(origin+'/personal?page=tasks');
+   await expect(thought).toHaveCount(0);
+   const recordsLink=(await openNav()).getByRole('link',{name:/^(日记|记录)$/});
+   await recordsLink.click();
+   await expect(page.getByRole('heading',{name:'记录',exact:true,level:1})).toBeVisible();
+   await page.getByText('草稿',{exact:true}).click();
+   await page.getByRole('button',{name:'未命名思考',exact:true}).click();
    await expect(text).toHaveValue('合成首页草稿 · 不应丢失');
    assert.equal((await compare()).sameDocument,true);
   }
