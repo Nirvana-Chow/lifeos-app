@@ -218,8 +218,7 @@ test('the private site launches one scoped assistant on mobile and desktop and s
 
  model='approved-live';
  await floating.click();
- const liveDisclosure='本次输入会发送给 OpenAI。确认保存后才会写入记录。';
- await expect(assistant).toHaveAccessibleDescription(liveDisclosure);
+ await expect(assistant).toHaveAccessibleDescription('本次输入会发送给已配置的 AI 服务。确认保存后才会写入记录。');
  await expect(input).toHaveValue(transcript);
  await input.press('End');
  await input.press('Enter');
@@ -255,7 +254,7 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  multi=true;
  await page.setViewportSize({width:360,height:800});
  await floating.click();
- await expect(assistant).toHaveAccessibleDescription(liveDisclosure);
+ await expect(assistant).toHaveAccessibleDescription('本次输入会发送给 OpenAI。确认保存后才会写入记录。');
  await input.fill('一段合成原文包含日程、待办和随手记');
  assert.equal(previewBodies.length,1);
  assert.equal(writes.length,1);
