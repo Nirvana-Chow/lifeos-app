@@ -20,6 +20,7 @@ const publishedEvidence:Requirement['evidence']=[
 const states=['done','planned','done','blocked','awaiting_review',null] as const;
 const titles=['开发完成待上线','待开发','已上线待验收','上线且已验收','待工程审查','未标记'];
 const privateRequirementId='2be44e10-2511-4bc2-8a50-54e540dde112';
+const savedUpdateAt='2026-11-25T17:00:00.000Z', afterSaveAt='2026-11-26T00:05:00.000Z';
 const items:RequirementItem[]=states.map((state,index)=>{
  const requirement:Requirement={...baseline.requirements[index],...(index===4?{id:privateRequirementId}:{}),title:'合成需求 '+titles[index],
   status:[2,3,5].includes(index)?'accepted':'not_started',blockedBy:index===3?['等待合成上游']:[],
@@ -28,6 +29,7 @@ const items:RequirementItem[]=states.map((state,index)=>{
    at:index===2?'2026-11-26T01:00:01Z':index===3?'2026-11-26T00:00:00Z':undefined}:undefined,
   evidence:index===2||index===3?publishedEvidence:index===5?publishedEvidence.map(evidence=>({...evidence,at:'2026-11-26T02:00:00Z'})):[]};
  return {id:requirement.id,requirement,sourceId:state?'10000000-0000-4000-8000-'+String(index+1).padStart(12,'0'):null,revision:state?1:0,baselineConflict:false,baselineBinding:index===4?null:requirementBinding(baseline,requirement.id),
+  ...(index===4?{updatedAt:savedUpdateAt}:{}),
   fields:{title:requirement.title,body:index===4?'【开发跟进 2026-11-25T16:00:00Z】\n私有跟进正文哨兵':'合成说明',phaseId:requirement.roadmap!.phaseId,priority:requirement.roadmap!.priority,plannedStartOn:null,plannedEndOn:null,
    ...(state?{workflow:{state,purpose:'合成用途',nextStep:'合成下一步'}}:{})}};
 });
@@ -102,7 +104,7 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
     assert.equal(command.expectedRevision,previous.revision);
     assert.deepEqual(command.baselineBinding,previous.baselineBinding);
     assert.equal(command.spaceId,'synthetic-space');
-    const project=(title:string,revision:number)=>({...previous,sourceId:previous.sourceId??'c4940508-10f1-4ee7-a5e1-6501b9be7411',revision,
+    const project=(title:string,revision:number)=>({...previous,sourceId:previous.sourceId??'c4940508-10f1-4ee7-a5e1-6501b9be7411',revision,updatedAt:afterSaveAt,
      fields:{...command.fields,title},requirement:{...previous.requirement,title}});
     const receipt=project(command.fields.title,previous.revision+1);
     const observed=project('合成需求 独立读回',receipt.revision+1);
@@ -165,7 +167,13 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
   await expect(row('已上线待验收').locator('time')).toHaveAttribute('datetime','2026-11-25T14:00:00Z');
   await expect(row('已上线待验收').getByRole('link',{name:'打开正式站结果'})).toHaveAttribute('href','https://lifeos.nirvanachow.com/personal?page=projects');
   await expect(row('待工程审查')).toContainText('已记录跟进');
-  await expect(row('待工程审查').locator('time')).toHaveAttribute('datetime','2026-11-25T16:00:00Z');
+  await expect(row('待工程审查').locator('time[datetime="2026-11-25T16:00:00Z"]')).toBeVisible();
+  const savedTime=row('待工程审查').locator(`time[datetime="${savedUpdateAt}"]`);
+  await expect(savedTime).toBeVisible();
+  await expect(savedTime.locator('..')).toContainText('更新时间');
+  await expect(savedTime).toContainText('01:00');
+  await expect(row('待开发')).not.toContainText('更新时间');
+  await expect(row('未标记')).not.toContainText('更新时间');
   await expect(row('未标记')).toContainText('推进未记录');
   await expect(row('未标记').getByRole('link',{name:'打开正式站结果'})).toHaveCount(0);
   await expect(row('未标记').getByRole('link',{name:'查看合并结果'})).toHaveCount(0);
@@ -248,6 +256,7 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
   await expect(list.getByRole('button',{name:'合成需求 独立读回',exact:true})).toHaveCount(0);
   await counts.getByRole('button',{name:'已完成 6',exact:true}).click();
   await expect(list.getByRole('button',{name:'合成需求 独立读回',exact:true})).toBeVisible();
+  await expect(row('独立读回').locator(`time[datetime="${afterSaveAt}"]`)).toBeVisible();
   await all.click();
   await expect(list.getByRole('button',{name:'合成需求 PATCH 回执',exact:true})).toHaveCount(0);
   assert.equal(snapshotReads,readsBeforePatch,'verified PATCH should use the observed row without another snapshot read');
@@ -263,7 +272,7 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
   await expect(saveButton).toBeEnabled();
   await page.keyboard.press('Escape');
   await expect(detail).toHaveCount(0);
-  await expect(row('独立读回').locator('time')).toHaveAttribute('datetime',newFollowUp);
+  await expect(row('独立读回').locator(`time[datetime="${newFollowUp}"]`)).toBeVisible();
   assert.equal(snapshotReads,readsBeforePatch+1,'new follow-up needs the newer server snapshot watermark');
   await expect(pool.getByText('执行活动未核实',{exact:true})).toHaveCount(1);
   await expect(list.getByText('执行活动未核实',{exact:true})).toHaveCount(0);

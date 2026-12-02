@@ -94,6 +94,25 @@ test('a known blocker takes priority only in the saved blocked state',()=>{
  assert.equal(progress(row).action,undefined);
 });
 
+test('the saved update time belongs to the verified row, independently of progress evidence',()=>{
+ const row=fixture('in_progress');
+ row.requirement.evidence=[merged,live];
+ row.updatedAt='2026-11-26T08:01:00.000Z';
+ const result=progress(row);
+ assert.equal(result.updatedAt,row.updatedAt,'the verified post-save row can be newer than the full pool snapshot');
+ assert.equal(result.latest?.at,liveAt);
+ row.baselineConflict=true;
+ assert.equal(progress(row).updatedAt,undefined);
+ row.baselineConflict=false;
+ row.updatedAt=undefined;
+ assert.equal(progress(row).updatedAt,undefined);
+ row.updatedAt='2026-11-26T08:01:00.000Z';
+ row.sourceId=null;row.revision=0;
+ assert.equal(progress(row).updatedAt,undefined);
+ row.updatedAt=null;
+ assert.equal(progress(row).updatedAt,undefined);
+});
+
 test('only a current saved step or a baseline-only engineering step appears in the row',()=>{
  const row=fixture('planned');
  row.requirement.roadmap={...requirements().requirements[0].roadmap!,nextStep:'合成工程下一步'};

@@ -1,6 +1,6 @@
 import type {RequirementItem} from '../requirements-candidate/service.ts';
 import type {RequirementWorkflow} from '../requirements-candidate/domain.ts';
-import {requirementDelivery} from './requirements-delivery.ts';
+import {isRequirementEvidenceTime, requirementDelivery} from './requirements-delivery.ts';
 import {savedProgressEntries, savedRequirementWorkflow, workflowProgressLabels} from './requirements-progress.ts';
 
 type ProgressEvidence = {label: string; at?: string; href?: string};
@@ -33,7 +33,8 @@ export function requirementRowProgress(row: RequirementItem, observedAt: string)
 
  const through = Date.parse(observedAt);
  const proofTime = engineering.time;
- const followUp = row.sourceId && row.revision > 0 && !row.baselineConflict
+ const verifiedRow = row.sourceId !== null && row.revision > 0 && !row.baselineConflict;
+ const followUp = verifiedRow
   ? savedProgressEntries(row.fields.body).find(entry => Date.parse(entry.at) <= through)
   : undefined;
  let latest: ProgressEvidence | undefined;
@@ -42,5 +43,6 @@ export function requirementRowProgress(row: RequirementItem, observedAt: string)
  } else if (engineering.result) {
   latest = {label:engineering.result.label, href:engineering.result.href, at:proofTime?.at};
  }
- return {state, latest,action:rowAction(row,saved)};
+ const updatedAt = verifiedRow && isRequirementEvidenceTime(row.updatedAt) ? row.updatedAt : undefined;
+ return {state, latest, action:rowAction(row,saved), ...(updatedAt ? {updatedAt} : {})};
 }

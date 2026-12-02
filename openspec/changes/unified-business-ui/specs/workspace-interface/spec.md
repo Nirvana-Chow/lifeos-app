@@ -162,7 +162,13 @@ The system SHALL expose the existing owner-gated requirements destination, prese
 - **AND** a whole requirement is published only with matching verified production evidence and the corresponding result link
 - **AND** a merged slice may link to its PR without promoting the whole requirement to merged or published
 - **AND** workflow, source implementation, build qualification and owner acceptance alone do not establish publication
-- **AND** the compact default list shows only a recorded follow-up, merge or production verification time with its source type; an unavailable time is shown as unverified without borrowing a planned date
+- **AND** the compact default list identifies progress times by their recorded follow-up, merge or production verification source; unverified progress does not borrow a planned date
+
+#### Scenario: See when a requirement was updated
+- **WHEN** the owner views the compact requirements list
+- **THEN** a verified saved row with an update time displays that time in Beijing time, separately from progress evidence
+- **AND** the list omits the update time for baseline-only and conflicting rows and for legacy rows without that field
+- **AND** the list uses the complete authorized snapshot or the existing independently read saved row, without requesting every item's detail
 
 #### Scenario: Hide secondary requirements tools
 - **WHEN** the owner visits the requirements pool
