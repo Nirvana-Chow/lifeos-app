@@ -1,6 +1,7 @@
 import {matchesPersonalSearchDate,personalMonthDayPageSize,personalSearchRecordDate,readPersonalSearchDateRange,readPersonalSearchPage,type PersonalSearchDateRange} from './search-dates.ts';
-import {getRecipe} from '../cooking/catalog.ts';
+import {getRecordableRecipe} from '../cooking/catalog.ts';
 import type {CookingRecipePin} from '../cooking/log-domain.ts';
+import {parseCookingRecipeSource} from '../cooking/recipe-source.ts';
 import {RequirementsService} from '../requirements-candidate/service.ts';
 import {RequirementSupportService} from '../requirement-support-candidate/service.ts';
 import {lockPersonalRecords} from './personal-record-locks.ts';
@@ -27,18 +28,11 @@ function cookingRecipe(fields:PersonalFields|PublicEntry['draft']):CookingRecipe
  return personal&&'type' in personal&&personal.type==='cooking'?personal.recipe:null;
 }
 
-// IDs are hashes of the decoded upstream recipe path, independent of the catalog revision.
+// IDs are hashes of the stable upstream path or title, independent of revision.
 function storedCookingPin(pin:CookingRecipePin|null):boolean {
  if(!pin)return true;
- try {
-  const pathStart=pin.sourceUrl.indexOf('/dishes/');
-  if(pathStart<0)return false;
-  const parts=pin.sourceUrl.slice(pathStart+1).split('/').map(decodeURIComponent);
-  if(parts.some(part=>!part||part==='.'||part==='..'||/[\\/\u0000-\u001f\u007f]/u.test(part)))return false;
-  return createHash('sha256').update(parts.join('/')).digest('hex').slice(0,16)===pin.id;
- } catch {
-  return false;
- }
+ const source=parseCookingRecipeSource(pin.sourceUrl);
+ return !!source&&createHash('sha256').update(source.hashInput).digest('hex').slice(0,16)===pin.id;
 }
 
 function checkNewCookingPin(fields:PublicEntry['draft'], previous?:PublicEntry['draft']):void {
@@ -46,7 +40,7 @@ function checkNewCookingPin(fields:PublicEntry['draft'], previous?:PublicEntry['
  if(!pin)return;
  const old=previous?cookingRecipe(previous):null;
  if(old?.id===pin.id&&old.sourceUrl===pin.sourceUrl)return;
- if(getRecipe(pin.id)?.sourceUrl!==pin.sourceUrl) {
+ if(!storedCookingPin(pin)||getRecordableRecipe(pin.id)?.sourceUrl!==pin.sourceUrl) {
   fail(400,'INVALID_COOKING_RECIPE','请选择当前菜谱库中的固定菜谱来源。');
  }
 }

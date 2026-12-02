@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createAgentHandler} from '../src/agent-api/http.ts';
+import {getRecipe} from '../src/cooking/catalog.ts';
 import {validateLocalArguments} from '../src/mcp-candidate/client.ts';
 import {MemoryPort} from './helpers/platform.ts';
 
@@ -94,4 +95,19 @@ test('cooking uses the native writer and transaction grant fence, with exact ret
  assert.equal((await send(detail,'PATCH',{fields:next,expectedRevision:1},'synthetic-cooking-conflict')).status,409);
  assert.equal(repository.rows.size,1);
  assert.ok(checked.includes('createCooking') && checked.includes('updateCooking'));
+});
+
+test('existing scoped Agent cooking operations accept fixed world pins and reject mismatched catalog identities',async()=>{
+ const {send,repository,checked}=setup();
+ const recipe=getRecipe('535b8bd183a1277c')!;
+ const pin={id:recipe.id,sourceUrl:recipe.sourceUrl};
+ const world={...fields,personal:{...fields.personal,recipe:pin}};
+ assert.deepEqual(validateLocalArguments('createCooking',{fields:world,idempotencyKey:'synthetic-world-create'}).parsed.body,{fields:world});
+ const mismatch={...world,personal:{...world.personal,recipe:{...pin,id:'0000000000000000'}}};
+ assert.equal((await send('/v1/records/cooking','POST',{fields:mismatch},'synthetic-world-mismatch')).status,400);
+ assert.equal(repository.rows.size,0);
+ const saved=await send('/v1/records/cooking','POST',{fields:world},'synthetic-world-create');
+ assert.equal(saved.status,201,JSON.stringify(saved.body));
+ assert.deepEqual((await send('/v1/records/cooking/'+saved.body.entry.id)).body.entry.fields,world);
+ assert.ok(checked.includes('createCooking'));
 });

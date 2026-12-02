@@ -3,7 +3,8 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
-import {getRecipe, listRecipes} from '../src/cooking/catalog.ts';
+import {getRecipe, getRecordableRecipe, listRecipes} from '../src/cooking/catalog.ts';
+import {parseCookingRecipeSource} from '../src/cooking/recipe-source.ts';
 import {rankRecipes, suggestionGroup} from '../src/cooking/filter.ts';
 
 const original = JSON.parse(readFileSync('src/cooking/catalog-data.json', 'utf8'));
@@ -60,6 +61,12 @@ test('world source revisions and adapted data match their separate license manif
     const recipe = getRecipe(page.id)!;
     assert.equal(recipe.sourceUrl, page.sourceUrl);
     assert.equal(recipe.attribution?.authorsUrl, page.authorsUrl);
+    assert.equal(getRecordableRecipe(page.id)?.sourceUrl,page.sourceUrl);
+    const source = parseCookingRecipeSource(page.sourceUrl);
+    assert.ok(source?.provider === 'wikibooks');
+    assert.equal(source.title,page.title);
+    assert.equal(source.revision,String(page.revision));
+    assert.equal(source.authorsUrl,page.authorsUrl);
     assert.equal(new URL(page.sourceUrl).searchParams.get('oldid'), String(page.revision));
     assert.equal(createHash('sha256').update('wikibooks:' + page.title).digest('hex').slice(0,16), page.id);
     assert.match(page.upstreamWikitextSha256, /^[a-f0-9]{64}$/);
@@ -73,7 +80,7 @@ function historyPage(identity: unknown) {
     'react/jsx-runtime':{jsx, jsxs:jsx},
     'next/headers':{headers:async() => new Headers()},
     'next/navigation':{redirect:() => {throw Error('login required');}, notFound:() => {throw Error('not found');}},
-    catalog:{getRecipe}, 'log-workbench':{CookingHistoryPage:'history'},
+    catalog:{getRecordableRecipe}, 'log-workbench':{CookingHistoryPage:'history'},
     runtime:{readPlatformPagePrincipal:async() => identity},
   };
   const output = ts.transpileModule(readFileSync('app/personal/cooking/history/page.tsx', 'utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS, jsx:ts.JsxEmit.ReactJSX}}).outputText;
@@ -81,10 +88,14 @@ function historyPage(identity: unknown) {
   return (recipe?:string) => mod.exports.default({searchParams:Promise.resolve({recipe})});
 }
 
-test('world references cannot seed the existing cooking pin contract, while original pins remain usable', async () => {
+test('provenance-pinned world and original recipes seed cooking history for the verified owner', async () => {
   assert.equal(world().length, 20);
   const page = historyPage({ownerId:'synthetic-owner'});
-  await assert.rejects(page(world()[0]!.id), /not found/);
+  for (const entry of world()) {
+    const recipe = getRecipe(entry.id)!;
+    assert.deepEqual((await page(entry.id)).props.recipe, {id:recipe.id, name:recipe.name, sourceUrl:recipe.sourceUrl});
+  }
+  await assert.rejects(page('0000000000000000'), /not found/);
   const old = original[0];
   assert.deepEqual((await page(old.id)).props.recipe, {id:old.id, name:old.name, sourceUrl:old.sourceUrl});
   assert.equal((await page()).props.recipe, null);

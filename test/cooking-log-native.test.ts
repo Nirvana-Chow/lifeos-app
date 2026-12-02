@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readPersonalConfig, type PersonalConfig} from '../src/personal-candidate/config.ts';
+import {getRecipe} from '../src/cooking/catalog.ts';
 import {createPersonalPlatformHandler, personalPermitBinding} from '../src/personal-candidate/runtime-http.ts';
 import type {InboxDraft} from '../src/platform/domain.ts';
 import {MemoryPort} from './helpers/platform.ts';
@@ -87,6 +88,19 @@ test('owner cooking records support native create, replay, readback, edit and hi
   assert.equal(repo.historyRows.length, 2);
 });
 
+test('a fixed world recipe can be saved by the existing owner writer and independently read back', async () => {
+  const {repo, start} = fixture(), send = start();
+  const recipe = getRecipe('535b8bd183a1277c')!;
+  const pin = {id:recipe.id, sourceUrl:recipe.sourceUrl};
+  const world = {...command, fields:{...fields, personal:{...fields.personal, recipe:pin}}};
+  const key = 'synthetic-world-cooking';
+  const saved = await send('cooking', 'POST', world, {key});
+  assert.equal(saved.status, 201, JSON.stringify(saved.body));
+  assert.deepEqual((await start()('cooking/' + saved.body.entry.id)).body.entry.draft.personal.recipe, pin);
+  assert.equal((await send('cooking', 'POST', world, {key})).body.duplicate, true);
+  assert.equal(repo.rows.size, 1);
+});
+
 test('missing date, wrong recipe pins and unsupported fields reject without persistence', async () => {
   const {repo, start} = fixture(), send = start();
   for (const candidate of [
@@ -100,6 +114,44 @@ test('missing date, wrong recipe pins and unsupported fields reject without pers
   assert.equal(repo.rows.size, 0);
   assert.equal(repo.receipts.size, 0);
   assert.equal((await send('cooking', 'POST', {...command, fields: {...fields, personal: {...fields.personal, recipe: null}}})).status, 201);
+});
+
+test('new world associations fail closed for invalid provenance or a retired revision', async () => {
+  const {repo, start} = fixture(), send = start();
+  const recipe = getRecipe('535b8bd183a1277c')!;
+  const {id, sourceUrl, attribution} = recipe;
+  const world = (pin: {id:string;sourceUrl:string}) => ({...command, fields:{...fields, personal:{...fields.personal, recipe:pin}}});
+  const retired = sourceUrl.replace(/oldid=\d+$/, 'oldid=1234567');
+  assert.equal((await send('cooking', 'POST', world({id,sourceUrl:retired}))).status, 400);
+  try {
+    recipe.sourceUrl = retired;
+    assert.equal((await send('cooking', 'POST', world({id,sourceUrl:retired}))).status, 400);
+    recipe.sourceUrl = sourceUrl;
+    recipe.attribution = {...attribution!, authorsUrl:'https://example.invalid/other-history'};
+    assert.equal((await send('cooking', 'POST', world({id,sourceUrl}))).status, 400);
+  } finally {
+    recipe.sourceUrl = sourceUrl;
+    recipe.attribution = attribution;
+  }
+  assert.equal(repo.rows.size, 0);
+  assert.equal(repo.receipts.size, 0);
+  const created = await send('cooking', 'POST', world({id,sourceUrl}));
+  assert.equal(created.status, 201);
+
+  const recordId = created.body.entry.id;
+  const stored = repo.rows.get(recordId)!;
+  const historical = world({id,sourceUrl:retired});
+  const origin = stored.source.original as {input:typeof command};
+  const oldRecord = {...stored, draft:{...stored.draft, personal:historical.fields.personal} as InboxDraft,
+    source:{...stored.source,original:{...origin,input:historical}}};
+  repo.rows.set(recordId,oldRecord);
+  repo.historyRows[0]=oldRecord;
+  const path = 'cooking/' + recordId;
+  assert.deepEqual((await send(path)).body.entry.draft.personal.recipe, historical.fields.personal.recipe);
+  const updated = await send(path,'PATCH',{...historical,expectedRevision:1,fields:{...historical.fields,text:'保留历史来源'}});
+  assert.equal(updated.status,200);
+  assert.deepEqual((await send(path)).body.entry.draft.personal.recipe, historical.fields.personal.recipe);
+  assert.equal((await send(path+'/history')).body.items.length,2);
 });
 
 test('an existing fixed historical recipe pin remains readable and editable after the catalog changes', async () => {
