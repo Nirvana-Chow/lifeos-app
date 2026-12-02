@@ -8,7 +8,7 @@ import test from 'node:test';
 import {chromium,expect} from '@playwright/test';
 
 // Internal fixture only: no account, API, source synchronization or persistence.
-test('OPT-IN reused xunji calendar renders real SVG, original sport details and responsive native controls',{
+test('OPT-IN xunji heatmap preserves actual dates, original sport details and responsive native controls',{
   skip:process.env.RUN_XUNJI_LOG_BROWSER_TESTS !== '1' && 'Requires native Chrome and a temporary internal Next fixture',timeout:180_000,
 },async t => {
   const source = resolve(import.meta.dirname,'..'),root = await mkdtemp(join(tmpdir(),'lifeos-xunji-log-'));
@@ -40,42 +40,55 @@ export default function Page(){const [records,setRecords]=useState<TrainingCalen
   await expect(page.getByText('暂无已读完成记录。',{exact:true})).toBeVisible();
   await expect(calendar.getByRole('img')).toHaveCount(0);
   await page.getByRole('button',{name:'加载内部合成记录',exact:true}).click();
-  const chart = calendar.getByRole('img',{name:/^已读运动日历，2 个/});
-  await expect(chart.locator('svg')).toBeVisible();
+  const chart = calendar.getByRole('group',{name:'已读运动日历热力图',exact:true});
+  await expect(chart).toBeVisible();
+  await expect(chart.getByRole('button')).toHaveCount(2);
+  await expect(chart.locator('[data-date="2026-11-06"]')).toHaveCount(0);
+  await expect(chart.locator('[data-date="2026-11-03"]')).toHaveAttribute('data-activity','unrecorded');
+  const legend = calendar.getByRole('list',{name:'热力图图例',exact:true});
+  await expect(legend.getByRole('listitem')).toHaveText(['较少','较多','指标未知','无已读记录']);
   await expect(page.getByText(/空白日期的实际活动未知/)).toBeVisible();
   const plans = calendar.getByRole('region',{name:'运动计划',exact:true});
   await expect(plans.getByRole('button',{name:'周末计划',exact:true})).toBeVisible();
   await expect(plans.getByRole('button',{name:'公园慢跑',exact:true})).toHaveCount(0);
   await plans.getByRole('button',{name:'周末计划',exact:true}).click();
   await expect(page.getByLabel('打开的原记录',{exact:true})).toHaveText('plan');
-  await chart.scrollIntoViewIfNeeded();
-  const cell = await chart.locator('svg path').evaluateAll(nodes => {
-    const color = document.createElement('span');color.style.color = getComputedStyle(document.documentElement).getPropertyValue('--primary').trim();
-    return nodes.map(node => ({fill:getComputedStyle(node).fill,box:node.getBoundingClientRect()})).filter(value => value.fill === color.style.color && value.box.width > 0 && value.box.height > 0 && value.box.height <= 24).map(value => ({x:value.box.x+value.box.width/2,y:value.box.y+value.box.height/2}))[0] ?? null;
-  });
-  assert.ok(cell,'an actual maximum-count heatmap cell is rendered');await page.mouse.click(cell.x,cell.y);
+  const cell = chart.getByRole('button',{name:'2026-11-05，运动次数 2',exact:true});
+  const previous = chart.getByRole('button',{name:'2026-11-04，运动次数 1',exact:true});
+  const fill = (button:typeof cell) => button.evaluate(node => getComputedStyle(node,'::before').backgroundColor);
+  assert.notEqual(await fill(cell),await fill(previous),'the highest and lower counts have distinct intensities');
+  await expect(cell).toHaveAttribute('title',/飞盘投掷与对抗.*公园慢跑/s);
+  await cell.click();
   const group = page.getByRole('group',{name:'2026-11-05 的运动记录',exact:true});await expect(group).toBeVisible();
   await group.getByRole('button',{name:/飞盘投掷与对抗/}).click();await expect(page.getByLabel('打开的原记录',{exact:true})).toHaveText('frisbee');
+  await group.getByRole('button',{name:'收起当日记录',exact:true}).click();
+  await expect(cell).toBeFocused();
+  await cell.press('Enter');
+  await expect(group).toBeFocused();
+  await group.getByRole('button',{name:'收起当日记录',exact:true}).click();
   await page.getByRole('button',{name:'公园慢跑',exact:true}).click();await expect(page.getByLabel('打开的原记录',{exact:true})).toHaveText('run');
-  await page.getByRole('button',{name:'运动时长（分钟）',exact:true}).click();await expect(chart.locator('svg')).toBeVisible();
-  await chart.scrollIntoViewIfNeeded();
-  const unknownCell = await chart.locator('svg path').evaluateAll(nodes => {
-    const color = document.createElement('span');color.style.color = getComputedStyle(document.documentElement).getPropertyValue('--input').trim();
-    return nodes.map(node => ({fill:getComputedStyle(node).fill,box:node.getBoundingClientRect()})).filter(value => value.fill === color.style.color && value.box.width > 0 && value.box.height > 0 && value.box.height <= 24).map(value => ({x:value.box.x+value.box.width/2,y:value.box.y+value.box.height/2}))[0] ?? null;
-  });
-  assert.ok(unknownCell,'a missing metric keeps a neutral actual-record cell');
-  await page.mouse.click(unknownCell.x,unknownCell.y);
+  await page.getByRole('button',{name:'运动时长（分钟）',exact:true}).click();
+  const unknown = chart.getByRole('button',{name:'2026-11-04，运动时长（分钟） 未知',exact:true});
+  await expect(unknown).toHaveAttribute('data-activity','unknown');
+  const lightUnknown = await fill(unknown);
+  await unknown.press('Space');
   await expect(page.getByLabel('打开的原记录',{exact:true})).toHaveText('unknown');
   await expect(page.getByText('其他运动 · 60 分钟 · 2 mi',{exact:true}).first()).toBeVisible();
-  await mkdir(join(source,'.review-results'),{recursive:true});
-  await page.screenshot({path:join(source,'.review-results/xunji-log-1366-light.png'),fullPage:true});
   await page.setViewportSize({width:390,height:844});await page.evaluate(() => {document.documentElement.dataset.lifeosTheme = 'dark';});
-  await expect.poll(() => chart.locator('svg').evaluate(node => node.getBoundingClientRect().width)).toBeLessThanOrEqual(390);
+  await expect.poll(() => fill(unknown)).not.toBe(lightUnknown);
+  assert.equal(await chart.evaluate(node => node.scrollWidth === node.clientWidth),true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
   const facts = await page.getByRole('combobox',{name:'查看范围',exact:true}).evaluate(node => ({font:parseFloat(getComputedStyle(node).fontSize),height:node.getBoundingClientRect().height}));
   assert.ok(facts.font >= 16 && facts.height >= 44,JSON.stringify(facts));
   const button = await page.getByRole('button',{name:'公园慢跑',exact:true}).evaluate(node => ({height:node.getBoundingClientRect().height,slot:node.getAttribute('data-slot')}));
   assert.ok(button.height >= 44);assert.equal(button.slot,'button');
-  await page.screenshot({path:join(source,'.review-results/xunji-log-390-dark.png'),fullPage:true});
+  const size = await unknown.boundingBox();
+  assert.ok(size && size.width>=44 && size.height>=44,JSON.stringify(size));
+  await page.getByRole('combobox',{name:'查看范围',exact:true}).selectOption('2026');
+  await expect(chart.locator('[data-date="2026-01-01"]')).toHaveAttribute('data-activity','unrecorded');
+  await expect(chart.locator('[data-date="2026-12-31"]')).toHaveAttribute('data-activity','unrecorded');
+  await expect(chart.locator('[data-date]')).toHaveCount(365);
+  await unknown.click();
+  await expect(page.getByLabel('打开的原记录',{exact:true})).toHaveText('unknown');
   assert.deepEqual(errors,[]);
 });

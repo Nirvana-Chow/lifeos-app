@@ -171,6 +171,23 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
       })).toBe(true);
     }
   });
+  await t.test('canonical exercise heatmap opens the matching owner record by date',async()=>{
+    await page.goto(origin+'/personal/health#exercise');
+    await row('日历').click();
+    const heatmap = page.getByRole('group',{name:'已读运动日历热力图',exact:true});
+    const date = heatmap.getByRole('button',{name:'2030-11-02，运动次数 2',exact:true});
+    await expect(date).toBeVisible();
+    await expect(heatmap.getByRole('button')).toHaveCount(1);
+    await date.press('Enter');
+    const records = page.getByRole('group',{name:'2030-11-02 的运动记录',exact:true});
+    await expect(records).toBeFocused();
+    await records.getByRole('button',{name:/合成健身/}).click();
+    await expect(dialog.getByRole('textbox',{name:'标题',exact:true})).toHaveValue('合成健身');
+    await expect(dialog.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
+    assert.equal(detailReads.at(-1),items[1].id);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+  });
   await page.setViewportSize({width:1365,height:900});
   await page.goto(origin+'/personal/health');
   await expect(bodyTable.getByText('70 kg · 20% · 腰围 78 cm')).toBeVisible();
@@ -440,7 +457,7 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   const plan = plans.getByRole('button',{name:'合成健身计划',exact:true});
   const completion = row('合成健身');
   const calendar = page.getByRole('region',{name:'运动日历与记录',exact:true});
-  await expect(calendar.getByRole('img',{name:/^已读运动日历，1 个/})).toBeVisible();
+  await expect(calendar.getByRole('group',{name:'已读运动日历热力图',exact:true}).getByRole('button')).toHaveCount(1);
   await expect(plans.getByRole('row',{name:/2031-02-01.*合成健身计划/})).toBeVisible();
   const analysisHeading = calendar.getByRole('heading',{name:'训练日记分析'});
   for (const activity of [calendar.getByRole('heading',{name:'最近已读运动'}),plans,calendar.getByRole('heading',{name:/^运动热力图/})]) {
