@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import {useCallback,useEffect,useRef,useState,type MouseEvent,type ReactNode} from 'react';
 import {Button} from '../ui-review/ui/button';
-import {readJournalHistory,readJournalOriginal,type JournalOriginal} from './history';
+import {JournalAccessError,readJournalHistory,readJournalOriginal,verifyJournalTopics,type JournalOriginal} from './history';
 import {JournalCoveragePanel} from './coverage-panel';
 import {useOwnerPageVerification} from '../personal-candidate/privacy';
 import {activityDate} from '../personal-daily/activity-review/activity.mjs';
@@ -46,7 +46,7 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
   originalTrigger.current=null;returnFocus.current=null;
   const token=++generation.current;setBusy(true);setError('');setSnapshot(null);setDetail(null);setPeriodDate(null);
   try{
-   const result=await readJournalHistory();
+   const result=await readJournalHistory(fetch,{includeSimilarDays:true});
    const id=new URLSearchParams(window.location.search).get('record');
    const reference=id?result.history.rows.find(row=>row.id===id):null;
    if(id&&!reference){
@@ -56,7 +56,9 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
     return;
    }
    const original=id?await readJournalOriginal(fetch,id,result.binding,reference!):null;
-   if(token!==generation.current)return;setSnapshot(result);setDetail(original);
+   if(token!==generation.current)return;
+   setSnapshot(original&&!original.topicAccessVerified?{...result,similarDays:{state:'unauthorized'}}:result);
+   setDetail(original);
   }catch(reason){if(token===generation.current)setError(reason instanceof Error?reason.message:'日记暂时无法读取，请重试。');}
   finally{if(token===generation.current)setBusy(false);}
  },[]);
@@ -70,7 +72,22 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
   return()=>{hide();document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pagehide',hide);};
  },[load,hide,hasPrivacyBoundary]);
  useEffect(()=>{if(verified===false)hide();else void load();},[verified,hide,load]);
- async function open(event:MouseEvent<HTMLAnchorElement>,id:string){
+ const verifySimilarDayTopics=useCallback(async(signal:AbortSignal)=>{
+  if(!snapshot)return;
+  const token=generation.current;
+  try{
+   const allowed=await verifyJournalTopics(fetch,snapshot.binding,signal);
+   if(signal.aborted||token!==generation.current)return;
+   if(!allowed)setSnapshot(current=>current===snapshot?{...current,similarDays:{state:'unauthorized'}}:current);
+   return allowed;
+  }catch(reason){
+   if(signal.aborted||token!==generation.current)return;
+   if(!(reason instanceof JournalAccessError)||reason.kind!=='binding-invalid')throw reason;
+   hide();
+   setError(reason.message);
+  }
+ },[snapshot,hide]);
+ async function open(event:MouseEvent<HTMLAnchorElement>,id:string,requireTopicAccess=false){
   if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||event.button!==0)return;
   event.preventDefault();if(busy||!snapshot||guard.current?.()===false)return;
   const trigger=event.currentTarget;
@@ -78,10 +95,21 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
   try{
    const reference=snapshot.history.rows.find(row=>row.id===id);
    if(!reference)throw Error('日记已不在当前快照中，请重新读取历史。');
-   const original=await readJournalOriginal(fetch,id,snapshot.binding,reference);
-   if(token===generation.current){originalTrigger.current=trigger;setDetail(original);}
+   const original=await readJournalOriginal(fetch,id,snapshot.binding,reference,{requireTopicAccess});
+   if(token===generation.current){
+    if(!original.topicAccessVerified)setSnapshot({...snapshot,similarDays:{state:'unauthorized'}});
+    originalTrigger.current=trigger;setDetail(original);
+   }
   }
-  catch(reason){if(token===generation.current){setSnapshot(null);setPeriodDate(null);setError(reason instanceof Error?reason.message:'原文暂时无法读取，请重试。');}}
+  catch(reason){
+   if(token!==generation.current)return;
+   if(reason instanceof JournalAccessError&&reason.kind==='topic-denied'){
+    setSnapshot({...snapshot,similarDays:{state:'unauthorized'}});
+   }else{
+    setSnapshot(null);setPeriodDate(null);
+   }
+   setError(reason instanceof Error?reason.message:'原文暂时无法读取，请重试。');
+  }
   finally{if(token===generation.current)setBusy(false);}
  }
  const history=snapshot?.sources.diary,memos=snapshot?.sources.memos;
@@ -176,7 +204,7 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
     {(['day','week','month','quarter','year'] as const).map((grain,index)=><Button key={grain} type="button" variant="outline"
      aria-pressed={period===grain} disabled={!history} onClick={()=>setPeriod(period===grain?null:grain)}>{['日','周','月','季度','年'][index]}</Button>)}
    </div></div>
-   {period&&history&&memos&&<JournalCoveragePanel period={period} onPeriodChange={setPeriod} date={periodDate??history.today} onDateChange={setPeriodDate} history={history} memos={memos} onOpen={(event,id)=>void open(event,id)}/>}
+   {period&&history&&memos&&<JournalCoveragePanel period={period} onPeriodChange={setPeriod} date={periodDate??history.today} onDateChange={setPeriodDate} history={history} memos={memos} similarDays={snapshot?.similarDays??null} onVerifyTopics={verifySimilarDayTopics} onOpen={open}/>}
    {!!snapshot?.sources.unclassified.length&&<details className={s.disclosure}><summary>分类待核对（{snapshot.sources.unclassified.length}）</summary>{datedList(snapshot.sources.unclassified)}</details>}
   </section>
  </>;
