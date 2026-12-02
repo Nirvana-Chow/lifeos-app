@@ -46,6 +46,9 @@
 .disclosure .labelCount { margin-inline-start:6px; color:var(--muted-foreground); font-size:var(--lo-font-meta,12px); }
 .disclosure .topic { overflow-wrap:anywhere; }
 .disclosure .topic input { flex:none; }
+.body dl.captureFields { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; margin:0 0 14px; }
+.captureFields dt { color:var(--muted-foreground); font-size:var(--lo-font-small,14px); }
+.captureFields dd { margin:4px 0 0; overflow-wrap:anywhere; white-space:pre-wrap; }
 .detailBackdrop { background:rgb(0 0 0 / 15%); }
 .inlineDetail {
  inset-inline-start:auto; inset-inline-end:16px; top:72px;

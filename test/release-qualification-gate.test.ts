@@ -96,12 +96,103 @@ function attempt(profile:'routine'|'full',{sha:source=sha,runId=51,attempt=1,aud
   if(path==='/actions/artifacts/601')return compiled;
   throw Error('Unexpected evidence request '+path);
  };
- return {identity,needs,response,jobs,rendered,compiled,api,calls,verify:()=>gate.verifyAttempt(identity,needs,api)};
+ return {identity,needs,response,jobs,rendered,compiled,api,calls,verify:()=>gate.verifyAttempt(identity,needs,api,async()=>{})};
 }
 for(const profile of ['routine','full'] as const)test(`exact-attempt producers close profile=${profile}`,async()=>{
  const a=attempt(profile);
  assert.deepEqual(await a.verify(),{sourceSha:sha,runId:51,runAttempt:1,profile,visual:'not-scheduled'});
  assert.deepEqual(a.calls,[attemptUrl(51,1),...(profile==='full'?['/actions/artifacts/601']:[])]);
+});
+
+
+function observations(a:ReturnType<typeof attempt>,...snapshots:typeof a.response[]){
+ const waits:number[]=[];
+ const read=async(path:string)=>{
+  if(path!==attemptUrl(a.identity.runId,a.identity.attempt))return a.api(path);
+  a.calls.push(path);
+  return snapshots.shift()??a.response;
+ };
+ return {waits,verify:()=>gate.verifyAttempt(a.identity,a.needs,read,async ms=>{waits.push(ms);})};
+}
+
+function withoutRendered(a:ReturnType<typeof attempt>){
+ return {total_count:a.response.total_count-1,jobs:a.jobs.filter(job=>job!==a.rendered)};
+}
+function pendingRendered(a:ReturnType<typeof attempt>){
+ const response=structuredClone(a.response);
+ Object.assign(response.jobs.find(job=>job.id===a.rendered.id)!,{
+  status:'in_progress',conclusion:null,steps:[],
+ });
+ return response;
+}
+test('re-observes missing and pending required producers under the same exact attempt',async()=>{
+ const a=attempt('full',{attempt:2});
+ const search=observations(a,withoutRendered(a),pendingRendered(a));
+ assert.deepEqual(await search.verify(),{
+  sourceSha:sha,runId:51,runAttempt:2,profile:'full',visual:'not-scheduled',
+ });
+ assert.equal(search.waits.length,2);
+ assert.deepEqual(a.calls,[attemptUrl(51,2),'/actions/artifacts/601',attemptUrl(51,2),attemptUrl(51,2)]);
+});
+for(const [label,unready] of [['missing',withoutRendered],['pending',pendingRendered]] as const){
+ test('fails closed after bounded reads while a required producer stays '+label,async()=>{
+  const a=attempt('full');
+  const snapshot=unready(a);
+  const search=observations(a,snapshot,snapshot,snapshot,snapshot,snapshot,snapshot);
+  await assert.rejects(search.verify(),/REQUIRED_JOB_UNCONFIRMED/);
+  assert.deepEqual(search.waits,[1000,2000,4000,8000]);
+  assert.equal(a.calls.filter(path=>path===attemptUrl(51,1)).length,5);
+ });
+}
+test('a pending producer with an explicit wrong named step refuses immediately',async()=>{
+ const a=attempt('full'),response=pendingRendered(a);
+ const step={...a.rendered.steps.find(step=>step.name==='Build the exact public source image and read back its source proof')!,conclusion:'failure'};
+ response.jobs.find(job=>job.id===a.rendered.id)!.steps.push(step);
+ const search=observations(a,response);
+ await assert.rejects(search.verify(),/NAMED_STEP_EVIDENCE_UNCONFIRMED/);
+ assert.deepEqual(search.waits,[]);
+});
+test('a terminal failed producer on re-observation stops before a later green response',async()=>{
+ const a=attempt('full'),failure=structuredClone(a.response);
+ failure.jobs.find(job=>job.id===a.rendered.id)!.conclusion='failure';
+ const search=observations(a,pendingRendered(a),failure);
+ await assert.rejects(search.verify(),/REQUIRED_JOB_UNCONFIRMED/);
+ assert.deepEqual(search.waits,[1000]);
+});
+test('fails immediately on joined contradictions despite another pending producer',async()=>{
+ const failures=[
+  ['wrong source','ATTEMPT_JOBS_UNCONFIRMED',(a:ReturnType<typeof attempt>)=>{a.jobs[0].head_sha='b'.repeat(40);}],
+  ['terminal job failure','REQUIRED_JOB_UNCONFIRMED',(a:ReturnType<typeof attempt>)=>{a.jobs.find(job=>job.name===jobSections.platform.name)!.conclusion='failure';}],
+  ['contradictory steps','NAMED_STEP_EVIDENCE_UNCONFIRMED',(a:ReturnType<typeof attempt>)=>{a.jobs[0].steps=[];}],
+  ['bad artifact evidence','NAMED_ARTIFACT_UNCONFIRMED',(a:ReturnType<typeof attempt>)=>{a.compiled.expired=true;}],
+  ['duplicate job','ATTEMPT_JOBS_UNCONFIRMED',(a:ReturnType<typeof attempt>)=>{a.jobs[0].name=a.jobs[1].name;}],
+  ['unexpected job','ATTEMPT_JOBS_UNCONFIRMED',(a:ReturnType<typeof attempt>)=>{a.jobs[0].name='Synthetic stranger';}],
+ ] as const;
+ for(const [label,code,change] of failures){
+  const a=attempt('full');
+  change(a);
+  const search=observations(a,withoutRendered(a));
+  await assert.rejects(search.verify(),new RegExp(code),label);
+  assert.deepEqual(search.waits,[],label);
+ }
+});
+test('never retries an API authorization failure or accepts a replaced producer identity',async()=>{
+ const auth=attempt('full');
+ let reads=0;
+ await assert.rejects(gate.verifyAttempt(auth.identity,auth.needs,async ()=>{
+  reads++;
+  throw Error('GITHUB_EVIDENCE_UNAVAILABLE');
+ },async()=>assert.fail('API error must not be retried')),/GITHUB_EVIDENCE_UNAVAILABLE/);
+ assert.equal(reads,1);
+
+ const a=attempt('full');
+ const pending=pendingRendered(a),replaced=structuredClone(a.response);
+ const job=replaced.jobs.find(row=>row.id===a.rendered.id)!;
+ job.id=999;
+ job.html_url=job.html_url.replace(/\/job\/\d+$/,'/job/999');
+ const search=observations(a,pending,replaced);
+ await assert.rejects(search.verify(),/ATTEMPT_JOBS_UNCONFIRMED/);
+ assert.equal(search.waits.length,1);
 });
 
 const failures:[string,(value:ReturnType<typeof attempt>)=>void][]=[

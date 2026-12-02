@@ -8,6 +8,7 @@ import test,{type TestContext} from 'node:test';
 import {chromium,expect,type Browser,type Page} from '@playwright/test';
 import {createPersonalPlatformHandler} from '../src/personal-candidate/runtime-http.ts';
 import {MemoryPort} from './helpers/platform.ts';
+import {journalFixture} from './helpers/journal-history.ts';
 
 const source=resolve(import.meta.dirname,'..');
 const browserGate=process.env.RUN_PERSONAL_ARTICLE_BROWSER_TEST!=='1'&&'Requires disposable Next fixture and Chromium';
@@ -229,7 +230,31 @@ test('OPT-IN native Article route reads, saves, recovers and edits private artic
     assert.equal(denied.headers.get('location'),'/login');
     const records=await browser.newPage({viewport:{width:390,height:860},extraHTTPHeaders:{'x-fixture-owner':'confirmed'}});
     try{
+      const entries=[
+        journalFixture(44,'2026-11-12','Synthetic linked journal original.'),
+        journalFixture(45,'2026-11-13','Synthetic second journal original.'),
+      ].map(entry=>{
+        const {title,text,occurredOn}=entry.draft as {title:string;text:string;occurredOn:string};
+        return {...entry,source:{...entry.source,original:{marker:'personal-manual-v1',spaceId:config.spaceId,type:'journal',
+          input:{spaceId:config.spaceId,confirmed:true,fields:{title,text,occurredOn}}}}};
+      });
+      const [entry,secondEntry]=entries;
+      const recordReads:string[]=[];
       await mount(records,'records');
+      await records.route('**/api/platform/personal/journal/**',async route=>{
+        const path=new URL(route.request().url()).pathname;
+        const journal='/api/platform/personal/journal/';
+        if(path===journal+'snapshot')return route.fulfill({json:{
+          scope:'full-current-snapshot',items:entries,total:entries.length,truncated:false,observedAt:'2026-11-13T00:00:00.000Z',
+        }});
+        const match=entries.find(entry=>path===journal+entry.id||path===journal+entry.id+'/history');
+        if(match){
+          recordReads.push(path);
+          return route.fulfill({json:path.endsWith('/history')
+            ?{scope:'bounded-record-history',truncated:false,items:[match]}:{entry:match}});
+        }
+        return route.fallback();
+      });
       await records.goto(recordsUrl,{waitUntil:'domcontentloaded'});
       const views=records.getByRole('group',{name:'记录内容'});
       const notes=views.getByRole('button',{name:'长文笔记',exact:true});
@@ -249,6 +274,92 @@ test('OPT-IN native Article route reads, saves, recovers and edits private artic
       await expect(index).toHaveCount(0);
       await expect(records).toHaveURL(recordsUrl);
       assert.equal(writes.length,2);
+
+      await notes.click();
+      await expect(index).toBeVisible();
+      const recordHref='/personal/journal?record='+entry.id;
+      const followRecord=()=>records.evaluate(href=>window.history.pushState({recordsFixture:true},'',href),recordHref);
+      await index.getByRole('button',{name:'合成文章',exact:true}).press('Enter');
+      await records.getByRole('button',{name:'编辑文章',exact:true}).click();
+      const draft=records.getByLabel('正文',{exact:true});
+      await draft.fill('Synthetic unsaved article text.');
+      records.once('dialog',async dialog=>{
+        assert.equal(dialog.message(),'放弃尚未保存的修改？');
+        await dialog.dismiss();
+      });
+      await followRecord();
+      await expect(records).toHaveURL(recordsUrl);
+      assert.equal(await records.evaluate(()=>window.history.state.recordsFixture),true);
+      await expect(records.getByRole('dialog',{name:'编辑文章'})).toBeVisible();
+      await expect(draft).toHaveValue('Synthetic unsaved article text.');
+      assert.deepEqual(recordReads,[]);
+      assert.equal(writes.length,2);
+
+      records.once('dialog',dialog=>dialog.accept());
+      await followRecord();
+      await expect(records).toHaveURL(origin+recordHref);
+      const original=records.getByRole('article',{name:'日记原文'});
+      await expect(original).toContainText('Synthetic linked journal original.');
+      await expect(journal).toHaveAttribute('aria-pressed','true');
+      await expect(index).toHaveCount(0);
+      await expect(original.getByRole('heading',{name:'日记原文',exact:true})).toBeFocused();
+      assert.deepEqual([...new Set(recordReads)],[
+        '/api/platform/personal/journal/'+entry.id,
+        '/api/platform/personal/journal/'+entry.id+'/history',
+      ]);
+      const firstHref=recordHref+'&person=10000000-0000-4000-8000-000000000050#personal-main';
+      const secondHref='/personal/journal?record='+secondEntry.id;
+      const follow=(href:string)=>records.evaluate(href=>window.history.pushState({recordsFixture:true},'',href),href);
+      await follow(firstHref);
+      await expect(records).toHaveURL(origin+firstHref);
+      await notes.click();
+      await index.getByRole('button',{name:'合成文章',exact:true}).press('Enter');
+      await records.getByRole('button',{name:'编辑文章',exact:true}).click();
+      await draft.fill('Synthetic draft before switching exact originals.');
+      const readsBeforeCancel=recordReads.length;
+      records.once('dialog',dialog=>dialog.dismiss());
+      await follow(secondHref);
+      await expect(records).toHaveURL(origin+firstHref);
+      await expect(draft).toHaveValue('Synthetic draft before switching exact originals.');
+      assert.equal(recordReads.length,readsBeforeCancel);
+
+      records.once('dialog',dialog=>dialog.accept());
+      await follow(secondHref);
+      await expect(original).toContainText('Synthetic second journal original.');
+      const originalHeading=original.getByRole('heading',{name:'日记原文',exact:true});
+      await expect(originalHeading).toBeFocused();
+      await records.evaluate(()=>history.back());
+      await expect(records).toHaveURL(origin+firstHref);
+      await expect(original).toContainText('Synthetic linked journal original.');
+      await expect(originalHeading).toBeFocused();
+      await records.evaluate(()=>history.forward());
+      await expect(records).toHaveURL(origin+secondHref);
+      await expect(original).toContainText('Synthetic second journal original.');
+      await expect(originalHeading).toBeFocused();
+
+      const originalReadCount=recordReads.length;
+      await original.getByRole('button',{name:'关闭原文',exact:true}).press('Enter');
+      await expect(records).toHaveURL(recordsUrl);
+
+      await notes.click();
+      await records.getByRole('button',{name:'新建文章',exact:true}).click();
+      let unknownRequests=0;
+      await records.route('**/api/platform/personal/article',route=>{
+        if(route.request().method()!=='POST')return route.fallback();
+        unknownRequests++;
+        return route.abort();
+      });
+      await records.getByLabel('标题',{exact:true}).fill('Synthetic unknown article');
+      await records.getByLabel('正文',{exact:true}).fill('Synthetic unknown save.');
+      await records.getByLabel('作者',{exact:true}).fill('合成作者');
+      await records.getByRole('button',{name:'保存文章',exact:true}).click();
+      const recovery=records.getByRole('button',{name:'重试原保存请求'});
+      await expect(recovery).toBeVisible();
+      await follow(secondHref);
+      await expect(records).toHaveURL(recordsUrl);
+      await expect(recovery).toBeVisible();
+      assert.equal(unknownRequests,1);
+      assert.equal(recordReads.length,originalReadCount);
       articleEnabled=false;
       await records.reload({waitUntil:'domcontentloaded'});
       await expect(records.getByRole('button',{name:'写日记',exact:true})).toBeVisible();

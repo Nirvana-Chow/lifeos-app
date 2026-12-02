@@ -1,13 +1,14 @@
 'use client';
 import {projectDetailHref} from './project-detail-href';
 import {PlanningInputs} from './planning-inputs';
-import{useEffect,useRef,useState,type ComponentType}from'react';
+import{useEffect,useMemo,useRef,useState,type ComponentType}from'react';
 import{Dialog,DialogContent,DialogTitle,DialogDescription}from'../ui-review/ui/dialog';
 import type{PublicEntry}from'../platform/contracts';
 import type{PersonalEditorFields}from'./editor';
 import{clonePersonalJSON,editorFromEntry}from'./editor';
 import type{PersonalRelations,PersonalReference}from'./business';
 import{taskStatusLabels,taskReceiptMatchesSubmission,type TaskTarget,type TaskIdentity}from'./task-editor-state';
+import{todoCaptureSource}from'./todo-capture';
 import styles from'./task-editor.module.css';
 const empty:PersonalEditorFields={title:'',text:'',date:'',status:'open'};
 type CloseGuard={current:(()=>boolean)|null};
@@ -68,6 +69,9 @@ export function TaskEditor({
  const busy=saving||uncertain||submitting,dirty=JSON.stringify(fields)!==JSON.stringify(initial.current);
  const viewing=target.mode==='edit'&&!writable&&!dirty;
  const detailFields=viewing&&!concealed&&entry&&spaceId?editorFromEntry(entry,spaceId).fields:null;
+ const sourceEntryId=target.mode==='edit'?target.task.id:null;
+ const source=useMemo(()=>!concealed&&entry&&entry.id===sourceEntryId&&spaceId?
+  todoCaptureSource(entry,spaceId):null,[concealed,entry,sourceEntryId,spaceId]);
  const missing=target.mode==='missing'||target.mode==='edit'&&(!editTask||!entry&&!dirty);
  const blocked=busy||!writable||missing;
  const close=()=>{if(confirmClose(busy,dirty))onClose();};
@@ -162,6 +166,22 @@ export function TaskEditor({
    {project&&<p>{relatedProject}</p>}
    {relation.domain&&<p>原有领域 {relationName('domain',relation.domain)}</p>}</>}
  </details>;
+ const provenance=source&&<details className={styles.disclosure}>
+  <summary>录入原文与初次确认</summary>
+  <dl className={styles.captureFields}>
+   <div><dt>录入原文</dt><dd aria-label="录入原文">{source.originalLine===undefined?'原始输入未记录。':source.originalLine||'空白行'}</dd></div>
+   {source.channel&&<div><dt>录入通道</dt><dd>{source.channel==='agent-api'?'Agent API':'网页录入'}</dd></div>}
+   {source.expression&&<div><dt>表达方式</dt><dd>{source.expression==='spoken'?'口述':'书写'}</dd></div>}
+  </dl>
+  <dl className={styles.captureFields} aria-label="初次确认">
+   <div><dt>初次确认标题</dt><dd>{source.initial.title}</dd></div>
+   {source.initial.notes&&<div><dt>初次确认正文</dt><dd>{source.initial.notes}</dd></div>}
+   <div><dt>初次确认状态</dt><dd>{taskStatusLabels[source.initial.status]}</dd></div>
+   {source.initial.dueOn&&<div><dt>初次确认到期日</dt><dd>{source.initial.dueOn}</dd></div>}
+   {source.initial.plannedStartOn&&<div><dt>初次确认计划开始</dt><dd>{source.initial.plannedStartOn}</dd></div>}
+   {source.initial.plannedEndOn&&<div><dt>初次确认计划结束</dt><dd>{source.initial.plannedEndOn}</dd></div>}
+  </dl>
+ </details>;
  const heading=target.mode==='create'?'新建待办':missing?'待办不可用':'待办详情';
  const content=missing?<p role="alert">无法读取这条待办，未创建新记录。</p>:viewing?<div className={styles.form}>
    <div className={`${styles.body} ${styles.detail}`} tabIndex={0} aria-label="读取待办内容">
@@ -174,6 +194,7 @@ export function TaskEditor({
      <div><dt>标签</dt><dd>{relation.topics.length?relation.topics.map(topic=>relationName('topic',topic)).join('、'):'未设置'}</dd></div>
     </dl>
     {association}
+    {provenance}
    </div>
   </div>:<form className={styles.form} onSubmit={async event=>{event.preventDefault();if(blocked)return;submitted.current=clonePersonalJSON(fields);setSubmitting(true);setLocalError(null);try{const saved=await onSave(editTask,fields);if(saved)onClose();}catch{setLocalError('保存失败，请保留内容后重试。');}finally{setSubmitting(false);}}}>
    <div className={styles.body}><fieldset disabled={blocked}>
@@ -183,6 +204,7 @@ export function TaskEditor({
     <PlanningInputs className={styles.row} value={{plannedStartOn:fields.plannedStartOn||null,plannedEndOn:fields.plannedEndOn||null}} onChange={(field,value)=>setFields({...fields,[field]:value??''})}/>
     {labels}
     {target.mode==='edit'&&association}
+    {provenance}
    </fieldset></div>
    {(localError||error)&&<p role="alert">{localError||error}</p>}{uncertain&&<p role="alert">结果尚未确认，请保留输入并重试原请求。</p>}
    <footer className={styles.footer}>{target.mode==='create'&&onBatch&&<button type="button" disabled={busy||dirty||!writable} onClick={onBatch}>多行录入</button>}{uncertain&&<button type="button" disabled={saving} onClick={async()=>{const saved=await onRetry();if(saved&&taskReceiptMatchesSubmission(editTask?{mode:'edit',task:editTask}:target,submitted.current,saved,spaceId))onClose();}}>重试同一请求</button>}{saving&&<button type="button" onClick={onStopWaiting}>停止等待并保留请求</button>}<button type="button" disabled={busy} onClick={close}>{dirty?'取消':'关闭'}</button><button type="submit" disabled={blocked}>{saving||submitting?'正在保存…':'保存待办'}</button></footer>

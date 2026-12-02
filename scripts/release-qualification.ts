@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {appendFileSync, readFileSync} from 'node:fs';
 import {fullGreenRecord, localReleaseDecision, outputDecision, type Decision} from './release-policy.ts';
@@ -117,10 +118,12 @@ function jobResults(full:boolean): Record<JobId,'success'|'skipped'> {
  return {policy:'success',checks:'success',platform:full?'success':'skipped',
   'recovery-pg':full?'success':'skipped',rendered:full?'success':'skipped'};
 }
-function checkSteps(job:Row,names:string[],conclusion='success') {
+const stillPending=(row:Row)=>row.conclusion===null&&['queued','in_progress','pending'].includes(row.status);
+function checkSteps(job:Row,names:string[],conclusion='success',pending=false) {
  confirmed(Array.isArray(job.steps),'NAMED_STEP_EVIDENCE_UNCONFIRMED');
  for(const name of names) {
   const rows=job.steps.filter((step:Row)=>step.name===name);
+  if(pending&&(rows.length===0||(rows.length===1&&stillPending(rows[0]))))continue;
   confirmed(rows.length===1&&rows[0].status==='completed'&&rows[0].conclusion===conclusion,'NAMED_STEP_EVIDENCE_UNCONFIRMED');
  }
 }
@@ -136,22 +139,25 @@ function attemptJobs(id:Identity,jobs:Row) {
  }
  return map;
 }
-function checkProducers(jobs:Map<string,Row>,full:boolean) {
+function checkProducers(jobs:Map<string,Row>,full:boolean,observation?:{audit:boolean}) {
  const expected=jobResults(full);
+ let ready=true;
  for(const [jobId,descriptor] of Object.entries(evidence)) {
   const result=expected[jobId as JobId];
   const job=jobs.get(descriptor.name);
-  // Skipped jobs can be absent from a jobs response, but required producers
-  // must be present and completed in the exact attempt.
   if(!job&&result==='skipped')continue;
-  confirmed(job?.status==='completed'&&job.conclusion===result,'REQUIRED_JOB_UNCONFIRMED');
-  if(result==='success')checkSteps(job,descriptor.steps);
+  const pending=!!observation&&result==='success'&&(!job||stillPending(job));
+  if(pending)ready=false;
+  else confirmed(job?.status==='completed'&&job.conclusion===result,'REQUIRED_JOB_UNCONFIRMED');
+  if(!job||result!=='success')continue;
+  checkSteps(job,descriptor.steps,'success',pending);
+  if(jobId==='rendered') {
+   checkSteps(job,fullFixtureSteps,'success',pending);
+   checkSteps(job,skippedBrowserSteps,'skipped',pending);
+  }
+  if(jobId==='policy'&&observation)checkSteps(job,['Locked dependency security audit'],observation.audit?'success':'skipped',pending);
  }
- if(full) {
-  const rendered=jobs.get(evidence.rendered.name)!;
-  checkSteps(rendered,fullFixtureSteps);
-  checkSteps(rendered,skippedBrowserSteps,'skipped');
- }
+ return ready;
 }
 
 async function verifiedArtifact(apiRead:typeof api,artifactId:unknown,name:string,id:Identity) {
@@ -163,7 +169,7 @@ async function verifiedArtifact(apiRead:typeof api,artifactId:unknown,name:strin
   artifact.workflow_run.repository_id===repositoryId&&artifact.workflow_run.head_repository_id===repositoryId,'NAMED_ARTIFACT_UNCONFIRMED');
 }
 
-export async function verifyAttempt(id:Identity,needs:Row,apiRead:typeof api) {
+export async function verifyAttempt(id:Identity,needs:Row,apiRead:typeof api,wait:(milliseconds:number)=>Promise<unknown>=delay) {
  confirmed(typeof id.sha==='string'&&shaPattern.test(id.sha)&&positive(id.runId)&&positive(id.attempt),'ATTEMPT_IDENTITY_UNCONFIRMED');
  const outputs=needs.policy?.outputs;
  confirmed(outputs?.identity===identityString(id)&&
@@ -174,19 +180,35 @@ export async function verifyAttempt(id:Identity,needs:Row,apiRead:typeof api) {
  confirmed(Object.keys(needs).length===Object.keys(expected).length&&
   Object.entries(expected).every(([name,result])=>needs[name]?.result===result),'DAG_SCOPE_UNCONFIRMED');
 
- const jobs=attemptJobs(id,await apiRead(`/actions/runs/${id.runId}/attempts/${id.attempt}/jobs?per_page=100`));
- const allowed=new Set([eligibilityName,...Object.values(evidence).map(job=>job.name)]);
- confirmed([...jobs.keys()].every(name=>allowed.has(name)),'ATTEMPT_JOBS_UNCONFIRMED');
- checkProducers(jobs,full);
- checkSteps(jobs.get(evidence.policy.name)!,['Locked dependency security audit'],outputs.audit==='true'?'success':'skipped');
-
  const rendered=needs.rendered.outputs??{};
  if(full) {
   confirmed(rendered.identity===identityString(id)&&typeof rendered['build-id']==='string'&&
    /^[A-Za-z0-9_-]{1,100}$/.test(rendered['build-id']),'BUILD_EVIDENCE_UNCONFIRMED');
-  await verifiedArtifact(apiRead,rendered['compiled-id'],'lifeos-compiled-'+identityString(id).replaceAll(':','-'),id);
  } else confirmed(!rendered.identity&&!rendered['build-id']&&!rendered['compiled-id'],'UNEXPECTED_COMPILED_EVIDENCE');
  confirmed(!rendered['capture-id'],'UNEXPECTED_VISUAL_EVIDENCE');
+
+ const allowed=new Set([eligibilityName,...Object.values(evidence).map(job=>job.name)]);
+ const observedIds=new Map<number,string>(),observedNames=new Map<string,number>();
+ const observe=async()=>{
+  const jobs=attemptJobs(id,await apiRead(`/actions/runs/${id.runId}/attempts/${id.attempt}/jobs?per_page=100`));
+  for(const [name,job] of jobs) {
+   confirmed(allowed.has(name)&&(!observedNames.has(name)||observedNames.get(name)===job.id)&&
+    (!observedIds.has(job.id)||observedIds.get(job.id)===name),'ATTEMPT_JOBS_UNCONFIRMED');
+   observedNames.set(name,job.id);
+   observedIds.set(job.id,name);
+  }
+  return checkProducers(jobs,full,{audit:outputs.audit==='true'});
+ };
+ let ready=await observe();
+ if(full)await verifiedArtifact(apiRead,rendered['compiled-id'],'lifeos-compiled-'+identityString(id).replaceAll(':','-'),id);
+ // GitHub's exact-attempt jobs view can lag behind the completed workflow DAG.
+ // Observe only missing or pending producers again. All contradictory evidence is terminal.
+ for(const milliseconds of [1000,2000,4000,8000]) {
+  if(ready)break;
+  await wait(milliseconds);
+  ready=await observe();
+ }
+ confirmed(ready,'REQUIRED_JOB_UNCONFIRMED');
  return {sourceSha:id.sha,runId:id.runId,runAttempt:id.attempt,profile:outputs.profile,visual:'not-scheduled'};
 }
 

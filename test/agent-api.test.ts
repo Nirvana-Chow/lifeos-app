@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {MemoryPort} from './helpers/platform.ts';
+import {seedTodoCapture} from './helpers/todo-capture-fixture.ts';
 import {createAgentHandler} from '../src/agent-api/http.ts';
 import {PersonalService} from '../src/personal-candidate/service.ts';
 import {emptyMediaPersonal} from '../src/personal-media/domain.ts';
@@ -181,6 +182,19 @@ test('full todo snapshot fails closed when the complete-read adapter is unavaila
   const rejected = await send('/v1/todos/snapshot');
   assert.equal(rejected.status, 503);
   assert.equal(JSON.stringify(rejected.body).includes(fields.title), false);
+});
+
+test('a granted Agent can replay its historical capture receipt using the existing fields-only request', async () => {
+  const {send, repository} = fixture();
+  const key = 'fixture-agent-capture-replay';
+  const stored = await seedTodoCapture(repository,ownerId,spaceId,key,fields,{channel:'agent-api'});
+  assert.equal((await send('/v1/todos','POST','reader',{fields},key)).status,403);
+  const receipt = await send('/v1/todos','POST','writer',{fields},key);
+  assert.equal(receipt.status,200);
+  assert.deepEqual(receipt.body,{duplicate:true,entry:{id:stored.id,sourceId:stored.source.id,revision:1,fields:{...fields,personal:null}}});
+  assert.equal((await send('/v1/todos','POST','writer',{fields,expression:'spoken'},key)).status,400);
+  assert.equal(repository.rows.size,1);
+  assert.equal(repository.events.length,1);
 });
 
 test('shared todo service handles write scope, field rejection, replay, version and readback', async () => {

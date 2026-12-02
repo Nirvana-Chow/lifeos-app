@@ -17,14 +17,25 @@ const LongNotes=dynamic(()=>import('../personal-article/workspace').then(module=
  loading:()=> <p role="status">正在打开长文笔记…</p>,
 });
 
+function replaceRecordsUrl(url:URL){
+ const state=window.history.state;
+ // Update Next's query state without losing LifeOS's history metadata.
+ window.history.replaceState(null,'',url.pathname+url.search+url.hash);
+ if(state)window.history.replaceState({...state,...window.history.state},'');
+}
+
 function RecordsContent({guard,mayLeave}:{guard:RefObject<(()=>boolean)|null>;mayLeave:()=>boolean}){
  const query=useSearchParams();
+ const record=query.get('record');
  const composeThought=query.get('compose')==='thought'&&!query.has('record');
  const ownerVerified=useOwnerPageVerification();
  const deviceActive=useDeviceSessionActive();
  const {links}=useOwnerModules(ownerVerified===true&&deviceActive,null);
  const articleAvailable=links.some(link=>link.id==='article');
  const [notesOpen,setNotesOpen]=useState(false);
+ const [recordLink,setRecordLink]=useState(record);
+ const acceptedHref=useRef<string|null>(null);
+ const observedRecord=useRef(record);
  const journalGuard=useRef<(()=>boolean)|null>(null);
  const notesGuard=useRef<(()=>boolean)|null>(null);
  const selectedGuard=notesOpen?notesGuard:journalGuard;
@@ -41,8 +52,32 @@ function RecordsContent({guard,mayLeave}:{guard:RefObject<(()=>boolean)|null>;ma
  useEffect(()=>{
   if(composeThought&&notesOpen&&mayLeave())setNotesOpen(false);
  },[composeThought,notesOpen,mayLeave]);
+ useEffect(()=>{
+  const url=new URL(window.location.href);
+  if(acceptedHref.current===null)acceptedHref.current=url.href;
+  if(observedRecord.current===record||url.searchParams.get('record')!==record)return;
+  observedRecord.current=record;
+  if(url.href===acceptedHref.current)return;
+  if(record&&!mayLeave()){
+   replaceRecordsUrl(new URL(acceptedHref.current));
+   return;
+  }
+  acceptedHref.current=url.href;
+  setRecordLink(record);
+  if(record)setNotesOpen(false);
+ },[mayLeave,record]);
+ const closeRecordLink=useCallback(()=>{
+  const url=new URL(window.location.href);
+  if(!url.searchParams.has('record'))return;
+  url.searchParams.delete('record');
+  acceptedHref.current=url.href;
+  setRecordLink(null);
+  replaceRecordsUrl(url);
+ },[]);
  function selectNotes(open:boolean){
-  if(notesOpen!==open&&mayLeave())setNotesOpen(open);
+  if(notesOpen===open||!mayLeave())return;
+  if(open)acceptedHref.current=window.location.href;
+  setNotesOpen(open);
  }
  return <div className={s.page}>
   {(articleAvailable||notesOpen)&&<div role="group" aria-label="记录内容">
@@ -51,7 +86,7 @@ function RecordsContent({guard,mayLeave}:{guard:RefObject<(()=>boolean)|null>;ma
      disabled={!articleAvailable||composeThought} onClick={()=>selectNotes(true)}>长文笔记</Button>
   </div>}
   {notesOpen?<LongNotes embedded navigationGuard={notesGuard}/>:
-   <JournalHistoryPanel onBeforeOpen={mayLeave} renderEditor={(onSaved,journalDay)=><PersonalRecordWorkbench type="journal" navigationGuard={journalGuard} writeJournal journalDay={journalDay} onJournalSaved={onSaved} composeThought={composeThought} onThoughtLaunch={consumeThoughtLink}/>} activityLink={<Link href="/personal/activity" onNavigate={event=>{if(!mayLeave())event.preventDefault();}}>查看每日活动 · 记录与开发</Link>}/>}
+   <JournalHistoryPanel recordLink={recordLink} onRecordLinkClose={closeRecordLink} onBeforeOpen={mayLeave} renderEditor={(onSaved,journalDay)=><PersonalRecordWorkbench type="journal" navigationGuard={journalGuard} writeJournal journalDay={journalDay} onJournalSaved={onSaved} composeThought={composeThought} onThoughtLaunch={consumeThoughtLink}/>} activityLink={<Link href="/personal/activity" onNavigate={event=>{if(!mayLeave())event.preventDefault();}}>查看每日活动 · 记录与开发</Link>}/>}
  </div>;
 }
 
