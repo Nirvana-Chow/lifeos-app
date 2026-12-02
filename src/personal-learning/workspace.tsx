@@ -12,6 +12,7 @@ import styles from './workspace.module.css';
 const endpoint = '/personal/learning/data';
 type Data = Snapshot & {writable: boolean; scope: string};
 const labels = {again:'再练', recalled:'记得'};
+const reviewTime = new Intl.DateTimeFormat('zh-CN', {dateStyle:'medium', timeStyle:'short'});
 class RequestError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
@@ -145,6 +146,41 @@ export function LearningWorkspace() {
   }
 
   if (verified !== true) return null;
+  const remainingCards = new Map(view?.cards.map(item => [item.card.id, item]));
+  const dueCards = (view?.dueCardIds ?? []).flatMap(id => {
+    const item = remainingCards.get(id);
+    if (!item) return [];
+    remainingCards.delete(id);
+    return [item];
+  });
+  const otherCards = [...remainingCards.values()].sort((a,b)=>a.card.id.localeCompare(b.card.id));
+
+  function renderCard({card, history, schedule}: CardView) {
+    const latest = history.at(-1);
+    const reviewing = revealed === card.id;
+    return <article key={card.id} aria-label={card.front}>
+      <h3>{card.front}</h3>
+      {latest && schedule ? <>
+        <p>最近复习：{labels[latest.rating]} · <time dateTime={latest.reviewedAt}>{reviewTime.format(new Date(latest.reviewedAt))}</time></p>
+        <p>下次到期 <time dateTime={schedule.nextDueAt}>{reviewTime.format(new Date(schedule.nextDueAt))}</time></p>
+      </> : <p>掌握度未知 · 尚未复习</p>}
+      <div className={styles.actions}>
+        {reviewing ? <>
+          <p>{card.back}</p>
+          {view?.writable && (['again','recalled'] as const).map(rating=><Button key={rating} type="button" variant="outline"
+            disabled={busy||!!pending} onClick={()=>void send({kind:'review',confirmed:true,cardId:card.id,
+              cardRevision:card.revision,previousId:latest?.id??null,rating})}>{labels[rating]}</Button>)}
+        </> : <Button type="button" disabled={busy||!!pending} variant="outline"
+          onClick={()=>setRevealed(card.id)}>{view?.writable ? '查看释义并复习' : '查看释义'}</Button>}
+      </div>
+      {history.length > 0 && <details><summary>复习历史（{history.length}）</summary>
+        <ol className={styles.history}>{[...history].reverse().map(review=><li key={review.id}>
+          {labels[review.rating]} · <time dateTime={review.reviewedAt}>{reviewTime.format(new Date(review.reviewedAt))}</time>
+        </li>)}</ol>
+      </details>}
+    </article>;
+  }
+
   return <div className={styles.workspace}>
     {busy && !view && <p role="status">正在读取词卡…</p>}
     {error && <p role="alert" className={styles.error}>{error}</p>}
@@ -154,6 +190,10 @@ export function LearningWorkspace() {
     {pending && <div><Button type="button" variant="outline" disabled={busy}
       onClick={()=>void send(pending.command,pending)}>重试原请求</Button></div>}
     {view && <>
+      <section className={styles.section} aria-label="到期复习">
+        <h2>到期复习</h2>
+        {dueCards.length ? <div className={styles.cards}>{dueCards.map(renderCard)}</div> : <p>没有到期的词卡。</p>}
+      </section>
       {view.writable && <form className={styles.section}
         onSubmit={event=>{event.preventDefault();void send({kind:'create',confirmed:true,front,back});}}>
         <h2>新建词卡</h2>
@@ -161,45 +201,10 @@ export function LearningWorkspace() {
         <label>释义<textarea value={back} onChange={event=>setBack(event.target.value)} maxLength={4000} required disabled={busy||!!pending}/></label>
         <div><Button disabled={busy||!!pending}>创建词卡</Button></div>
       </form>}
-      <section className={styles.section} aria-label="词卡">
-        <h2>词卡</h2>
-        <p>已到期 {view.dueCardIds.length} 张</p>
-        {view.cards.length === 0 && <p>还没有词卡。</p>}
-        <div className={styles.cards}>
-          {[...view.cards].sort((a,b)=>{
-            const aDue=view.dueCardIds.indexOf(a.card.id),bDue=view.dueCardIds.indexOf(b.card.id);
-            return (aDue<0?Infinity:aDue)-(bDue<0?Infinity:bDue) || a.card.id.localeCompare(b.card.id);
-          }).map(({card, history, schedule})=>{
-            const latest = history.at(-1);
-            const reviewing = revealed === card.id;
-            return <article key={card.id} aria-label={card.front}>
-              <h3>{card.front}</h3>
-              {latest && schedule ? <>
-                <p>最近复习：{labels[latest.rating]}</p>
-                <p>下次到期 <time dateTime={schedule.nextDueAt}>{new Intl.DateTimeFormat('zh-CN',{
-                  dateStyle:'medium',timeStyle:'short',
-                }).format(new Date(schedule.nextDueAt))}</time></p>
-              </> : <p>掌握度未知 · 尚未复习</p>}
-              <div className={styles.actions}>
-                {reviewing ? <>
-                  <p>{card.back}</p>
-                  {view.writable && (['again','recalled'] as const).map(rating=><Button key={rating} type="button" variant="outline"
-                    disabled={busy||!!pending} onClick={()=>void send({kind:'review',confirmed:true,cardId:card.id,
-                      cardRevision:card.revision,previousId:latest?.id??null,rating})}>{labels[rating]}</Button>)}
-                </> : <Button type="button" disabled={busy||!!pending} variant="outline"
-                  onClick={()=>setRevealed(card.id)}>{view.writable ? '查看释义并复习' : '查看释义'}</Button>}
-              </div>
-              {history.length > 0 && <details><summary>复习历史（{history.length}）</summary>
-                <ol className={styles.history}>{[...history].reverse().map(review=><li key={review.id}>
-                  {labels[review.rating]} · <time dateTime={review.reviewedAt}>{new Intl.DateTimeFormat('zh-CN',{
-                    dateStyle:'medium',timeStyle:'short',
-                  }).format(new Date(review.reviewedAt))}</time>
-                </li>)}</ol>
-              </details>}
-            </article>;
-          })}
-        </div>
-      </section>
+      {(otherCards.length > 0 || view.cards.length === 0) && <section className={styles.section} aria-label="其他词卡">
+        <h2>其他词卡</h2>
+        {otherCards.length ? <div className={styles.cards}>{otherCards.map(renderCard)}</div> : <p>还没有词卡。</p>}
+      </section>}
     </>}
   </div>;
 }

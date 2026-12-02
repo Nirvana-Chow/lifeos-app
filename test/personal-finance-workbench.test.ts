@@ -125,12 +125,78 @@ test('verified repayments keep their own exact total alongside the income and ne
   assert.ok(search);
   search.props.onChange({target:{value:'synthetic income'}});
   const tree=h.render(),chart=find(tree,node=>node.type==='recorded-flow');
-  assert.equal(text(repayments(tree)),'还款已记录 2 笔 · 合计 CNY 12.35');
+  assert.equal(text(find(repayments(tree),node=>node.type==='p')),'已记录 2 笔 · 合计 CNY 12.35');
   assert.ok(chart);
   assert.equal(chart.props.income,10000n);
   assert.equal(chart.props.netExpense,2800n);
   assert.equal(chart.props.difference,7200n);
   assert.equal(repayments(h.hide()),undefined);
+ }finally{h.dispose();}
+});
+
+test('repayment review reads exact account matches and restores the prior ledger filters', async () => {
+ const f=fixture(),h=harness(f);
+ try{
+  const expense=await f.seed({amountMinor:2901});
+  await f.seed({kind:'refund',amountMinor:101,originalEntryId:expense.entry.id,notes:'Synthetic refund'});
+  await f.seed({kind:'transfer',fromAccountRef:'cash',toAccountRef:'savings'});
+  const initial=await start(h);
+  assert.equal(find(initial,node=>node.type==='button'&&text(node)==='查看还款流水'),undefined);
+
+  const sent=await f.seed({kind:'repayment',amountMinor:1234,fromAccountRef:'card',toAccountRef:'cash',notes:'synthetic sending card'});
+  const received=await f.seed({kind:'repayment',amountMinor:51,fromAccountRef:'cash',toAccountRef:'card',notes:'synthetic receiving card'});
+  await f.seed({kind:'repayment',amountMinor:7,fromAccountRef:'cash',toAccountRef:'card-extra',notes:'synthetic different account'});
+  h.button('刷新').props.onClick();
+  await settle();
+  h.input('搜索').props.onChange({target:{value:'Synthetic refund'}});
+  h.input('流水类型').props.onChange({target:{value:'refund'}});
+  h.button('账户与分类').props.onClick();
+  h.button('查看还款流水').props.onClick();
+  assert.match(text(h.render()),/显示 3 条还款流水/);
+  h.input('还款账户引用').props.onChange({target:{value:'card'}});
+  const filtered=h.render();
+  assert.match(text(filtered),/显示 2 条还款流水/);
+  assert.match(text(filtered),/合计 CNY 12\.92/);
+  assert.equal(find(filtered,node=>node.type==='recorded-flow')?.props.netExpense,2800n);
+  assert.match(text(find(filtered,node=>node.props['aria-label']==='已读取流水汇总')),/已记录退款¥ 1\.011 笔/);
+  h.row().props.onClick();
+  await settle();
+  assert.match(h.input('摘要 / 备注').props.value,/synthetic (sending|receiving) card/);
+  h.button('关闭').props.onClick();
+  assert.equal(h.input('还款账户引用').props.value,'card');
+  h.button('返回原视图').props.onClick();
+  assert.equal(h.button('账户与分类').props['aria-pressed'],true);
+  h.button('流水').props.onClick();
+  assert.equal(h.input('搜索').props.value,'Synthetic refund');
+  assert.equal(h.input('流水类型').props.value,'refund');
+  assert.match(text(h.render()),/显示 1 条流水/);
+
+  h.button('查看还款流水').props.onClick();
+  h.input('还款账户引用').props.onChange({target:{value:'card'}});
+  await f.change(sent.entry.id,{fromAccountRef:'replacement-card'});
+  await f.change(received.entry.id,{toAccountRef:'replacement-card'});
+  h.button('刷新').props.onClick();
+  await settle();
+  assert.match(text(h.render()),/当前账户暂无可回看的还款流水/);
+  assert.match(text(h.render()),/合计 CNY 12\.92/);
+  assert.deepEqual(f.writes,[]);
+ }finally{h.dispose();}
+});
+
+test('account review conceals old results and clears its selection when the verified owner changes', async () => {
+ const f=fixture(),h=harness(f);
+ try{
+  await f.seed({kind:'repayment',fromAccountRef:'old-card',toAccountRef:'old-cash'});
+  await start(h);
+  h.button('查看还款流水').props.onClick();
+  h.input('还款账户引用').props.onChange({target:{value:'old-card'}});
+  assert.doesNotMatch(text(h.hide()),/old-card|返回原视图/);
+  f.switchOwner();
+  await f.seed({amountMinor:99});
+  h.show();
+  await settle();
+  assert.doesNotMatch(text(h.render()),/old-card|查看还款流水|返回原视图/);
+  assert.match(text(h.render()),/已读取流水中暂无还款/);
  }finally{h.dispose();}
 });
 

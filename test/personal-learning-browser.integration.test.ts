@@ -7,8 +7,9 @@ import {cp,mkdir,mkdtemp,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {chromium,expect} from '@playwright/test';
+import type {Review,Snapshot} from '../src/personal-learning/domain.ts';
 
-test('OPT-IN learning route saves a card and reloads independent durable review events and due time', {
+test('OPT-IN learning route saves reviews, reloads their history, and shows only due cards in the queue', {
   skip:process.env.RUN_LEARNING_BROWSER!=='1'&&'Requires isolated Next and Chromium', timeout:180000,
 },async t=>{
   const source=resolve(import.meta.dirname,'..'), root=await mkdtemp(join(tmpdir(),'lifeos-learning-browser-'));
@@ -36,15 +37,17 @@ test('OPT-IN learning route saves a card and reloads independent durable review 
       import {PostgresLearningRepository,verifyLearningPostgres} from './postgres';
       const pool=learningFixturePool(process.env.LEARNING_FIXTURE_PG_PORT);
       const ready=verifyLearningPostgres(pool);
-      const service=new LearningService(new PostgresLearningRepository(pool));
+      const repository=new PostgresLearningRepository(pool);
     `:`
       import {LearningSQLiteFixture} from '../../test/helpers/learning-sqlite';
       const ready=Promise.resolve();
-      const service=new LearningService(new LearningSQLiteFixture(process.env.LEARNING_FIXTURE_DB!));
+      const repository=new LearningSQLiteFixture(process.env.LEARNING_FIXTURE_DB!);
     `}
     export async function readLearningRuntime(request:Request){
       await ready;
       const baseURL='http://127.0.0.1:'+new URL(request.url).port;
+      const fixtureNow=request.headers.get('x-fixture-learning-now');
+      const service=new LearningService(repository,()=>fixtureNow?new Date(fixtureNow):new Date());
       return {service,baseURL,authorize:async()=>{
         const value=request.headers.get('cookie')?.match(/(?:^|; )learning-fixture=(owner|foreign)(?:;|$)/)?.[1];
         if(!value)throw new PlatformError(401,'DENIED','Synthetic identity required');
@@ -70,7 +73,9 @@ test('OPT-IN learning route saves a card and reloads independent durable review 
     });
   });
   browser=await chromium.launch({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});
-  const context=await browser.newContext({viewport:{width:390,height:844},timezoneId:'Asia/Shanghai'});
+  const clockHeader='x-fixture-learning-now';
+  const context=await browser.newContext({viewport:{width:390,height:844},timezoneId:'Asia/Shanghai',
+    extraHTTPHeaders:{[clockHeader]:'2026-11-26T00:00:00.000Z'}});
   const page=await context.newPage();
   const entry=origin+'/personal/learning';
   const data=entry+'/data';
@@ -115,8 +120,10 @@ test('OPT-IN learning route saves a card and reloads independent durable review 
   await page.getByLabel('词条').fill('Synthetic word');
   await page.getByRole('button',{name:'创建词卡'}).click();
   const card=page.getByRole('article',{name:'Synthetic word'});
+  const queue=page.getByRole('region',{name:'到期复习'});
   await expect(card).toContainText('掌握度未知');
   await expect(card).not.toContainText('下次到期');
+  await expect(queue.getByRole('article')).toHaveCount(0);
   assert.equal(commands.length,1);
   await card.getByRole('button',{name:'查看释义并复习'}).click();
   await expect(card).toContainText('Synthetic definition');
@@ -142,15 +149,29 @@ test('OPT-IN learning route saves a card and reloads independent durable review 
   await page.reload({waitUntil:'domcontentloaded',timeout:90000});
   await card.getByText('复习历史（1）',{exact:true}).click({timeout:30000});
   const firstAt=await card.locator('ol time').getAttribute('datetime');
-  const firstDue=await card.locator('p time').getAttribute('datetime');
+  const firstDue=await card.getByText(/^下次到期/).locator('time').getAttribute('datetime');
   assert.equal(Date.parse(firstDue!)-Date.parse(firstAt!),3*86400000);
   const firstSnapshot=await (await context.request.get(data)).json();
   const first=firstSnapshot.cards[0].history[0];
   assert.notEqual(first.id,first.cardId);
   assert.equal(first.scheduleVersion,'recall-ladder-v1');
+  const nearDue=new Date(Date.parse(firstDue!)-1).toISOString();
+  await context.setExtraHTTPHeaders({[clockHeader]:nearDue});
+  await page.reload({waitUntil:'domcontentloaded',timeout:90000});
+  await expect(queue.getByText('没有到期的词卡。',{exact:true})).toBeVisible();
+  await expect(queue.getByRole('article')).toHaveCount(0);
+  await expect(card).toBeVisible();
+  await context.setExtraHTTPHeaders({[clockHeader]:firstDue!});
+  await page.reload({waitUntil:'domcontentloaded',timeout:90000});
+  const dueCard=queue.getByRole('article',{name:'Synthetic word'});
+  await expect(dueCard).toBeVisible();
+  await expect(dueCard.getByText(/^最近复习：记得/).locator('time')).toHaveAttribute('datetime',first.reviewedAt);
+  await expect(card).toHaveCount(1);
   await page.setViewportSize({width:1365,height:900});
-  await card.getByRole('button',{name:'查看释义并复习'}).click();
-  await card.getByRole('button',{name:'记得',exact:true}).click();
+  await dueCard.getByRole('button',{name:'查看释义并复习'}).press('Enter');
+  await dueCard.getByRole('button',{name:'记得',exact:true}).press('Enter');
+  await expect(queue.getByText('没有到期的词卡。',{exact:true})).toBeVisible();
+  await expect(dueCard).toHaveCount(0);
   await expect(card.getByText('复习历史（2）',{exact:true})).toBeVisible();
   const result=await (await context.request.get(data)).json();
   const [older,newer]=result.cards[0].history;
@@ -176,4 +197,57 @@ test('OPT-IN learning route saves a card and reloads independent durable review 
   await foreign.addCookies([{name:'learning-fixture',value:'foreign',url:origin}]);
   assert.equal((await foreign.request.get(data+'?card='+first.cardId+'&review='+first.id)).status(),404);
   assert.deepEqual((await (await foreign.request.get(data)).json()).cards,[]);
+
+  await t.test('due queue keeps earliest and same-time ID order after rating the first card',async()=>{
+    const {scope}=await (await foreign.request.get(data)).json();
+    async function seed(front:string,reviewedAt:string){
+      async function send(fields:Record<string,unknown>):Promise<{id:string}>{
+        const response=await foreign.request.post(data,{
+          headers:{origin,[clockHeader]:reviewedAt,'x-learning-scope':scope,'idempotency-key':randomUUID()},
+          data:{...fields,confirmed:true},
+        });
+        assert.equal(response.status(),200);
+        return response.json();
+      }
+      const {id}=await send({kind:'create',front,back:'Synthetic definition'});
+      const receipt=await send({kind:'review',cardId:id,cardRevision:1,previousId:null,rating:'recalled'});
+      const detail=await foreign.request.get(data+'?card='+id+'&review='+receipt.id);
+      assert.equal(detail.status(),200);
+      const {review}:{review:Review}=await detail.json();
+      return {id,front,review};
+    }
+    const tiedFirst=await seed('Synthetic tie first','2027-01-02T00:00:00.000Z');
+    const early=await seed('Synthetic earliest','2027-01-01T00:00:00.000Z');
+    const future=await seed('Synthetic future','2027-01-03T00:00:00.000Z');
+    const tiedSecond=await seed('Synthetic tie second','2027-01-02T00:00:00.000Z');
+    const tied=[tiedFirst,tiedSecond].sort((a,b)=>a.id.localeCompare(b.id));
+    const reviewAt='2027-01-05T00:00:00.000Z';
+    await context.addCookies([{name:'learning-fixture',value:'foreign',url:origin}]);
+    await context.setExtraHTTPHeaders({[clockHeader]:reviewAt});
+    await page.reload({waitUntil:'domcontentloaded',timeout:90000});
+    const headings=queue.getByRole('heading',{level:3});
+    await expect(headings).toHaveText([early.front,...tied.map(item=>item.front)]);
+    await expect(page.getByRole('region',{name:'其他词卡'}).getByRole('article',{name:future.front})).toBeVisible();
+
+    const next=queue.getByRole('article',{name:early.front});
+    await next.getByRole('button',{name:'查看释义并复习'}).click();
+    await next.getByRole('button',{name:'再练',exact:true}).click();
+    await expect(headings).toHaveText(tied.map(item=>item.front));
+
+    const response=await foreign.request.get(data,{headers:{[clockHeader]:reviewAt}});
+    assert.equal(response.status(),200);
+    const snapshot:Snapshot=await response.json();
+    assert.deepEqual(snapshot.dueCardIds,tied.map(item=>item.id));
+    const refreshed=snapshot.cards.find(view=>view.card.id===early.id);
+    assert.ok(refreshed);
+    assert.equal(refreshed.history.length,2);
+    const [original,latest]=refreshed.history;
+    assert.deepEqual(original,early.review);
+    assert.equal(latest.previousId,early.review.id);
+    assert.equal(latest.rating,'again');
+    assert.equal(latest.reviewedAt,reviewAt);
+    await page.reload({waitUntil:'domcontentloaded',timeout:90000});
+    await expect(headings).toHaveText(tied.map(item=>item.front));
+    await expect(page.getByRole('article',{name:early.front}).getByText(/^最近复习：再练/)).toBeVisible();
+  });
 });

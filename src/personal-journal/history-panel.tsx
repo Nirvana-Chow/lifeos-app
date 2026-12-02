@@ -15,6 +15,7 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
  const verified=useOwnerPageVerification(),hasPrivacyBoundary=verified!==null;
  const [snapshot,setSnapshot]=useState<Awaited<ReturnType<typeof readJournalHistory>>|null>(null),[detail,setDetail]=useState<JournalOriginal|null>(null),[busy,setBusy]=useState(true),[error,setError]=useState('');
  const [period,setPeriod]=useState<JournalPeriod|null>(null);
+ const [periodDate,setPeriodDate]=useState<string|null>(null);
  const [moreToday,setMoreToday]=useState(false);
  const [showHappened,setShowHappened]=useState(false);
  const [returnPerson,setReturnPerson]=useState<{detail:JournalOriginal;id:string}|null>(null);
@@ -43,7 +44,7 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
  },[detail,snapshot]);
  const load=useCallback(async()=>{
   originalTrigger.current=null;returnFocus.current=null;
-  const token=++generation.current;setBusy(true);setError('');setSnapshot(null);setDetail(null);
+  const token=++generation.current;setBusy(true);setError('');setSnapshot(null);setDetail(null);setPeriodDate(null);
   try{
    const result=await readJournalHistory();
    const id=new URLSearchParams(window.location.search).get('record');
@@ -61,7 +62,7 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
  },[]);
  const hide=useCallback(()=>{
   originalTrigger.current=null;returnFocus.current=null;
-  generation.current++;setSnapshot(null);setDetail(null);setReturnPerson(null);setError('');setBusy(false);
+  generation.current++;setSnapshot(null);setDetail(null);setPeriodDate(null);setReturnPerson(null);setError('');setBusy(false);
  },[]);
  useEffect(()=>{
   const visibility=()=>{if(document.visibilityState==='hidden')hide();else if(!hasPrivacyBoundary)void load();};
@@ -80,7 +81,7 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
    const original=await readJournalOriginal(fetch,id,snapshot.binding,reference);
    if(token===generation.current){originalTrigger.current=trigger;setDetail(original);}
   }
-  catch(reason){if(token===generation.current){setSnapshot(null);setError(reason instanceof Error?reason.message:'原文暂时无法读取，请重试。');}}
+  catch(reason){if(token===generation.current){setSnapshot(null);setPeriodDate(null);setError(reason instanceof Error?reason.message:'原文暂时无法读取，请重试。');}}
   finally{if(token===generation.current)setBusy(false);}
  }
  const history=snapshot?.sources.diary,memos=snapshot?.sources.memos;
@@ -175,7 +176,7 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
     {(['day','week','month','quarter','year'] as const).map((grain,index)=><Button key={grain} type="button" variant="outline"
      aria-pressed={period===grain} disabled={!history} onClick={()=>setPeriod(period===grain?null:grain)}>{['日','周','月','季度','年'][index]}</Button>)}
    </div></div>
-   {period&&history&&memos&&<JournalCoveragePanel period={period} onPeriodChange={setPeriod} history={history} memos={memos} onOpen={(event,id)=>void open(event,id)}/>}
+   {period&&history&&memos&&<JournalCoveragePanel period={period} onPeriodChange={setPeriod} date={periodDate??history.today} onDateChange={setPeriodDate} history={history} memos={memos} onOpen={(event,id)=>void open(event,id)}/>}
    {!!snapshot?.sources.unclassified.length&&<details className={s.disclosure}><summary>分类待核对（{snapshot.sources.unclassified.length}）</summary>{datedList(snapshot.sources.unclassified)}</details>}
   </section>
  </>;

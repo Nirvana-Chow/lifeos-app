@@ -120,6 +120,13 @@ test('OPT-IN canonical journal calendar filters verified periods, preserves draf
   await expect(calendar.getByText('2026-01-01 至 2026-12-31（含首尾日）',{exact:true})).toBeVisible();
   await expect(calendar.getByRole('region',{name:'日期未知的日记'}).getByRole('link',{name:'Synthetic diary 3',exact:true})).toBeVisible();
   await calendar.getByLabel('参考日期').fill('2025-11-13');await calendar.getByLabel('资料周期').selectOption('day');
+  const dayPeriod=periods.getByRole('button',{name:'日',exact:true});
+  await dayPeriod.focus();await page.keyboard.press('Enter');
+  await expect(calendar).toHaveCount(0);
+  await expect(dayPeriod).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(calendar.getByLabel('参考日期')).toHaveValue('2025-11-13');
+  await expect(calendar.getByText('2025-11-13 至 2025-11-13（含首尾日）',{exact:true})).toBeVisible();
   await reviewToggle.click();
   await expect(review.getByText('日记 1 条，已核对随手记 1 条。',{exact:true})).toBeVisible();
   assert.equal(apiReads.length,readsBeforeReview,'period changes and checks must stay local');
@@ -163,6 +170,7 @@ test('OPT-IN canonical journal calendar filters verified periods, preserves draf
   items=items.map(row=>row.id===detail.id?detail:row);
   await journal.getByRole('button',{name:'重新读取历史',exact:true}).click();
   await expect(calendar.getByRole('heading',{name:'日记日历',exact:true})).toBeVisible();
+  await expect(calendar.getByLabel('参考日期')).toHaveValue('2026-11-13');
   await history.getByRole('link',{name:'Synthetic diary 1',exact:true}).click();
   await expect(page.getByRole('article',{name:'日记原文'}).getByText('Synthetic superseding revision',{exact:true})).toBeVisible();
   await expect(history.getByText('Synthetic current revision',{exact:true})).toHaveCount(0);

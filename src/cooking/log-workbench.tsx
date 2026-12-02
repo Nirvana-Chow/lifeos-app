@@ -22,6 +22,7 @@ type ActiveScope = {
   unsubscribe: () => void;
 };
 const pageSize = 12;
+const noRecipeSource = '这条记录没有关联菜谱来源。';
 
 function newEditor(recipe: RecipeSeed | null): Editor {
   const fields: CookingFields = {
@@ -146,13 +147,21 @@ function CookingLogWorkbench({ recipe, navigation }: {
       const draft = retainedDraft.current;
       retainedDraft.current = null;
       if (draft && sameCookingBinding(draft.access, verified)) {
-        setForm(draft.editor);
+        const previous = draft.editor.row;
+        const current = previous && loaded.rows.find(row => row.id === previous.id
+          && row.sourceId === previous.sourceId && row.revision >= previous.revision);
+        if (!previous) {
+          setForm(draft.editor);
+        } else if (current) {
+          setForm(changed(draft.editor) ? draft.editor : {row:current, fields:current.fields, original:current.fields});
+        }
       } else if (recipe && seededRecipe.current !== recipe.id && verified.writable && pending.phase !== 'uncertain') {
         seededRecipe.current = recipe.id;
         setForm(newEditor(recipe));
       }
     } catch (failure) {
       if (request.current === controller) {
+        if (failure instanceof CookingScopeLost) retainedDraft.current = null;
         setError(failure instanceof Error ? failure.message : '无法核对做饭历史，请重试。');
       }
     } finally {
@@ -311,11 +320,11 @@ function CookingLogWorkbench({ recipe, navigation }: {
               <label>做饭笔记（选填）<textarea rows={4} maxLength={16384} value={editor.fields.text}
                 onChange={event => setForm({...editor,fields:{...editor.fields,text:event.target.value}})} /></label>
             </fieldset>
-            {editor.fields.personal.recipe && <p className={styles.meta}>
+            {editor.fields.personal.recipe ? <p className={styles.meta}>
               <a className={styles.link} href={editor.fields.personal.recipe.sourceUrl} target="_blank" rel="noreferrer">
                 查看关联原菜谱
               </a>
-            </p>}
+            </p> : editor.row && <p className={styles.meta}>{noRecipeSource}</p>}
             <div className={styles.toolbar}>
               {access.writable && <Button type="submit" disabled={locked || !!editor.row && !dirty}>确认保存</Button>}
               <Button type="button" variant="outline" disabled={locked} onClick={() => {
@@ -331,14 +340,21 @@ function CookingLogWorkbench({ recipe, navigation }: {
           <h2 id="cooking-log-list-heading" ref={historyHeading} tabIndex={-1}>做过的菜</h2>
           {rows.length ? (
             <ul className={styles.rows}>
-              {rows.slice(page * pageSize, (page + 1) * pageSize).map(row => (
-                <li key={row.id}>
-                  <button type="button" className={styles.row} disabled={locked}
-                    onClick={() => void open(row)}>
-                    <strong>{row.fields.title}</strong><time dateTime={row.fields.occurredOn}>{row.fields.occurredOn}</time>
-                  </button>
-                </li>
-              ))}
+              {rows.slice(page * pageSize, (page + 1) * pageSize).map(row => {
+                const pin = row.fields.personal.recipe;
+                return (
+                  <li key={row.id}>
+                    <button type="button" className={styles.row} disabled={locked}
+                      onClick={() => void open(row)}>
+                      <strong>{row.fields.title}</strong><time dateTime={row.fields.occurredOn}>{row.fields.occurredOn}</time>
+                    </button>
+                    {pin ? !locked && <a className={styles.link} href={pin.sourceUrl} target="_blank" rel="noreferrer"
+                      aria-label={`查看原菜谱：${row.fields.title}`}>
+                      查看原菜谱
+                    </a> : <span className={styles.meta}>{noRecipeSource}</span>}
+                  </li>
+                );
+              })}
             </ul>
           ) : <p>还没有做饭记录。</p>}
           {pageCount > 1 && <nav aria-label="做饭记录分页" className={styles.toolbar}>

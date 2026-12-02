@@ -7,6 +7,7 @@ type JournalActivityEntry = {
   revision: number;
   title: string;
   href: string;
+  sourceHref: string;
   source: 'memos' | 'diary';
   when: { date: string };
 };
@@ -32,7 +33,12 @@ export async function readJournalActivity(fetcher: NonNullable<JournalSourceFetc
     });
     const entries = (['memos','diary'] as const).flatMap(source => sources[source].rows.flatMap(({ id, sourceId, revision, title, href, occurredOn }) =>
       occurredOn !== null && occurredOn <= history.today
-        ? [{ id, sourceId, revision, title, href, source, when: { date: occurredOn } }]
+        ? [{
+          id, sourceId, revision, title, href, source, when: { date: occurredOn },
+          sourceHref: '/personal/activity/source?' + new URLSearchParams({
+            record: id, source: sourceId, revision: String(revision), date: occurredOn,
+          }),
+        }]
         : [],
     ));
     // A full current snapshot still does not certify historical coverage.

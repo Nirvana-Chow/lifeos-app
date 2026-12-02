@@ -9,17 +9,18 @@ import ts from 'typescript';
 import {renderAuthComponent} from './helpers/auth-component-render.ts';
 import {emptyCareerPersonal,type CareerKind} from '../src/personal-career/domain.ts';
 const nativeRequire=createRequire(import.meta.url);
-function load(file:string):any{
+function load(file:string,runtime?:{react:object;clipboard:Pick<Clipboard,'writeText'>}):any{
  const path=resolve('src/personal-career',file);assert.ok(existsSync(path),'career component is not implemented');
  const module={exports:{} as any};
  const compiled=ts.transpileModule(readFileSync(path,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
- new Function('require','module','exports',compiled)((name:string)=>{
+ new Function('require','module','exports','navigator',compiled)((name:string)=>{
+  if(name==='react'&&runtime)return runtime.react;
   if(name.endsWith('.module.css'))return{default:{}};
   if(name.startsWith('.')){
    const target=resolve(dirname(path),name);for(const suffix of ['','.ts','.tsx'])if(existsSync(target+suffix))return name.endsWith('.tsx')||existsSync(target+'.tsx')?load((target+suffix).split('/personal-career/')[1]):nativeRequire(target+suffix);
   }
   return nativeRequire(name);
- },module,module.exports);return module.exports;
+ },module,module.exports,runtime?{clipboard:runtime.clipboard}:globalThis.navigator);return module.exports;
 }
 function find(node:any,name:string):any{if(!React.isValidElement(node))return null;const e=node as React.ReactElement<any>;if(e.props.name===name)return e;for(const child of React.Children.toArray(e.props.children)){const found=find(child,name);if(found)return found;}return null;}
 const pin={id:'11111111-1111-4111-8111-111111111111',sourceId:'22222222-2222-4222-8222-222222222222',revision:1};
@@ -50,8 +51,44 @@ test('resume preview prints only explicitly pinned facts and escapes untrusted t
  resume.fields.text='本人填写的简历简介';
  const html=renderToStaticMarkup(React.createElement(ResumePreview,{records:[fact],selected:resume}));
  assert.match(html,/内部合成事实/);assert.match(html,/&lt;script&gt;/);assert.doesNotMatch(html,/<script>|姓名：|电话：|匹配率/);
- const stale=renderToStaticMarkup(React.createElement(ResumePreview,{records:[{...fact,revision:2}],selected:resume}));assert.match(stale,/1 条事实引用/);assert.doesNotMatch(stale,/原始叙述/);
+ const stale=renderToStaticMarkup(React.createElement(ResumePreview,{records:[{...fact,revision:2}],selected:resume}));assert.match(stale,/1 条事实引用/);assert.doesNotMatch(stale,/原始叙述|复制简历素材|<textarea/);
  const empty=renderToStaticMarkup(React.createElement(ResumePreview,{records:[]}));assert.match(empty,/暂无简历版本/);
+});
+test('resume copy sends the selected fact text and offers a readonly field after clipboard denial',async()=>{
+ let feedback:string|null=null,denied=false;
+ const writes:string[]=[];
+ const {ResumePreview}=load('ResumePreview.tsx',{
+  react:{useRef:(current:unknown)=>({current}),useState:()=>[feedback,(next:string)=>{feedback=next;}]},
+  clipboard:{async writeText(value){
+   if(denied)throw new DOMException('Permission denied','NotAllowedError');
+   writes.push(value);
+  }},
+ });
+ const resume=record('resume',{facts:[pin],targetRole:'只用于简历标题的岗位'});
+ const fact=record();
+ const expected=fact.fields.title+'\n'+fact.fields.text;
+ function actions(){
+  const section=ResumePreview({records:[fact],selected:resume});
+  const element=section.props.children[0];
+  return React.Children.toArray(element.type(element.props).props.children).filter(React.isValidElement);
+ }
+ const copy=actions().find((element:React.ReactElement<any>)=>element.type==='button'&&element.props.children==='复制简历素材');
+ assert.ok(copy);
+ const click=copy.props as {onClick:()=>void};
+ click.onClick();
+ await Promise.resolve();
+ assert.deepEqual(writes,[expected]);
+ assert.equal(feedback,'copied');
+ denied=true;
+ click.onClick();
+ await Promise.resolve();
+ assert.equal(feedback,'manual');
+ const manual=actions().find(element=>element.type==='textarea');
+ assert.ok(manual);
+ const field=manual.props as {readOnly:boolean;value:string};
+ assert.equal(field.readOnly,true);
+ assert.equal(field.value,expected);
+ assert.deepEqual(writes,[expected]);
 });
 test('JD evidence view separates original requirement, linked facts and owner-entered gaps/actions',()=>{
  const fact=record(), opportunity=record('opportunity',{requirements:[{requirement:'原岗位要求',facts:[pin],gap:'缺口待核实',nextAction:'查原报告'}]});
