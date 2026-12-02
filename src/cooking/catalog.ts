@@ -1,5 +1,6 @@
 import catalogData from './catalog-data.json' with {type: 'json'};
 import worldCatalogData from './world-catalog-data.json' with {type: 'json'};
+import {parseCookingRecipeSource} from './recipe-source.ts';
 
 export type RecipeSummary = {
   id: string;
@@ -39,6 +40,9 @@ export const categories: {id: string; label: string}[] = [
 
 const recipes: Recipe[] = [...catalogData, ...worldCatalogData];
 const byId = new Map(recipes.map(recipe => [recipe.id, recipe]));
+// Source qualification matches this fixed catalog to the separately kept
+// attribution manifest. The guarded worker bundle includes only src.
+const worldSourceById = new Map(worldCatalogData.map(recipe => [recipe.id,recipe.sourceUrl]));
 
 export function listRecipes(): RecipeSummary[] {
   return recipes.map(({id, name, category, difficulty, ingredients, originalName, cuisine}) => ({
@@ -54,4 +58,18 @@ export function listRecipes(): RecipeSummary[] {
 
 export function getRecipe(id: string): Recipe | undefined {
   return byId.get(id);
+}
+
+/** The world catalog's original browse-only marker is preserved in the source
+ * data. A current association requires the separately pinned provenance. */
+export function getRecordableRecipe(id: string): Recipe | undefined {
+  const recipe = getRecipe(id);
+  if (!recipe) return;
+  const source = parseCookingRecipeSource(recipe.sourceUrl);
+  if (!source) return;
+  if (source.provider === 'howtocook') return recipe.referenceOnly ? undefined : recipe;
+  const attribution = recipe.attribution;
+  if (worldSourceById.get(id) !== recipe.sourceUrl || attribution?.authorsUrl !== source.authorsUrl ||
+    attribution.license !== 'CC BY-SA 4.0' || attribution.licenseUrl !== 'https://creativecommons.org/licenses/by-sa/4.0/') return;
+  return recipe;
 }

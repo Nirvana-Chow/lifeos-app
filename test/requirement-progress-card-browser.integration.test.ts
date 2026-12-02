@@ -120,17 +120,26 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  writable=false;
  const beforeRows=structuredClone(repo.rows);
  let readsDisabled=false, emptySources=false, exerciseCreate=false, exerciseThought=false;
- let thoughtWrites=0,topicReads=0;
+ let thoughtWrites=0,topicReads=0,loseThoughtReply=false,denyThoughtTopic=false;
+ let recentMemosGate:Promise<void>|undefined;
+ const thoughtCommands:{key:string;body:string|null}[]=[];
  const journalReads:string[]=[];
  await page.route('**/api/platform/**',async route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
   if(path.includes('/journal/')||path.endsWith('/topic/snapshot'))journalReads.push(path);
   const isThoughtWrite=exerciseThought&&request.method()==='POST'&&path.endsWith('/personal/journal');
   assert.ok(request.method()==='GET'||isThoughtWrite||(exerciseCreate&&request.method()==='POST'&&path.endsWith('/personal/requirements')));
-  if(isThoughtWrite)thoughtWrites++;
-  if(path.endsWith('/topic/snapshot'))topicReads++;
+  if(isThoughtWrite){
+   thoughtWrites++;
+   thoughtCommands.push({key:request.headers()['idempotency-key'],body:request.postData()});
+  }
+  if(path.endsWith('/topic/snapshot')){
+   topicReads++;
+   if(denyThoughtTopic)return route.fulfill({status:403,json:{}});
+  }
   const apiRequest=()=>new Request(url,{method:request.method(),headers:{...request.headers(),host:url.host},body:request.postData()??undefined});
   if(path.endsWith('/requirements/snapshot')){
+   assert.equal(url.search,'?include=updatedAt');
    reads++;
    if(holdSnapshot)await snapshotGate.promise;
    if(mode==='denied')return route.fulfill({status:403,json:{}});
@@ -145,11 +154,20 @@ test('owner overview shows daily snippets without loading requirements, and Sett
     truncated:mode==='truncated',observedAt:'2026-11-25T00:00:00Z',baseline}});
   }
   const fixtureItem=items.find(item=>path.endsWith('/requirements/'+item.id));
-  if(fixtureItem)return route.fulfill({json:{entry:fixtureItem}});
+  if(fixtureItem){
+   assert.equal(url.search,'?include=updatedAt');
+   return route.fulfill({json:{entry:{...fixtureItem,...(fixtureItem.id===items[6].id?{updatedAt:'2026-11-24T16:22:00.000Z'}:{})}}});
+  }
   if(mode==='denied'&&path.endsWith('/journal/recent-memos'))return route.fulfill({status:403,json:{}});
   if(readsDisabled&&(path.includes('/calendar')||path.endsWith('/journal/recent-memos')))return route.fulfill({status:503,json:{}});
+  if(recentMemosGate&&path.endsWith('/journal/recent-memos'))await recentMemosGate;
   const response=await handler(apiRequest());
   const result=await response.json();
+  if(isThoughtWrite&&loseThoughtReply){
+   assert.equal(response.status,201);
+   loseThoughtReply=false;
+   return route.abort();
+  }
   if(mode==='wrong-space'&&(path.endsWith('/personal/status')||path.endsWith('/journal/recent-memos')))result.spaceId='another-space';
   if(mode==='disabled'&&path.endsWith('/personal/status'))result.requirementsEnabled=false;
   if(emptySources&&path.endsWith('/journal/recent-memos')){result.rows=[];result.classificationPending=false;}
@@ -171,7 +189,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  await expect(thoughts.getByRole('link',{name:'合成思考近期'})).toHaveAttribute('href','/personal/journal?record='+journalId);
  assert.ok(journalReads.length>0&&journalReads.every(path=>path.endsWith('/journal/recent-memos')));
  await expect(thoughts.getByRole('link',{name:'查看记录'})).toHaveAttribute('href','/personal/journal');
- await expect(thoughts.getByRole('link',{name:'新增思考',exact:true})).toHaveCount(0);
+ await expect(thoughts.getByRole('button',{name:'新增思考',exact:true})).toHaveCount(0);
  const thoughtRows=thoughts.getByRole('listitem');
  await expect(thoughtRows.first().getByRole('link')).toHaveText('合成新录入旧事');
  await expect(thoughtRows.first().locator('time').first()).toHaveAttribute('datetime',backdated.createdAt);
@@ -230,9 +248,9 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  };
  await openRequirementsFromSettings();
  await expect(counts.getByRole('button',{name:'总需求 7',exact:true})).toBeVisible();
- await expect(counts.getByRole('button',{name:'未完成 6',exact:true})).toBeVisible();
+ await expect(counts.getByRole('button',{name:'未完成 5',exact:true})).toBeVisible();
  holdSnapshot=true;
- const refreshing=page.waitForRequest(request=>request.url().endsWith('/requirements/snapshot'));
+ const refreshing=page.waitForRequest(request=>new URL(request.url()).pathname.endsWith('/requirements/snapshot'));
  try{
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await refreshing;
@@ -248,7 +266,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  for(const invalid of ['truncated','wrong-space','disabled','denied'] as const){
   mode='ok';
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
-  await expect(counts.getByRole('button',{name:'已完成 1',exact:true})).toBeVisible();
+  await expect(counts.getByRole('button',{name:'已完成 2',exact:true})).toBeVisible();
   const before: number = reads;
   mode=invalid;
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
@@ -265,12 +283,12 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  mode='ok';
  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
  await expect(pool.getByRole('button',{name:'总需求 7',exact:true})).toBeVisible();
- await expect(pool.getByRole('button',{name:'未完成 6',exact:true})).toBeVisible();
- await pool.getByRole('button',{name:'已完成 1',exact:true}).click();
+ await expect(pool.getByRole('button',{name:'未完成 5',exact:true})).toBeVisible();
+ await pool.getByRole('button',{name:'已完成 2',exact:true}).click();
  const summaryRows=pool.getByRole('list',{name:'需求清单'}).getByRole('listitem');
- await expect(summaryRows).toHaveCount(1);
- const completedRow=summaryRows.first();
- await expect(completedRow.getByRole('button',{name:'Synthetic private requirement 6',exact:true})).toBeVisible();
+ await expect(summaryRows).toHaveCount(2);
+ const completedRow=summaryRows.filter({has:page.getByRole('button',{name:'Synthetic private requirement 3',exact:true})});
+ await expect(completedRow.getByRole('button',{name:'Synthetic private requirement 3',exact:true})).toBeVisible();
  await expect(completedRow.getByText('已完成',{exact:true})).toBeVisible();
  await expect(completedRow.getByRole('link',{name:'打开正式站结果',exact:true})).toHaveAttribute('href',production.resultHref);
  await expect(completedRow.locator('time')).toHaveAttribute('datetime',production.at);
@@ -278,17 +296,40 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  const range=pool.getByLabel('显示范围',{exact:true});
  const row=(index:number)=>pool.getByRole('button',{name:new RegExp('查看需求 .* Synthetic private requirement '+index+'$')});
  await expect(range).toHaveValue('pending');
- await expect(pool.getByText('6 / 7 项',{exact:true})).toBeVisible();
- for(const index of [0,3,4,5])await expect(row(index)).toBeVisible();
- await expect(row(6)).toHaveCount(0);
- await range.selectOption('completed');
- await expect(pool.getByText('1 / 7 项',{exact:true})).toBeVisible();
- await expect(row(6)).toBeVisible();
+ await expect(pool.getByText('5 / 7 项',{exact:true})).toBeVisible();
+ for(const index of [0,1,2,4,6])await expect(row(index)).toBeVisible();
  await expect(row(3)).toHaveCount(0);
+ await expect(row(5)).toHaveCount(0);
+ const workflowFilter=pool.getByRole('combobox',{name:'推进状态',exact:true});
+ await range.selectOption('all');
+ for(const [state,indices] of [
+  ['planned',[0,2]],['in_progress',[1]],['awaiting_review',[6]],['blocked',[4]],['done',[3,5]],
+ ] as const){
+  await workflowFilter.selectOption(state);
+  await expect(pool.getByText(indices.length+' / 7 项',{exact:true})).toBeVisible();
+  for(const index of indices)await expect(row(index)).toBeVisible();
+ }
+ const deliveryFilter=pool.getByRole('combobox',{name:'交付状态',exact:true});
+ await workflowFilter.selectOption('awaiting_review');
+ await deliveryFilter.selectOption('in_progress');
+ await expect(pool.getByText('0 / 7 项',{exact:true})).toBeVisible();
+ await deliveryFilter.selectOption('live');
+ await expect(row(6)).toBeVisible();
+ await workflowFilter.selectOption('all');
+ await deliveryFilter.selectOption('all');
+ await range.selectOption('completed');
+ await expect(pool.getByText('2 / 7 项',{exact:true})).toBeVisible();
+ await expect(row(3)).toBeVisible();
+ await expect(row(5)).toBeVisible();
+ await expect(row(6)).toHaveCount(0);
+ await range.selectOption('all');
  await row(6).click();
  const detail=page.getByRole('dialog');
  await expect(detail.getByRole('link',{name:'打开正式站结果'})).toHaveAttribute('href',production.resultHref);
  await expect(detail.getByRole('link',{name:'查看正式站验证记录'})).toHaveAttribute('href',production.verificationHref);
+ const savedTime=detail.locator('time[datetime="2026-11-24T16:22:00.000Z"]');
+ await expect(savedTime).toBeVisible();
+ await expect(savedTime.locator('..')).toContainText('更新时间');
  await detail.getByRole('button',{name:'关闭',exact:true}).click();
  await page.goto(origin+'/personal?page=requirements&requirement='+items[6].id,{waitUntil:'domcontentloaded'});
  await expect(detail.getByRole('heading',{name:items[6].requirement.title,exact:true})).toBeVisible();
@@ -328,6 +369,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
  await expect(pool.getByRole('group',{name:'需求统计'})).toBeVisible();
  await pool.getByRole('button',{name:'管理视图',exact:true}).click();
+ await workflowFilter.selectOption('blocked');
  await pool.getByRole('button',{name:'新增需求',exact:true}).click();
  await detail.getByLabel('需求标题',{exact:true}).fill('Synthetic newly saved requirement');
  await detail.getByLabel('需求描述',{exact:true}).fill('Check the saved record in the same owner requirements pool.');
@@ -338,14 +380,15 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  await expect(pool.getByRole('button',{name:'总需求 8',exact:true})).toBeVisible();
  await expect(pool.getByRole('list',{name:'需求清单'}).getByRole('button',{name:'Synthetic newly saved requirement',exact:true})).toBeVisible();
  await pool.getByRole('button',{name:'管理视图',exact:true}).click();
- await expect(pool.getByText('7 / 8 项',{exact:true})).toBeVisible();
+ await expect(workflowFilter).toHaveValue('all');
+ await expect(pool.getByText('6 / 8 项',{exact:true})).toBeVisible();
  await expect(pool.getByRole('button',{name:/查看需求 .* Synthetic newly saved requirement$/})).toBeVisible();
  await page.reload({waitUntil:'domcontentloaded'});
  await expect(counts.getByRole('button',{name:'总需求 8',exact:true})).toBeVisible();
  const before=reads;
  await page.goto(origin+'/personal',{waitUntil:'domcontentloaded'});
  await expect(thoughts.getByText('暂无已核对的随手记或思考')).toBeVisible();
- await expect(thoughts.getByRole('link',{name:'新增思考',exact:true})).toHaveAttribute('href','/personal/journal?compose=thought');
+ await expect(thoughts.getByRole('button',{name:'新增思考',exact:true})).toHaveAttribute('aria-haspopup','dialog');
  await expect(pool).toHaveCount(0);
  await page.goto(origin+'/personal?page=requirements&guest=1',{waitUntil:'domcontentloaded',timeout:70000});
  await expect(pool).toHaveCount(0);
@@ -355,7 +398,7 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  repo.rows.delete(topicId);
  exerciseThought=true;
  emptySources=false;
- const addThought=thoughts.getByRole('link',{name:'新增思考',exact:true});
+ const addThought=thoughts.getByRole('button',{name:'新增思考',exact:true});
  const thoughtEditor=page.getByRole('dialog',{name:'新增思考',exact:true});
  const titleInput=thoughtEditor.getByLabel('标题',{exact:true});
  const bodyInput=thoughtEditor.getByLabel('正文',{exact:true});
@@ -364,8 +407,20 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  for(const width of [1365,390]){
   await page.setViewportSize({width,height:900});
   await page.goto(origin+'/personal',{waitUntil:'domcontentloaded'});
-  await addThought.click();
+  const journalReadsBeforeOpen=journalReads.length;
+  await addThought.focus();
+  await page.keyboard.press('Enter');
   await expect(thoughtEditor).toBeVisible({timeout:30000});
+  await expect(page).toHaveURL(origin+'/personal');
+  await expect(titleInput).toBeFocused();
+  const overlay = page.locator('[data-slot="dialog-overlay"]');
+  await expect(overlay).toBeVisible();
+  await expect.poll(()=>overlay.evaluate(element=>{
+   const header=document.querySelector('header.lo-header')!.getBoundingClientRect();
+   return document.elementsFromPoint(header.x+header.width/2,header.y+header.height/2).includes(element);
+  })).toBe(true);
+  assert.ok(journalReads.slice(journalReadsBeforeOpen).every(path=>!path.endsWith('/journal/snapshot')),
+   'the homepage editor must not fetch the complete journal');
   await titleInput.fill('Synthetic thought '+width);
   await bodyInput.fill('Synthetic draft from the overview');
   await expect(saveThought).toBeDisabled();
@@ -374,6 +429,9 @@ test('owner overview shows daily snippets without loading requirements, and Sett
   await expect(tagLink).toHaveAttribute('target','_blank');
   assert.equal(thoughtWrites,0);
   if(width===1365){
+   page.once('dialog', dialog=>dialog.dismiss());
+   await page.keyboard.press('Escape');
+   await expect(bodyInput).toHaveValue('Synthetic draft from the overview');
    mode='wrong-space';
    const beforeTopic=topicReads;
    await thoughtEditor.getByRole('button',{name:'重新核对标签'}).click();
@@ -395,8 +453,54 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  assert.ok(saved);
  assert.equal(thoughtWrites,1);
  assert.ok(repo.rows.has(addedTagId));
- await page.goto(origin+'/personal',{waitUntil:'domcontentloaded'});
+ await expect(page).toHaveURL(origin+'/personal');
+ await expect(addThought).toBeFocused();
  await expect(thoughts.getByRole('link',{name:'Synthetic thought 390',exact:true})).toHaveAttribute('href','/personal/journal?record='+saved.id);
+
+ await addThought.click();
+ await titleInput.fill('Synthetic thought with retained command');
+ await bodyInput.fill('Retain this draft through write-access recheck.');
+ denyThoughtTopic=true;
+ await thoughtEditor.getByRole('button',{name:'重新核对标签'}).click();
+ await expect(thoughtEditor).toHaveCount(0);
+ assert.equal(await page.locator('textarea').evaluateAll(fields=>
+  fields.some(field=>field instanceof HTMLTextAreaElement&&field.value==='Retain this draft through write-access recheck.')),false);
+ assert.equal(thoughtWrites,1);
+ denyThoughtTopic=false;
+ await thoughts.getByRole('button',{name:'重新核对思考编辑权限',exact:true}).click();
+ await expect(bodyInput).toHaveValue('Retain this draft through write-access recheck.');
+ await thoughtEditor.getByRole('button',{name:'重新核对标签'}).click();
+ await tagInput.selectOption({label:'思考 · 版本 1'});
+
+ loseThoughtReply=true;
+ await saveThought.click();
+ const retry=thoughtEditor.getByRole('button',{name:'继续上次保存（日记）',exact:true});
+ await expect(retry).toBeVisible();
+ await page.keyboard.press('Escape');
+ await expect(retry).toBeVisible();
+ await retry.click();
+ await expect(thoughtEditor).toHaveCount(0);
+ assert.equal(thoughtWrites,3);
+ assert.deepEqual(thoughtCommands[2],thoughtCommands[1]);
+ assert.equal([...repo.rows.values()].filter(row=>'title'in row.draft&&row.draft.title==='Synthetic thought with retained command').length,1);
+ await expect(page).toHaveURL(origin+'/personal');
+ await expect(thoughts.getByRole('link',{name:'Synthetic thought with retained command',exact:true})).toBeVisible();
+
+ await addThought.click();
+ await expect(thoughtEditor).toBeVisible();
+ const recentMemosRecheck=Promise.withResolvers<void>();
+ recentMemosGate=recentMemosRecheck.promise;
+ try{
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(page.getByText('正在读取随手记…',{exact:true})).toBeAttached();
+  await page.keyboard.press('Escape');
+  await expect(thoughtEditor).toHaveCount(0);
+ }finally{
+  recentMemosGate=undefined;
+  recentMemosRecheck.resolve();
+ }
+ await expect(addThought).toBeFocused();
+ assert.equal(thoughtWrites,3);
  writable=false;
  await page.reload({waitUntil:'domcontentloaded'});
  await expect(thoughts.getByRole('link',{name:'Synthetic thought 390',exact:true})).toBeVisible();

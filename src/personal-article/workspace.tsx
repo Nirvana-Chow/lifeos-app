@@ -1,9 +1,10 @@
 'use client';
 
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useLayoutEffect,useRef,useState,type RefObject} from 'react';
 import {makePersonalCommand,PersonalMutationSession,type PersonalBinding,type PersonalState} from '../personal-candidate/client';
 import {ownerRecord} from '../personal-candidate/record-model';
 import {useOwnerPageVerification} from '../personal-candidate/privacy';
+import {useDeviceSessionActive} from '../session-duration/guard';
 import type {PublicEntry} from '../platform/contracts';
 import {Button} from '../ui-review/ui/button';
 import {Input} from '../ui-review/ui/input';
@@ -25,6 +26,7 @@ const newFields=():ArticleFields=>({
   title:'',text:'',occurredOn:null,
   personal:{type:'article',schemaVersion:1,author:null,attribution:'original',sourceURL:null},
 });
+const articleAutosaveDelayMs=1200;
 const sameScope=(a:PersonalBinding,b:PersonalBinding)=>a.ownerId===b.ownerId&&a.spaceId===b.spaceId;
 
 class ArticleAccessError extends Error {}
@@ -32,6 +34,10 @@ class ArticleAccessError extends Error {}
 async function read<T>(path:string,signal?:AbortSignal):Promise<T>{
   const response=await fetch('/api/platform/personal/'+path,{credentials:'same-origin',cache:'no-store',signal});
   if(response.status===401||response.status===403)throw new ArticleAccessError('本人会话已失效。');
+  if(response.status===404){
+    const problem=await response.json().catch(()=>null);
+    if(problem?.error?.code==='PERSONAL_MODULE_UNAVAILABLE')throw new ArticleAccessError('文章模块尚未开放。');
+  }
   if(!response.ok)throw Error('暂时无法读取文章，请重试。');
   return response.json() as Promise<T>;
 }
@@ -48,13 +54,15 @@ function errorText(error:unknown){
 function ArticleReader({reading,canEdit,onEdit}:{reading:Reading;canEdit:boolean;onEdit:()=>void}){
   const [selected,setSelected]=useState<number|null>(null);
   const item=reading.history.find(version=>version.revision===selected)??reading.entry;
+  const current=item.revision===reading.entry.revision;
   const article=present(item);
   return <article className={s.reader} aria-label={article.title}>
     <header className={s.heading}>
       <h2>{article.title}</h2>
-      {canEdit&&<Button type="button" variant="outline" onClick={onEdit}>编辑文章</Button>}
+      {current&&canEdit&&<Button type="button" variant="outline" onClick={onEdit}>编辑文章</Button>}
     </header>
     <div className={s.meta}>
+      {!current&&<span>历史版本 {item.revision}（只读）</span>}
       {article.personal.author&&<span>{article.personal.author}</span>}
       <span>{articleAttributionLabels[article.personal.attribution]}</span>
       {article.occurredOn&&<time dateTime={article.occurredOn}>{article.occurredOn}</time>}
@@ -64,20 +72,32 @@ function ArticleReader({reading,canEdit,onEdit}:{reading:Reading;canEdit:boolean
     {reading.history.length>0&&<details className={s.history}>
       <summary>版本历史</summary>
       <ul>{reading.history.map(row=><li key={row.revision}>
-        <Button type="button" variant="ghost" aria-pressed={item.revision===row.revision} onClick={()=>setSelected(row.revision)}>版本 {row.revision}</Button>
+        <Button type="button" variant="ghost" aria-pressed={item.revision===row.revision} onClick={()=>setSelected(row.revision)}>
+          {row.revision===reading.entry.revision?'当前版本':'版本'} {row.revision}
+        </Button>
       </li>)}</ul>
       {reading.truncated&&<p>这里只显示最近的版本。</p>}
     </details>}
   </article>;
 }
 
-export function ArticleWorkspace(){
-  const verified=useOwnerPageVerification();
+export function ArticleWorkspace({embedded=false,navigationGuard}:{embedded?:boolean;navigationGuard?:RefObject<(()=>boolean)|null>}={}){
+  const ownerVerified=useOwnerPageVerification();
+  const deviceSessionActive=useDeviceSessionActive();
+  const verified=ownerVerified===true&&deviceSessionActive;
+  const verifiedRef=useRef(verified);
   const binding=useRef<Access|null>(null);
   const session=useRef<PersonalMutationSession|null>(null);
   const draftCache=useRef<{owner:PersonalBinding;editor:Editor}|null>(null);
   const request=useRef<AbortController|null>(null);
+  const preflight=useRef<AbortController|null>(null);
   const submitting=useRef(false);
+  const composing=useRef(false);
+  const autosaveTimer=useRef<number|undefined>(undefined);
+  const bodyInput=useRef<HTMLTextAreaElement>(null);
+  const bodySelection=useRef<{entryId:string;start:number;end:number;direction:'forward'|'backward'|'none'}|null>(null);
+  const [autosave,setAutosave]=useState(false);
+  const [autosaveNotice,setAutosaveNotice]=useState('');
   const dialogRoot=useRef<HTMLDivElement>(null);
   const [access,setAccess]=useState<Access|null>(null);
   const [items,setItems]=useState<PublicEntry[]>([]);
@@ -95,8 +115,9 @@ export function ArticleWorkspace(){
   const blocked=busy||mutation?.phase==='saving'||mutation?.phase==='uncertain';
   const dirty=!!editor&&JSON.stringify(editor.fields)!==editor.initial;
 
+  useLayoutEffect(()=>{verifiedRef.current=verified;},[verified]);
   useEffect(()=>{
-    if(verified!==true)return;
+    if(!verified)return;
     let unsubscribe:(()=>void)|undefined;
     const controller=new AbortController();
     setLoading(true);
@@ -107,11 +128,11 @@ export function ArticleWorkspace(){
         const index=await read<{items:unknown[];total:number;truncated:boolean}>('article/snapshot',controller.signal);
         const after=await checkAccess(controller.signal);
         if(!sameScope(before,after)||index.truncated!==false||index.total!==index.items.length)throw Error('无法核对文章列表。');
-        if(controller.signal.aborted)return;
+        if(controller.signal.aborted||!verifiedRef.current)return;
         const entries=index.items.map(item=>ownerRecord(item,'article',after.spaceId));
         const active=new PersonalMutationSession({
           binding:{ownerId:after.ownerId,spaceId:after.spaceId},storage:window.localStorage,verifyReadback:true,
-          assertBinding:()=>binding.current!==null&&sameScope(binding.current,after),
+          assertBinding:()=>verifiedRef.current&&binding.current!==null&&sameScope(binding.current,after),
           onAuthorizationLost:()=>conceal('本人会话或写入权限已变化，请重新核对。'),
         });
         binding.current=after;
@@ -127,8 +148,10 @@ export function ArticleWorkspace(){
       finally{if(!controller.signal.aborted)setLoading(false);}
     })();
     return()=>{
+      resetAutosave();
       controller.abort();
       request.current?.abort();
+      preflight.current?.abort();
       if(binding.current&&editorRef.current)draftCache.current={owner:binding.current,editor:editorRef.current};
       binding.current=null;
       unsubscribe?.();
@@ -146,19 +169,42 @@ export function ArticleWorkspace(){
     return()=>window.removeEventListener('beforeunload',warn);
   },[dirty]);
 
+  function cancelAutosave(){window.clearTimeout(autosaveTimer.current);autosaveTimer.current=undefined;}
+  function resetAutosave(){
+    cancelAutosave();composing.current=false;bodySelection.current=null;
+    setAutosave(false);setAutosaveNotice('');
+  }
+  function discardEditor(){resetAutosave();setEditor(null);}
   function conceal(message:string){
+    resetAutosave();
     if(binding.current&&editorRef.current)draftCache.current={owner:binding.current,editor:editorRef.current};
     binding.current=null;
     request.current?.abort();
+    preflight.current?.abort();
     session.current?.invalidateBinding();
     session.current=null;
     setAccess(null);setItems([]);setReading(null);setEditor(null);setLatest(null);setMutation(null);setBusy(false);setNotice('');
     setError(message);
   }
-  function mayLeave(){
-    return !submitting.current&&(!dirty||window.confirm('放弃尚未保存的修改？'));
+  function updateWriteAccess(after:Access){
+    if(binding.current?.writable===after.writable)return;
+    binding.current=after;
+    setAccess(after);
   }
+
+  function mayLeave(){
+    if(submitting.current||(dirty&&!window.confirm('放弃尚未保存的修改？')))return false;
+    cancelAutosave();
+    return true;
+  }
+  useLayoutEffect(()=>{
+    if(!navigationGuard)return;
+    const guard=()=>session.current?.getSnapshot().phase!=='uncertain'&&mayLeave();
+    navigationGuard.current=guard;
+    return()=>{if(navigationGuard.current===guard)navigationGuard.current=null;};
+  });
   function edit(baseline:PublicEntry|null){
+    resetAutosave();
     const fields=baseline?present(baseline):newFields();
     session.current?.cancel();
     setError('');
@@ -168,7 +214,7 @@ export function ArticleWorkspace(){
   }
   async function open(id:string){
     const owner=binding.current;
-    if(!owner)return;
+    if(!owner||!verifiedRef.current)return;
     request.current?.abort();
     const controller=new AbortController();
     request.current=controller;
@@ -179,8 +225,9 @@ export function ArticleWorkspace(){
         read<{items:unknown[];truncated:boolean}>('article/'+id+'/history',controller.signal),
       ]);
       const after=await checkAccess(controller.signal);
-      if(controller.signal.aborted||!binding.current)return;
+      if(controller.signal.aborted||!verifiedRef.current||!binding.current)return;
       if(!sameScope(owner,after)||!sameScope(binding.current,after))throw new ArticleAccessError('本人空间已变化。');
+      updateWriteAccess(after);
       const entry=ownerRecord(current.entry,'article',after.spaceId);
       const history=versions.items.map(row=>ownerRecord(row,'article',after.spaceId));
       if(entry.id!==id||history[0]?.revision!==entry.revision||history.some(row=>row.id!==id||row.source.id!==entry.source.id))throw Error('文章版本已更新，请重新打开。');
@@ -194,7 +241,7 @@ export function ArticleWorkspace(){
   }
   async function readLatest(){
     const owner=binding.current, baseline=editor?.baseline;
-    if(!owner||!baseline||!editor.needsVersionReview||submitting.current)return;
+    if(!owner||!verifiedRef.current||!baseline||!editor.needsVersionReview||submitting.current)return;
     request.current?.abort();
     const controller=new AbortController();
     request.current=controller;
@@ -205,8 +252,9 @@ export function ArticleWorkspace(){
     try{
       const {entry}=await read<{entry:unknown}>('article/'+baseline.id,controller.signal);
       const after=await checkAccess(controller.signal);
-      if(controller.signal.aborted||!binding.current)return;
+      if(controller.signal.aborted||!verifiedRef.current||!binding.current)return;
       if(!sameScope(owner,after)||!sameScope(binding.current,after))throw new ArticleAccessError('本人空间已变化。');
+      updateWriteAccess(after);
       const current=ownerRecord(entry,'article',after.spaceId);
       if(current.id!==baseline.id||current.source.id!==baseline.source.id||current.revision<=baseline.revision)
         throw Error('无法核对文章的更新版本。');
@@ -231,52 +279,104 @@ export function ArticleWorkspace(){
     setError('');
   }
 
-  async function save(retry=false){
+  async function save(mode:'manual'|'retry'|'autosave'='manual'){
+    cancelAutosave();
     const active=session.current, owner=binding.current;
-    if(!active||!owner?.writable||submitting.current||(!retry&&(!editor||editor.needsVersionReview)))return;
+    const retry=mode==='retry', automatic=mode==='autosave';
+    if(!active||!owner?.writable||!verifiedRef.current||submitting.current||(!retry&&(!editor||editor.needsVersionReview)))return;
+    if(automatic&&(!editor?.baseline||editorRef.current!==editor||composing.current||document.visibilityState!=='visible'||
+      ['saving','uncertain','rejected'].includes(active.getSnapshot().phase)))return;
+    const input=bodyInput.current;
+    const selection=automatic&&editor?.baseline&&input&&document.activeElement===input
+      ?{entryId:editor.baseline.id,start:input.selectionStart,end:input.selectionEnd,direction:input.selectionDirection}:null;
     submitting.current=true;
     setBusy(true);
     setError('');
     setNotice('');
+    setAutosaveNotice('');
+    const controller=new AbortController();
+    preflight.current=controller;
     try{
-      const after=await checkAccess();
-      if(session.current!==active)return;
+      const after=await checkAccess(controller.signal);
+      if(!verifiedRef.current||session.current!==active)return;
       if(!sameScope(owner,after)||!after.writable)throw new ArticleAccessError('本人会话或写入权限已变化。');
       if(retry){
         if(active.getSnapshot().pending?.type!=='article')return;
         await active.retry(true);
       }else if(editor){
+        if(automatic&&(editorRef.current!==editor||document.visibilityState!=='visible'||composing.current))return;
         const command=makePersonalCommand({ownerId:owner.ownerId,spaceId:owner.spaceId},'article',editor.baseline?.id??null,editor.fields,crypto.randomUUID(),true,editor.baseline?.revision);
         await active.submit(command,true);
       }
-      if(session.current!==active)return;
+      if(!verifiedRef.current||session.current!==active)return;
       const result=active.getSnapshot();
       if(result.phase==='rejected'&&result.articleRevisionConflict){
         setLatest(null);
         setEditor(current=>current?{...current,needsVersionReview:true}:null);
       }
-      if(result.phase!=='saved'||!result.saved)return;
-      const entry=result.observed??result.saved;
+      if(result.phase!=='saved'||!result.saved){
+        if(automatic)resetAutosave();
+        return;
+      }
+      const saved=result.saved, entry=result.observed??saved;
       setItems(current=>[entry,...current.filter(row=>row.id!==entry.id)]);
-      setEditor(null);
+      if(automatic){
+        const newer=entry.revision>saved.revision;
+        const fields=present(saved);
+        if(newer)resetAutosave();
+        else bodySelection.current=selection;
+        setEditor({baseline:saved,fields,initial:JSON.stringify(fields),...(newer?{needsVersionReview:true as const}:{})});
+        setLatest(newer?entry:null);
+        setAutosaveNotice(newer?'已自动保存，请核对随后更新的版本。':'文章已自动保存。');
+        await open(entry.id);
+        return;
+      }
+      discardEditor();
       setLatest(null);
       setNotice(entry.revision===result.saved.revision?'文章已保存。':'文章已保存，之后有新的修改。');
       await open(entry.id);
     }catch(error){
-      if(session.current===active){
+      if(verifiedRef.current&&session.current===active){
+        if(automatic)resetAutosave();
         if(error instanceof ArticleAccessError)conceal(error.message);
         else setError(errorText(error));
       }
     }
-    finally{submitting.current=false;if(session.current===active)setBusy(false);}
+    finally{
+      preflight.current=null;
+      submitting.current=false;
+      if(verifiedRef.current&&session.current===active)setBusy(false);
+    }
   }
 
-  const canEdit=access?.writable===true&&!blocked;
+  useEffect(()=>{
+    if(!autosave||!verified||!access?.writable||!editor?.baseline||editor.needsVersionReview||
+      blocked||mutation?.phase==='rejected'||composing.current)return;
+    const saved=present(editor.baseline);
+    const text=editor.fields.text;
+    if(!text.trim()||text.includes('\0')||text===saved.text||
+      JSON.stringify({...editor.fields,text:saved.text})!==JSON.stringify(saved))return;
+    autosaveTimer.current=window.setTimeout(()=>void save('autosave'),articleAutosaveDelayMs);
+    return cancelAutosave;
+  },[access,autosave,blocked,editor,mutation?.phase,verified]);
+
+  useEffect(()=>{
+    const selection=bodySelection.current, input=bodyInput.current;
+    if(blocked||!selection||!input)return;
+    bodySelection.current=null;
+    const focus=document.activeElement;
+    if(editor?.baseline?.id!==selection.entryId||
+      (focus!==document.body&&!input.closest('[role="dialog"]')?.contains(focus)))return;
+    input.focus({preventScroll:true});
+    input.setSelectionRange(selection.start,selection.end,selection.direction);
+  },[blocked,editor]);
+
+  const canEdit=verified&&access?.writable===true&&!blocked;
   const latestFields=latest?present(latest):null;
   const recovery=mutation?.phase==='uncertain'&&mutation.pending?.type==='article'&&access?.writable&&
-    <Button type="button" variant="outline" disabled={busy} onClick={()=>void save(true)}>重试原保存请求</Button>;
+    <Button type="button" variant="outline" disabled={busy} onClick={()=>void save('retry')}>重试原保存请求</Button>;
   const content=<div ref={dialogRoot} className={s.page}>
-    <div className={s.heading}><h1>文章</h1><Button type="button" disabled={!canEdit} onClick={()=>edit(null)}>新建文章</Button></div>
+    <div className={s.heading}>{embedded?<h2>长文笔记</h2>:<h1>文章</h1>}<Button type="button" disabled={!canEdit} onClick={()=>edit(null)}>新建文章</Button></div>
     {loading&&<p role="status">正在读取文章…</p>}
     {notice&&<p role="status">{notice}</p>}
     {!editor&&error&&<div className={s.feedback}><p role="alert">{error}</p>{!access&&<Button variant="outline" onClick={()=>setRetryLoad(value=>value+1)}>重新核对</Button>}</div>}
@@ -289,14 +389,21 @@ export function ArticleWorkspace(){
       </section>
       {reading&&<ArticleReader key={reading.entry.id+':'+reading.entry.revision} reading={reading} canEdit={canEdit} onEdit={()=>edit(reading.entry)}/>}
     </div>}
-    {editor&&<Dialog open onOpenChange={open=>{if(!open&&!blocked&&mayLeave())setEditor(null);}}>
+    {editor&&<Dialog open onOpenChange={open=>{if(!open&&!blocked&&mayLeave())discardEditor();}}>
       <DialogContent className={s.dialog} container={dialogRoot.current} showCloseButton={!blocked}>
         <DialogTitle>{editor.baseline?'编辑文章':'新建文章'}</DialogTitle>
         <DialogDescription>请填写作者或原文链接，方便日后查阅。</DialogDescription>
         <form onSubmit={event=>{event.preventDefault();void save();}}>
           <fieldset disabled={blocked||!access?.writable} className={s.form}>
             <label>标题<Input required maxLength={240} value={editor.fields.title} onChange={event=>setEditor({...editor,fields:{...editor.fields,title:event.target.value}})}/></label>
-            <label>正文<textarea aria-label="正文" required rows={8} maxLength={16384} value={editor.fields.text} onChange={event=>setEditor({...editor,fields:{...editor.fields,text:event.target.value}})}/></label>
+            {editor.baseline&&<div>
+              <Button type="button" variant="outline" aria-pressed={autosave} disabled={editor.needsVersionReview}
+                onClick={()=>{cancelAutosave();setAutosave(!autosave);setAutosaveNotice('');}}>本篇自动保存</Button>
+              <p>仅在本次编辑自动保存正文。标题、来源及日期请手动保存。</p>
+            </div>}
+            <label>正文<textarea ref={bodyInput} onCompositionStart={()=>{cancelAutosave();composing.current=true;}}
+              onCompositionEnd={event=>{composing.current=false;setEditor({...editor,fields:{...editor.fields,text:event.currentTarget.value}});}}
+              aria-label="正文" required rows={8} maxLength={16384} value={editor.fields.text} onChange={event=>setEditor({...editor,fields:{...editor.fields,text:event.target.value}})}/></label>
             <label>作者<Input maxLength={240} value={editor.fields.personal.author??''} onChange={event=>setEditor({...editor,fields:{...editor.fields,personal:{...editor.fields.personal,author:event.target.value||null}}})}/></label>
             <label>原文链接<Input type="url" maxLength={2048} value={editor.fields.personal.sourceURL??''} onChange={event=>setEditor({...editor,fields:{...editor.fields,personal:{...editor.fields.personal,sourceURL:event.target.value||null}}})}/></label>
             <label>内容归属<select value={editor.fields.personal.attribution} onChange={event=>setEditor({...editor,fields:{...editor.fields,personal:{...editor.fields.personal,attribution:event.target.value as ArticlePersonal['attribution']}}})}>
@@ -304,11 +411,12 @@ export function ArticleWorkspace(){
             </select></label>
             <label>文章日期<Input type="date" value={editor.fields.occurredOn??''} onChange={event=>setEditor({...editor,fields:{...editor.fields,occurredOn:event.target.value||null}})}/></label>
             <div className={s.actions}>
-              <Button variant="outline" type="button" onClick={()=>{if(mayLeave())setEditor(null);}}>取消</Button>
+              <Button variant="outline" type="button" onClick={()=>{if(mayLeave())discardEditor();}}>取消</Button>
               <Button type="submit" disabled={editor.needsVersionReview}>保存文章</Button>
             </div>
           </fieldset>
         </form>
+        {autosaveNotice&&!dirty&&<p role="status">{autosaveNotice}</p>}
         {(error||mutation?.error)&&<p role="alert">{error||mutation?.error}</p>}
         {editor.needsVersionReview&&<div className={s.conflict}>
           <p>草稿已保留。请核对最新版本后继续编辑。</p>
@@ -336,6 +444,7 @@ export function ArticleWorkspace(){
       </DialogContent>
     </Dialog>}
   </div>;
+  if(embedded)return content;
   return <LifeOSWorkspace desktopNavigation state={{status:'unknown'}} access={{authenticated:true,writable:null,loginAllowed:true}}
     contentPage={{wide:true,title:'文章',content}} onBeforeNavigate={mayLeave}/>;
 }

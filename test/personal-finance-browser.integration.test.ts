@@ -64,14 +64,78 @@ export async function readPlatformPagePrincipal(headers:Headers) {
   await page.getByRole('button',{name:'账户与分类',exact:true}).click();await expect(page.getByText('尚未填写账户引用。',{exact:true})).toBeVisible();await page.getByRole('button',{name:'流水',exact:true}).click();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,'page must not overflow the viewport');assert.deepEqual(errors,[]);assert.deepEqual(writes.map(write=>write.method),['POST','PATCH']);assert.notEqual(writes[0].key,writes[1].key);assert.equal([...repo.rows.values()][0].revision,2);
   await expect(page.getByRole('region',{name:'账户间转账'})).toContainText('暂无账户间转账');
+  const repayments=page.getByRole('region',{name:'还款',exact:true});
+  await expect(repayments).toContainText('已读取流水中暂无还款');
+  await expect(repayments.getByRole('button',{name:'查看还款流水'})).toHaveCount(0);
   await service.create(ownerId,{spaceId,confirmed:true,fields:{kind:'transfer',currency:'CNY',amountMinor:2000,occurredOn:'2030-11-05',fromAccountRef:'synthetic-a',toAccountRef:'synthetic-b'}},'finance-chart-transfer');
+  const sameAmountTransfer=await service.create(ownerId,{spaceId,confirmed:true,fields:{kind:'transfer',currency:'CNY',amountMinor:2000,occurredOn:'2030-11-05',fromAccountRef:'synthetic-a',toAccountRef:'synthetic-b',notes:'Same amount, separate original'},},'finance-chart-transfer-second');
   await service.create(ownerId,{spaceId,confirmed:true,fields:{kind:'income',currency:'CNY',amountMinor:10000,occurredOn:'2030-11-05',notes:'Isolated chart income'}},'finance-chart-source');
+  for(const [fromAccountRef,toAccountRef,amountMinor,occurredOn,notes] of [
+   ['synthetic-a','synthetic-card',1234,'2030-11-07','Synthetic repayment to card'],
+   ['synthetic-card','synthetic-a',51,'2030-11-06','Synthetic repayment from card'],
+   ['synthetic-a','synthetic-card-extra',7,'2030-11-05','Synthetic repayment to another card'],
+  ] as const){
+   await service.create(ownerId,{spaceId,confirmed:true,fields:{kind:'repayment',currency:'CNY',occurredOn,fromAccountRef,toAccountRef,amountMinor,notes}},'finance-chart-repayment-'+amountMinor);
+  }
   await page.getByRole('button',{name:'刷新',exact:true}).click();
   const chart=page.getByRole('img',{name:'记录收支流向图'});
   await expect(chart).toHaveAccessibleDescription(/100\.00.*29\.01.*70\.99/);
-  await expect(page.getByRole('region',{name:'账户间转账'})).toContainText('已记录 1 笔 · 转出与转入各 CNY 20.00');
+  const accountFlow=page.getByRole('region',{name:'账户间转账'});
+  await expect(accountFlow).toContainText('已记录 2 笔 · 转出与转入各 CNY 40.00');
+  const flowStart=accountFlow.getByLabel('转账图起始日期');
+  await flowStart.fill('2030-11-06');
+  await expect(accountFlow).toContainText('所选日期内暂无账户间转账');
+  await flowStart.fill('2030-11-05');
+  const edge=accountFlow.locator('summary').filter({hasText:/synthetic-a.*synthetic-b.*CNY 40.00/});
+  const sourceList=edge.locator('..').locator(':scope > ol');
+  await expect(sourceList).toHaveCount(0);
+  await edge.focus();
+  await page.keyboard.press('Enter');
+  await expect(edge.locator('..').getByRole('button')).toHaveCount(2);
+  const original=accountFlow.getByRole('button',{name:/Same amount, separate original/});
+  await original.focus();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel('摘要 / 备注')).toHaveValue('Same amount, separate original');
+  await dialog.getByText('来源与历史',{exact:true}).click();
+  await expect(dialog).toContainText(sameAmountTransfer.entry.id);
+  await page.keyboard.press('Escape');
+  await expect(original).toBeFocused();
+  await edge.focus();
+  await page.keyboard.press('Enter');
+  await expect(sourceList).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(original).toBeVisible();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,'account chart must fit the viewport');
+  assert.deepEqual(writes.map(write=>write.method),['POST','PATCH']);
   await page.getByLabel('搜索',{exact:true}).fill('Isolated chart income');
+  const ledgerKind=page.getByRole('combobox',{name:/^流水类型/});
+  await ledgerKind.selectOption('income');
   await expect(page.getByText('显示 1 条流水',{exact:false})).toBeVisible();
+  await expect(repayments).toContainText('已记录 3 笔 · 合计 CNY 12.92');
+  const reviewButton=repayments.getByRole('button',{name:'查看还款流水'});
+  await reviewButton.focus();
+  await page.keyboard.press('Enter');
+  const repaymentFilter=page.getByRole('combobox',{name:/^还款账户引用/});
+  await expect(repaymentFilter).toBeFocused();
+  await repaymentFilter.selectOption('synthetic-card');
+  await expect(page.getByText('显示 2 条还款流水',{exact:false})).toBeVisible();
+  await expect(page.getByRole('button',{name:/^查看流水：/})).toHaveText(['Synthetic repayment to card','Synthetic repayment from card']);
+  await page.getByRole('button',{name:/^查看流水：.*12\.34元$/}).click();
+  await expect(dialog).toBeVisible();
+  await expect(page.getByLabel('收款账户',{exact:true})).toHaveValue('synthetic-card');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(repaymentFilter).toBeFocused();
+  await expect(repaymentFilter).toHaveValue('synthetic-card');
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,'repayment filters must fit the viewport');
+  const returnButton=page.getByRole('button',{name:'返回原视图'});
+  await returnButton.focus();
+  await page.keyboard.press('Enter');
+  await expect(reviewButton).toBeFocused();
+  await expect(page.getByLabel('搜索',{exact:true})).toHaveValue('Isolated chart income');
+  await expect(ledgerKind).toHaveValue('income');
+  await expect(page.getByRole('button',{name:/^查看流水：/})).toHaveText(['Isolated chart income']);
   await expect(chart).toHaveAccessibleDescription(/100\.00.*29\.01.*70\.99/);
   await expect(page.getByText('暂无已核准的资产及负债快照来源。余额和净资产未知。',{exact:true})).toBeVisible();
   await expect(page.getByRole('region',{name:'资产快照'}).locator('dd')).toHaveText(['未取得','未知','未知','未知']);
@@ -97,11 +161,16 @@ export async function readPlatformPagePrincipal(headers:Headers) {
      return box.x>=x&&box.x+box.width<=x+width;
     });
    }),'full amounts must fit in the SVG without hiding digits');
+   await reviewButton.click();
+   await repaymentFilter.selectOption('synthetic-card');
    denySnapshot=true;
    await page.getByRole('button',{name:'刷新',exact:true}).click();
    await expect(page.getByRole('region',{name:'财务记录'}).getByRole('alert')).toContainText('合成验收：快照授权已撤回');
    await expect(chart).toHaveCount(0);
    await expect(page.getByRole('region',{name:'账户间转账'})).toHaveCount(0);
+   await expect(repayments).toHaveCount(0);
+   await expect(repaymentFilter).toHaveCount(0);
+   await expect(returnButton).toHaveCount(0);
    await expect(page.getByRole('region',{name:'资产快照'})).toHaveCount(0);
   }
   if(theme==='light'){

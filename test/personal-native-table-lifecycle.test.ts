@@ -69,13 +69,14 @@ function harness(f: ReturnType<typeof fixture>, presentation:'grid'|'title'='gri
     './reui/data-grid-table-virtual': { DataGridTableVirtual: 'virtual' },
     './reui/data-grid-cell-selection': { DataGridCellSelection: 'selection' },
     './ui/button': { Button: 'button' },
+    './task-status-batch-controls': { useTaskStatusBatch: () => ({selection:null,controls:null}) },
     '../personal-candidate/project-detail-href': {projectDetailHref},
     './task-grid.module.css': { __esModule: true, default: new Proxy({}, { get: (_, key) => String(key) }) },
     '../personal-candidate/editor': {clonePersonalJSON: editorModule.clonePersonalJSON},
     '../personal-candidate/task-editor-state': stateModule,
     '../personal-candidate/task-grid-editor': gridEditorModule,
   });
-  const hostModule = load(new URL('../src/personal-candidate/connected-workspace.tsx', import.meta.url), { 'react/jsx-runtime': jsx, react: hostHooks.react, 'react-dom': { flushSync: (fn: () => void) => fn() }, './workspace-controller': { PersonalWorkspaceController }, './task-batch-editor': {TaskBatchEditor:()=>null}, './privacy':{OwnerSessionRecheck:{current:null},useOwnerPageVerification:()=>null}, './task-editor': { TaskEditor: () => null }, './task-editor.module.css': { default: {} }, './editor': editorModule, './task-editor-state': stateModule, './task-cell-draft': draftModule });
+  const hostModule = load(new URL('../src/personal-candidate/connected-workspace.tsx', import.meta.url), { 'react/jsx-runtime': jsx, react: hostHooks.react, 'react-dom': { flushSync: (fn: () => void) => fn() }, './workspace-controller': { PersonalWorkspaceController }, './task-batch-editor': {TaskBatchEditor:()=>null}, './task-editor': { TaskEditor: () => null }, './task-editor.module.css': { default: {} }, './editor': editorModule, './task-editor-state': stateModule, './task-cell-draft': draftModule, './privacy': {OwnerSessionRecheck:{current:null},useOwnerPageVerification:()=>true}, '../web-assistant/web-assistant': {useWebAssistantTodoReview:()=>{}} });
   let visited = new Set<string>();
   function visit(node: any, path = 'root') {
     if (!node || typeof node !== 'object') return;

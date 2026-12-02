@@ -9,7 +9,7 @@ const find=(node:any,type:string):Node|undefined=>!node||typeof node!=='object'?
 const textContent=(node:any):string=>node==null?'':typeof node==='string'?node:Array.isArray(node)?node.map(textContent).join(''):typeof node==='object'?textContent(node.props?.children):String(node);
 function fixture(){
  let cursor=0;const values:any[]=[],writes:unknown[]=[];
- const react={useState(initial:any){const index=cursor++;if(!(index in values))values[index]=typeof initial==='function'?initial():initial;return[values[index],(value:any)=>values[index]=typeof value==='function'?value(values[index]):value];},useRef(initial:any){const index=cursor++;return values[index]??(values[index]={current:initial});},useMemo(fn:Function){return fn();},useEffect(){}};
+ const react={useState(initial:any){const index=cursor++;if(!(index in values))values[index]=typeof initial==='function'?initial():initial;return[values[index],(value:any)=>values[index]=typeof value==='function'?value(values[index]):value];},useRef(initial:any){const index=cursor++;return values[index]??(values[index]={current:initial});},useMemo(fn:Function){return fn();},useEffect(){},useLayoutEffect(){}};
  const jsx={jsx:(type:unknown,props:Record<string,unknown>)=>({type,props}),jsxs:(type:unknown,props:Record<string,unknown>)=>({type,props})};
  const module={exports:{} as any};const imports:Record<string,unknown>={'../personal-candidate/project-detail-href':{projectDetailHref},react,'react/jsx-runtime':jsx,'lucide-react':{GripVertical:'grip'},'../personal-candidate/task-editor-state':{taskStatusLabels:{open:'未完成',in_progress:'进行中',done:'已完成',cancelled:'已取消'}},'./ui/button':{Button:'button'},'./task-board.module.css':{default:{}},'./reui/kanban':Object.fromEntries(['Kanban','KanbanBoard','KanbanColumn','KanbanColumnHandle','KanbanColumnContent','KanbanItem','KanbanItemHandle'].map(name=>[name,name]))};
  const code=ts.transpileModule(readFileSync('src/ui-review/task-board.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText;
@@ -74,6 +74,6 @@ test('flat project cards keep the existing project detail link and hide the doma
  assert.deepEqual(f.writes,[]);
  const primaryTodo=f.update({showClassification:false});
  assert.equal(find(primaryTodo.children,'dl'),undefined);
- find(primaryTodo.children,'select')?.props.onChange({target:{value:'in_progress'}});
+ find(primaryTodo.children,'select')?.props.onChange({currentTarget:{value:'in_progress',ownerDocument:{activeElement:null}}});
  assert.deepEqual(f.writes,[[{id:'synthetic-task',revision:2},'in_progress']]);
 });

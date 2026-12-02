@@ -33,7 +33,7 @@ type Item = {record: CalendarRecord; occurrence: CalendarOccurrence};
 
 export function PersonalCalendarGrid({snapshot, mode, day, today, selectDay, openRecord, blocked}: {
   snapshot: CalendarSnapshot;
-  mode: 'month' | 'week';
+  mode: 'month' | 'week' | 'day';
   day: string;
   today: string | null;
   selectDay: (day: string) => void;
@@ -74,7 +74,7 @@ export function PersonalCalendarGrid({snapshot, mode, day, today, selectDay, ope
     requestAnimationFrame(() => agendaHeading.current?.focus());
   }
   return <div className={s.view}>
-    <table className={s.calendar} aria-label={mode === 'month' ? from.slice(0,7) + ' 月历' : from + ' 起的周历'}>
+    {mode !== 'day' && <table className={s.calendar} aria-label={mode === 'month' ? from.slice(0,7) + ' 月历' : from + ' 起的周历'}>
       <thead><tr>{weekdays.map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
       <tbody>{Array.from({length:weeks},(_,week) => <tr key={week}>{weekdays.map((_,index) => {
         const date = shiftCalendarDate(start,week*7+index);
@@ -82,7 +82,8 @@ export function PersonalCalendarGrid({snapshot, mode, day, today, selectDay, ope
         const covered = from <= date && date < to;
         return <td key={date} className={covered ? undefined : s.outside} data-selected={day===date || undefined}>
           {covered ? <button className={s.date} type="button" aria-label={`查看 ${date} 的日程`}
-            aria-current={today === date ? 'date' : undefined} aria-pressed={day===date} onClick={() => selectDay(date)}>
+            aria-current={today === date ? 'date' : undefined} aria-pressed={day===date}
+            onClick={() => mode === 'month' ? showDate(date) : selectDay(date)}>
             <time dateTime={date}>{Number(date.slice(8))}</time>
             {items.length > 0 && <span>{items.length} 条</span>}
           </button> : <time dateTime={date} aria-label={date + '（不在本月读取范围内）'}>{Number(date.slice(8))}</time>}
@@ -90,7 +91,7 @@ export function PersonalCalendarGrid({snapshot, mode, day, today, selectDay, ope
             onClick={() => openRecord(record)} title={record.fields.title}>{record.fields.title}</button>)}
         </td>;
       })}</tr>)}</tbody>
-    </table>
+    </table>}
     {mode === 'month' && <section className={s.monthDates} aria-labelledby="calendar-scheduled-dates">
       <header>
         <h3 id="calendar-scheduled-dates">本月有日程的日期</h3>

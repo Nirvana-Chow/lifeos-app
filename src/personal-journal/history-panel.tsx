@@ -1,8 +1,9 @@
 'use client';
 import Link from 'next/link';
-import {useCallback,useEffect,useRef,useState,type MouseEvent,type ReactNode} from 'react';
+import {useCallback,useEffect,useMemo,useRef,useState,type MouseEvent,type ReactNode} from 'react';
 import {Button} from '../ui-review/ui/button';
-import {readJournalHistory,readJournalOriginal,type JournalOriginal} from './history';
+import {JournalAccessError,readJournalHistory,readJournalOriginal,rereadJournalTags,verifyJournalTopics,
+ type JournalHistory,type JournalHistoryRow,type JournalOriginal,type JournalReference,type JournalTagGroup} from './history';
 import {JournalCoveragePanel} from './coverage-panel';
 import {useOwnerPageVerification} from '../personal-candidate/privacy';
 import {activityDate} from '../personal-daily/activity-review/activity.mjs';
@@ -11,15 +12,70 @@ import {readJournalRoutine} from './routine';
 import {personRecordHref,personRecordId,readLinkedPerson} from '../personal-people/journal-links';
 import s from './history.module.css';
 
-export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{onBeforeOpen?:()=>boolean;renderEditor?:(onSaved:()=>void,journalDay?:string)=>ReactNode;activityLink?:ReactNode}){
+type TimelineRow={record:JournalHistoryRow;source:'diary'|'memos'};
+type OpenTimelineOriginal=(event:MouseEvent<HTMLAnchorElement>,id:string,requireTopicAccess:boolean)=>void;
+const timelinePageSize=20;
+
+function TimelineList({rows,label,moreLabel,onOpen}:{rows:TimelineRow[];label:string;moreLabel:string;onOpen:OpenTimelineOriginal}){
+ const [limit,setLimit]=useState(timelinePageSize);
+ return <>
+  <ul className={s.matches} role="list" aria-label={label}>{rows.slice(0,limit).map(({record,source})=><li key={record.id}>
+   <span className={s.date}>{record.occurredOn===null?'日期未知':<time dateTime={record.occurredOn}>{record.occurredOn}</time>}
+    {' · '}{source==='memos'?'随手记':'日记'}</span>
+   <a href={record.href} onClick={event=>onOpen(event,record.id,source==='memos')}>{record.title}</a>
+  </li>)}</ul>
+  {rows.length>limit&&<Button type="button" variant="outline" onClick={()=>setLimit(count=>count+timelinePageSize)}>{moreLabel}</Button>}
+ </>;
+}
+
+function JournalTimeline({history,memos,topicsVerified,classificationPending,onOpen}:{
+ history:JournalHistory;memos:JournalHistory;topicsVerified:boolean;classificationPending:boolean;onOpen:OpenTimelineOriginal;
+}){
+ const {dated,undated}=useMemo(()=>{
+  const records:TimelineRow[]=[
+   ...history.rows.map(record=>({record,source:'diary' as const})),
+   ...(topicsVerified?memos.rows.map(record=>({record,source:'memos' as const})):[]),
+  ];
+  const sorted=records.toSorted((a,b)=>(b.record.occurredOn??'').localeCompare(a.record.occurredOn??'')||
+   b.record.id.localeCompare(a.record.id));
+  return {
+   dated:sorted.filter(({record})=>record.occurredOn!==null&&record.occurredOn<=history.today),
+   undated:sorted.filter(({record})=>record.occurredOn===null),
+  };
+ },[history,memos,topicsVerified]);
+ return <section aria-labelledby="journal-timeline">
+  <h3 id="journal-timeline">记录时间线</h3>
+  <p className={s.meta}>按北京时间的记录日期倒序浏览，未到日期不列入。</p>
+  {classificationPending&&<p className={s.meta}>部分记录的分类待核对，未列入时间线。</p>}
+  {dated.length>0?<TimelineList rows={dated} label="按日期倒序的记录" moreLabel="显示更多记录" onOpen={onOpen}/>:
+   <p role="status">当前库内没有已核对且有记录日期的日记或随手记。</p>}
+  {undated.length>0&&<section aria-labelledby="journal-timeline-undated">
+   <h4 id="journal-timeline-undated">日期未知的记录</h4>
+   <TimelineList rows={undated} label="日期未知的记录" moreLabel="显示更多日期未知的记录" onOpen={onOpen}/>
+  </section>}
+ </section>;
+}
+
+export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,renderEditor,activityLink}:{
+ recordLink:string|null;onRecordLinkClose:()=>void;onBeforeOpen?:()=>boolean;
+ renderEditor?:(onSaved:()=>void,journalDay?:string)=>ReactNode;activityLink?:ReactNode;
+}){
  const verified=useOwnerPageVerification(),hasPrivacyBoundary=verified!==null;
  const [snapshot,setSnapshot]=useState<Awaited<ReturnType<typeof readJournalHistory>>|null>(null),[detail,setDetail]=useState<JournalOriginal|null>(null),[busy,setBusy]=useState(true),[error,setError]=useState('');
+ const [timelineOpen,setTimelineOpen]=useState(false);
  const [period,setPeriod]=useState<JournalPeriod|null>(null);
+ const [periodDate,setPeriodDate]=useState<string|null>(null);
  const [moreToday,setMoreToday]=useState(false);
  const [showHappened,setShowHappened]=useState(false);
+ const [tagState,setTagState]=useState<'closed'|'checking'|'ready'|'unavailable'>('closed');
+ const [tagId,setTagId]=useState('');
+ const [tagLimit,setTagLimit]=useState(20);
+ const [checkedTags,setCheckedTags]=useState<JournalTagGroup[]>([]);
+ const tagCheck=useRef<AbortController|null>(null);
  const [returnPerson,setReturnPerson]=useState<{detail:JournalOriginal;id:string}|null>(null);
  const generation=useRef(0),guard=useRef(onBeforeOpen),originalHeading=useRef<HTMLHeadingElement>(null);guard.current=onBeforeOpen;
  const originalTrigger=useRef<HTMLAnchorElement|null>(null),returnFocus=useRef<HTMLElement|null>(null);
+ const requestedRecord=useRef(recordLink);
  const memosHeading=useRef<HTMLHeadingElement>(null),journalHeading=useRef<HTMLHeadingElement>(null);
  useEffect(()=>{
   if(detail){originalHeading.current?.focus();return;}
@@ -41,12 +97,17 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
   });
   return()=>{active=false;};
  },[detail,snapshot]);
+ const closeTags=useCallback(()=>{
+  tagCheck.current?.abort();tagCheck.current=null;
+  setTagState('closed');setTagId('');setTagLimit(20);setCheckedTags([]);
+ },[]);
  const load=useCallback(async()=>{
+  closeTags();
   originalTrigger.current=null;returnFocus.current=null;
-  const token=++generation.current;setBusy(true);setError('');setSnapshot(null);setDetail(null);
+  const token=++generation.current;setBusy(true);setError('');setSnapshot(null);setDetail(null);setPeriodDate(null);
   try{
-   const result=await readJournalHistory();
-   const id=new URLSearchParams(window.location.search).get('record');
+   const result=await readJournalHistory(fetch,{includeSimilarDays:true});
+   const id=requestedRecord.current;
    const reference=id?result.history.rows.find(row=>row.id===id):null;
    if(id&&!reference){
     if(token!==generation.current)return;
@@ -55,21 +116,44 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
     return;
    }
    const original=id?await readJournalOriginal(fetch,id,result.binding,reference!):null;
-   if(token!==generation.current)return;setSnapshot(result);setDetail(original);
+   if(token!==generation.current)return;
+   setSnapshot(original&&!original.topicAccessVerified?{...result,tagGroups:null,similarDays:{state:'unauthorized'}}:result);
+   setDetail(original);
   }catch(reason){if(token===generation.current)setError(reason instanceof Error?reason.message:'日记暂时无法读取，请重试。');}
   finally{if(token===generation.current)setBusy(false);}
- },[]);
+ },[closeTags]);
  const hide=useCallback(()=>{
+  closeTags();
   originalTrigger.current=null;returnFocus.current=null;
-  generation.current++;setSnapshot(null);setDetail(null);setReturnPerson(null);setError('');setBusy(false);
- },[]);
+  generation.current++;setSnapshot(null);setDetail(null);setPeriodDate(null);setReturnPerson(null);setError('');setBusy(false);
+ },[closeTags]);
  useEffect(()=>{
   const visibility=()=>{if(document.visibilityState==='hidden')hide();else if(!hasPrivacyBoundary)void load();};
   document.addEventListener('visibilitychange',visibility);window.addEventListener('pagehide',hide);
   return()=>{hide();document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pagehide',hide);};
  },[load,hide,hasPrivacyBoundary]);
+ useEffect(()=>{
+  if(requestedRecord.current===recordLink)return;
+  requestedRecord.current=recordLink;
+  if(verified!==false)void load();
+ },[load,recordLink,verified]);
  useEffect(()=>{if(verified===false)hide();else void load();},[verified,hide,load]);
- async function open(event:MouseEvent<HTMLAnchorElement>,id:string){
+ const verifySimilarDayTopics=useCallback(async(signal:AbortSignal)=>{
+  if(!snapshot)return;
+  const token=generation.current;
+  try{
+   const allowed=await verifyJournalTopics(fetch,snapshot.binding,signal);
+   if(signal.aborted||token!==generation.current)return;
+   if(!allowed)setSnapshot(current=>current===snapshot?{...current,tagGroups:null,similarDays:{state:'unauthorized'}}:current);
+   return allowed;
+  }catch(reason){
+   if(signal.aborted||token!==generation.current)return;
+   if(!(reason instanceof JournalAccessError)||reason.kind!=='binding-invalid')throw reason;
+   hide();
+   setError(reason.message);
+  }
+ },[snapshot,hide]);
+ async function open(event:MouseEvent<HTMLAnchorElement>,id:string,requireTopicAccess=false,topic?:JournalReference){
   if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||event.button!==0)return;
   event.preventDefault();if(busy||!snapshot||guard.current?.()===false)return;
   const trigger=event.currentTarget;
@@ -77,11 +161,42 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
   try{
    const reference=snapshot.history.rows.find(row=>row.id===id);
    if(!reference)throw Error('日记已不在当前快照中，请重新读取历史。');
-   const original=await readJournalOriginal(fetch,id,snapshot.binding,reference);
-   if(token===generation.current){originalTrigger.current=trigger;setDetail(original);}
+   const original=await readJournalOriginal(fetch,id,snapshot.binding,reference,{requireTopicAccess,topic});
+   if(token===generation.current){
+    if(!original.topicAccessVerified)setSnapshot({...snapshot,tagGroups:null,similarDays:{state:'unauthorized'}});
+    originalTrigger.current=trigger;setDetail(original);
+   }
   }
-  catch(reason){if(token===generation.current){setSnapshot(null);setError(reason instanceof Error?reason.message:'原文暂时无法读取，请重试。');}}
+  catch(reason){
+   if(token!==generation.current)return;
+   if(reason instanceof JournalAccessError&&reason.kind==='topic-stale'){
+    setTagState('unavailable');setCheckedTags([]);
+   }else if(reason instanceof JournalAccessError&&reason.kind==='topic-denied'){
+    setSnapshot({...snapshot,tagGroups:null,similarDays:{state:'unauthorized'}});
+   }else{
+    setSnapshot(null);setPeriodDate(null);
+   }
+   setError(reason instanceof Error?reason.message:'原文暂时无法读取，请重试。');
+  }
   finally{if(token===generation.current)setBusy(false);}
+ }
+ async function toggleTags(){
+  if(tagState!=='closed'){closeTags();return;}
+  if(!snapshot?.tagGroups||verified===false)return;
+  const controller=new AbortController();
+  tagCheck.current=controller;
+  setTagState('checking');
+  try{
+   const tags=await rereadJournalTags(fetch,snapshot.binding,snapshot.tagGroups,controller.signal);
+   if(controller.signal.aborted||tagCheck.current!==controller)return;
+   setCheckedTags(tags??[]);setTagState(tags?'ready':'unavailable');
+   if(!tags)setSnapshot(current=>current===snapshot?{...current,tagGroups:null,similarDays:{state:'unauthorized'}}:current);
+  }catch(reason){
+   if(controller.signal.aborted||tagCheck.current!==controller)return;
+   if(reason instanceof JournalAccessError&&reason.kind==='binding-invalid'){
+    hide();setError(reason.message);
+   }else setTagState('unavailable');
+  }
  }
  const history=snapshot?.sources.diary,memos=snapshot?.sources.memos;
  const today=history?.rows.filter(row=>row.occurredOn===history.today)??[];
@@ -95,9 +210,13 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
  const todayList=(rows:typeof today)=><ul className={s.titles}>{rows.map(row=>
   <li key={row.id}><a href={row.href} onClick={event=>void open(event,row.id)}>{row.title}</a></li>
  )}</ul>;
- const datedList=(rows:typeof today)=><ul className={s.matches}>{rows.map(row=><li key={row.id}>
-  <span className={s.date}>{row.occurredOn??'日期未知'}</span><a href={row.href} onClick={event=>void open(event,row.id)}>{row.title}</a>
+ const datedList=(rows:typeof today,topic?:JournalReference)=><ul className={s.matches}>{rows.map(row=><li key={row.id}>
+  <span className={s.date}>{row.occurredOn??'日期未知'}</span><a href={row.href} onClick={event=>void open(event,row.id,!!topic,topic)}>{row.title}</a>
  </li>)}</ul>;
+ const visibleTags=tagState==='ready'&&verified!==false&&snapshot?.tagGroups?checkedTags:null;
+ const selectedTag=visibleTags?.find(group=>group.id===tagId);
+ const tagNames=new Map<string,number>();
+ for(const tag of visibleTags??[])tagNames.set(tag.title,(tagNames.get(tag.title)??0)+1);
  const memoDetail=!!detail&&!!memos?.rows.some(row=>row.id===detail.entry.id);
  const detailLabel=memoDetail?'随手记原文':snapshot?.sources.unclassified.some(row=>row.id===detail?.entry.id)?'记录原文':'日记原文';
  const routine=detail&&detailLabel==='日记原文'?readJournalRoutine(detail.current.text):null;
@@ -107,11 +226,8 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
   returnFocus.current=trigger?.isConnected&&trigger.getClientRects().length
    ?trigger:memoDetail?memosHeading.current:journalHeading.current;
   originalTrigger.current=null;
-  const url=new URL(window.location.href);
-  if(url.searchParams.has('record')){
-   url.searchParams.delete('record');
-   window.history.replaceState(window.history.state,'',url.pathname+url.search+url.hash);
-  }
+  requestedRecord.current=null;
+  onRecordLinkClose();
   setDetail(null);setReturnPerson(null);setBusy(false);
  }
  const original=detail&&<article className={s.original} aria-label={detailLabel}>
@@ -136,7 +252,25 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
  </article>;
  return <>
   <section className={s.panel} aria-labelledby="records-memos">
-   <div className={s.heading}><h2 id="records-memos" ref={memosHeading} tabIndex={-1}>Memos</h2>{activityLink}</div>
+   <div className={s.heading}><h2 id="records-memos" ref={memosHeading} tabIndex={-1}>Memos</h2>
+    <div className={s.headingActions}>
+     {activityLink}
+     {verified!==false&&snapshot&&(snapshot.tagGroups!==null||tagState!=='closed')&&
+      <Button type="button" size="xs" variant="link" className={s.tagAction} aria-expanded={tagState!=='closed'} onClick={()=>void toggleTags()}>按标签查找</Button>}
+    </div>
+   </div>
+   {verified!==false&&snapshot&&tagState!=='closed'&&<section aria-label="已核验的记录标签">
+    {tagState==='checking'?<p role="status">正在核对记录标签…</p>:!visibleTags?<p role="status">当前无法核对记录标签。</p>:
+     visibleTags.length>0?<label className={s.tagPicker}>标签
+      <select aria-label="标签" value={tagId} onChange={event=>{setTagId(event.target.value);setTagLimit(20);}}><option value="">选择标签</option>
+       {visibleTags.map(tag=><option key={tag.id} value={tag.id}>{tag.title}{(tagNames.get(tag.title)??0)>1?' · '+tag.id.slice(-8):''}（{tag.rows.length} 条）</option>)}
+      </select>
+     </label>:<p className={s.meta}>当前记录还没有已核验的标签。</p>}
+    {selectedTag&&<>
+     {datedList(selectedTag.rows.slice(0,tagLimit),selectedTag)}
+     {selectedTag.rows.length>tagLimit&&<Button type="button" variant="outline" onClick={()=>setTagLimit(limit=>limit+20)}>显示更多匹配记录</Button>}
+    </>}
+   </section>}
    {recentMemos.length>0?datedList(recentMemos.slice(0,3)):<p className={s.meta} role="status">{busy?'正在读取随手记…':!memos?'随手记暂时无法核对。':snapshot?.sources.unclassified.length?'部分记录分类待核对。':'当前库内暂无已核对的随手记或思考。'}</p>}
    {recentMemos.length>3&&<details className={s.disclosure}><summary>更多随手记</summary>{datedList(recentMemos.slice(3))}</details>}
    {memoDetail&&original}
@@ -171,11 +305,21 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
    </section></details>
   </section>
   <section className={s.panel} aria-labelledby="records-periods">
-   <div className={s.heading}><h2 id="records-periods">周期回顾</h2><div className={s.actions} role="group" aria-label="时间维度">
-    {(['day','week','month','quarter','year'] as const).map((grain,index)=><Button key={grain} type="button" variant="outline"
-     aria-pressed={period===grain} disabled={!history} onClick={()=>setPeriod(period===grain?null:grain)}>{['日','周','月','季度','年'][index]}</Button>)}
+   <div className={s.heading}><h2 id="records-periods">周期回顾</h2><div className={s.headingActions}>
+    <div className={s.actions} role="group" aria-label="记录浏览方式">
+     <Button type="button" variant="outline" aria-pressed={!timelineOpen}
+      onClick={()=>{setTimelineOpen(false);setPeriod(previous=>previous??'month');}}>日历</Button>
+     <Button type="button" variant="outline" aria-pressed={timelineOpen} disabled={!snapshot||verified===false} onClick={()=>setTimelineOpen(true)}>时间线</Button>
+    </div>
+    {!timelineOpen&&<div className={s.actions} role="group" aria-label="时间维度">
+     {(['day','week','month','quarter','year'] as const).map((grain,index)=><Button key={grain} type="button" variant="outline"
+      aria-pressed={period===grain} disabled={!history} onClick={()=>setPeriod(period===grain?null:grain)}>{['日','周','月','季度','年'][index]}</Button>)}
+    </div>}
    </div></div>
-   {period&&history&&memos&&<JournalCoveragePanel period={period} onPeriodChange={setPeriod} history={history} memos={memos} onOpen={(event,id)=>void open(event,id)}/>}
+   {timelineOpen?(verified!==false&&snapshot&&<JournalTimeline history={snapshot.sources.diary} memos={snapshot.sources.memos}
+    topicsVerified={snapshot.tagGroups!==null} classificationPending={snapshot.sources.unclassified.length>0||
+     snapshot.tagGroups===null&&snapshot.sources.memos.rows.length>0} onOpen={open}/>):
+    period&&history&&memos&&<JournalCoveragePanel period={period} onPeriodChange={setPeriod} date={periodDate??history.today} onDateChange={setPeriodDate} history={history} memos={memos} similarDays={snapshot?.similarDays??null} onVerifyTopics={verifySimilarDayTopics} onOpen={open}/>}
    {!!snapshot?.sources.unclassified.length&&<details className={s.disclosure}><summary>分类待核对（{snapshot.sources.unclassified.length}）</summary>{datedList(snapshot.sources.unclassified)}</details>}
   </section>
  </>;

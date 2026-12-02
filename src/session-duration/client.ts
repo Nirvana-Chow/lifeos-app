@@ -1,14 +1,30 @@
 import {storedSessionDuration} from './policy.ts';
 type UnverifiedSession = {kind:'locked'} | {kind:'unavailable'};
 export type DeviceSessionStatus = {kind:'active';expiresAt:number} | UnverifiedSession;
+type OwnerPageBinding={ownerId:string;spaceId:string};
 
+function readOwnerPageStatus(request:typeof fetch,signal?:AbortSignal){
+ const timeout=AbortSignal.timeout(8000);
+ return request('/api/platform/status',{cache:'no-store',credentials:'same-origin',redirect:'manual',signal:signal?AbortSignal.any([signal,timeout]):timeout});
+}
+function ownerPageStatus(response:Response):'active'|'locked'|'unavailable'{
+ if(response.status===401||response.status===403)return 'locked';
+ return response.ok&&!response.redirected&&response.headers.get('content-type')?.includes('application/json')?'active':'unavailable';
+}
 export async function checkOwnerPageAccess(request:typeof fetch,signal?:AbortSignal):Promise<'active'|'locked'|'unavailable'>{
+ try{return ownerPageStatus(await readOwnerPageStatus(request,signal));}
+ catch{return 'unavailable';}
+}
+export async function checkOwnerPageBinding(request:typeof fetch,signal:AbortSignal):Promise<{kind:'active';binding:OwnerPageBinding}|UnverifiedSession>{
  try{
-  const timeout=AbortSignal.timeout(8000);
-  const response=await request('/api/platform/status',{cache:'no-store',credentials:'same-origin',redirect:'manual',signal:signal?AbortSignal.any([signal,timeout]):timeout});
-  if(response.status===401||response.status===403)return 'locked';
-  return response.ok&&!response.redirected&&response.headers.get('content-type')?.includes('application/json')?'active':'unavailable';
- }catch{return 'unavailable';}
+  const response=await readOwnerPageStatus(request,signal);
+  const kind=ownerPageStatus(response);
+  if(kind!=='active')return{kind};
+  const value=await response.json();
+  signal.throwIfAborted();
+  if(value?.scope!=='personal-manual-candidate'||typeof value.ownerId!=='string'||!value.ownerId||typeof value.spaceId!=='string'||!value.spaceId)return{kind:'unavailable'};
+  return{kind,binding:{ownerId:value.ownerId,spaceId:value.spaceId}};
+ }catch{return{kind:'unavailable'};}
 }
 
 export async function checkDeviceSession(request:typeof fetch,signal?:AbortSignal):Promise<DeviceSessionStatus>{

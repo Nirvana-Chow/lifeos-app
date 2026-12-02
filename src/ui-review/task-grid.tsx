@@ -12,6 +12,7 @@ import { DataGrid, DataGridContainer, dataGridFeatures } from './reui/data-grid'
 import { DataGridTableVirtual } from './reui/data-grid-table-virtual';
 import { DataGridCellSelection, type DataGridCellSelectionApi } from './reui/data-grid-cell-selection';
 import { Button } from './ui/button';
+import { useTaskStatusBatch } from './task-status-batch-controls';
 import styles from './task-grid.module.css';
 
 type CellEdit = TaskCellDraft & { writeDraft: (draft: TaskCellDraft | null) => void };
@@ -166,6 +167,7 @@ export function TaskTitleField(props: TaskTitleFieldProps) {
 }
 
 type GridCellState = {
+  batchSelection: ReturnType<typeof useTaskStatusBatch>['selection'];
   edit: CellEdit | null;
   latest: { current: TaskGridProps };
   open: (rowId: string, field: TaskCellField, initialText?: string) => void;
@@ -191,6 +193,16 @@ function TaskGridValueCell({ row, column, getValue }: CellContext<typeof taskGri
   }
   if (column.id === 'complete') {
     const task = row.original;
+    const batch = state.batchSelection;
+    if(batch){
+      const selected=batch.selected.has(task.id);
+      return <label data-cell-interactive className="inline-flex size-11 items-center justify-center md:size-8"
+        onClick={event=>event.stopPropagation()}>
+       <input type="checkbox" data-cell-interactive aria-label={`选择待办：${task.title}`} checked={selected}
+        disabled={batch.disabled||!selected&&(task.status==='in_progress'||batch.selected.size>=batch.limit)}
+        onChange={event=>batch.update(task,event.target.checked)}/>
+      </label>;
+    }
     const allowed = () => !!latest.current.writable && !latest.current.blocked && !!latest.current.onSetTaskStatus;
     return <Button variant="ghost" className={styles.complete} data-cell-interactive
       aria-label={`${task.status === 'done' ? '重新打开' : '完成'}：${task.title}`}
@@ -245,6 +257,8 @@ function TaskGridValueCell({ row, column, getValue }: CellContext<typeof taskGri
 }
 
 function TaskGridColumnHeader({ column }: HeaderContext<typeof taskGridFeatures, TaskRow, unknown>) {
+  const grid=useContext(GridCellContext);
+  if(column.id==='complete'&&grid?.batchSelection)return '选择';
   if (column.id === 'complete'||column.id === 'detail') return columnLabels[column.id];
   const direction = column.getIsSorted();
   return <Button variant="ghost" className={styles.sort} data-sorted={direction || undefined}
@@ -262,6 +276,7 @@ export function TaskGrid(props: TaskGridProps) {
   const tableRef = useRef<ReturnType<typeof useTable<typeof taskGridFeatures, TaskRow>> | null>(null);
   const currentEdit = useRef<CellEdit | null>(null);
   const [edit, setEdit] = useState<CellEdit | null>(null);
+  const statusBatch=useTaskStatusBatch(props,!!edit);
   const [error, setError] = useState<string | null>(null);
   const [layoutState,setLayoutState]=useState<{scope:string|null;value:GridLayout}>({scope:null,value:defaultLayout()});
   const [rowEstimate,setRowEstimate]=useState(52);
@@ -363,9 +378,11 @@ export function TaskGrid(props: TaskGridProps) {
   }, [props.tasks, edit]);
 
   return (
-    <GridCellContext.Provider value={{ edit, latest, open, close, advance, onError }}>
+    <GridCellContext.Provider value={{ batchSelection:statusBatch.selection, edit, latest, open, close, advance, onError }}>
     <div ref={host} className={styles.root} data-flat-projects={props.flatProjects||undefined} data-flat-labels={props.flatLabels||undefined} aria-label="待办表格" data-task-grid="reui">
       <div className={styles.columnToolbar}>
+       {statusBatch.start&&<Button variant="ghost" type="button" {...statusBatch.start}>批量修改状态</Button>}
+       {statusBatch.controls}
        {!props.flatLabels&&<label className={styles.groupingControl}><span>分组</span><select aria-label="待办表格分组" value={grouping} disabled={props.blocked||!!edit} onChange={event=>setGroupingState({scope,value:event.target.value as TaskGrouping})}><option value="none">不分组</option><option value="project">按项目</option>{!props.flatProjects&&<option value="area">按领域</option>}</select></label>}
        <Button variant="ghost" disabled={props.blocked||!!edit} aria-expanded={columnsOpen} onClick={()=>setColumnsOpen(value=>!value)}>列设置</Button>
        {columnsOpen&&<div className={styles.columnSettings} role="group" aria-label="表格列设置"><p>列设置仅用于当前浏览器。</p>{configurableOrder.map((id,index)=><div className={styles.columnSetting} key={id}>

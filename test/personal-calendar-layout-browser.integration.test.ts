@@ -11,7 +11,7 @@ import type {PersonalConfig} from '../src/personal-candidate/config.ts';
 import {MemoryPort} from './helpers/platform.ts';
 import {cleanupAuthThemeFixture,trackAuthThemeProcess,type FixtureProcess} from './helpers/auth-theme-fixture-lifecycle.ts';
 
-test('OPT-IN owner schedule keeps actual records across readable month and week views', {
+test('OPT-IN owner schedule keeps actual records across readable month, week and day views', {
   skip:process.env.RUN_PERSONAL_CALENDAR_LAYOUT_BROWSER!=='1'&&'Requires an isolated loopback Next and Chromium fixture',
   timeout:150_000,
 },async t=>{
@@ -44,7 +44,8 @@ test('OPT-IN owner schedule keeps actual records across readable month and week 
   });
   browserServer=await chromium.launchServer({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});
   browserProcess=trackAuthThemeProcess(browserServer.process());
-  browser=await chromium.connect(browserServer.wsEndpoint());
+  const connectedBrowser=await chromium.connect(browserServer.wsEndpoint());
+  browser=connectedBrowser;
 
   const config:PersonalConfig={ownerId:'synthetic-calendar-owner',ownerEmail:'synthetic@example.test',spaceId:'synthetic-calendar-space',
     databaseName:'lifeos_platform_test_local',baseURL:origin,approval:'personal-manual-v1',allowedTypes:['calendar'],calendarEnabled:true};
@@ -62,18 +63,31 @@ test('OPT-IN owner schedule keeps actual records across readable month and week 
   const timed=await seed('合成跨夜长标题日程，用于核对手机明细行能完整显示标题',{kind:'timed',startAt:'2030-11-01T23:30:00+08:00',
     endAt:'2030-11-02T01:05:00+08:00',timeZone:'Asia/Shanghai'},'calendar-layout-timed');
   const initial=structuredClone([...repository.rows.values()]);
-  const handler=createPersonalPlatformHandler({repository,config,storageVerified:true,
-    sessions:{read:async()=>({userId:config.ownerId,email:config.ownerEmail})},assertWritable:async()=>{throw Error('Read-only fixture');}});
+  type Access='unavailable'|'anonymous'|'denied'|'closed'|'ready';
+  function makeHandler(access:Access){
+    return createPersonalPlatformHandler({repository,config:{...config,calendarEnabled:access==='closed'?undefined:true},storageVerified:true,
+      sessions:{read:async()=>{
+        if(access==='unavailable')throw Error('Synthetic session store unavailable');
+        if(access==='anonymous')return null;
+        return {userId:access==='denied'?'synthetic-other-owner':config.ownerId,email:config.ownerEmail};
+      }},assertWritable:async()=>{throw Error('Read-only fixture');}});
+  }
+  const handlers={
+    unavailable:makeHandler('unavailable'),anonymous:makeHandler('anonymous'),denied:makeHandler('denied'),
+    closed:makeHandler('closed'),ready:makeHandler('ready'),
+  };
   const shell=await fetch(origin+'/personal/schedule');
   assert.equal(shell.status,200);
   await shell.text();
-  for(const [width,theme] of [[1365,'light'],[390,'dark']] as const){
-    const page:Page=await browser.newPage({viewport:{width,height:900},colorScheme:theme,timezoneId:width===390?'PST8PDT':'Asia/Shanghai'});
+  for(const [width,theme] of [[1365,'light'],[390,'dark']] as const)await t.test(`viewport ${width}`,async viewportTest=>{
+    const page:Page=await connectedBrowser.newPage({viewport:{width,height:900},hasTouch:width===390,colorScheme:theme,timezoneId:width===390?'PST8PDT':'Asia/Shanghai'});
+    viewportTest.after(()=>page.close());
     if(width===390)await page.addInitScript(()=>{
       const resolved=Intl.DateTimeFormat.prototype.resolvedOptions;
       Intl.DateTimeFormat.prototype.resolvedOptions=function(){return {...resolved.call(this),timeZone:'PST8PDT'};};
     });
-    let failDetailOnce=true;
+    let failDetailOnce=true,access:Access='unavailable';
+    const initialStatusGate=Promise.withResolvers<void>();
     const requests:{method:string;url:URL}[]=[],errors:string[]=[];
     page.on('pageerror',error=>errors.push(error.message));
     await page.route('**/*',async route=>{
@@ -86,14 +100,52 @@ test('OPT-IN owner schedule keeps actual records across readable month and week 
         failDetailOnce=false;
         return route.fulfill({status:503,json:{error:{message:'合成单项读取暂不可用'}}});
       }
-      const result=await handler(new Request(request.url(),{headers:{host:url.host}}));
+      if(access==='unavailable'&&pathIsCalendarStatus(url))await initialStatusGate.promise;
+      const result=await handlers[access](new Request(request.url(),{headers:{host:url.host}}));
       return route.fulfill({status:result.status,headers:Object.fromEntries(result.headers),body:await result.text()});
     });
-    const firstStatus=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/platform/personal/calendar/status');
-    await page.goto(origin+'/personal/schedule',{waitUntil:'load',timeout:80_000});
-    const availability=await firstStatus;
-    assert.equal(availability.status(),200);
-    assert.equal((await availability.json()).configured,true);
+    function pathIsCalendarStatus(url:URL){return url.pathname==='/api/platform/personal/calendar/status';}
+    const reread=page.getByRole('button',{name:'重新读取',exact:true});
+    const calendarTable=page.getByRole('table',{name:/月历$/});
+    const closedHeading=page.getByRole('heading',{name:'个人日程尚未开放',exact:true});
+    const newRecord=page.getByRole('button',{name:'新建日程',exact:true});
+    const firstStatus=page.waitForResponse(response=>pathIsCalendarStatus(new URL(response.url())));
+    try{
+      await page.goto(origin+'/personal/schedule',{waitUntil:'domcontentloaded',timeout:80_000});
+      await expect(page.getByRole('status').filter({hasText:'正在核对日程模块…'})).toBeVisible();
+      await expect(newRecord).toBeDisabled();
+    }finally{initialStatusGate.resolve();}
+    const temporary=await firstStatus;
+    assert.equal(temporary.status(),503);
+    assert.equal((await temporary.json()).error.code,'AUTH_UNAVAILABLE');
+    await expect(page.getByRole('heading',{name:'暂时无法核对日程模块',exact:true})).toBeVisible();
+    await expect(page.getByRole('alert').filter({hasText:'身份服务暂不可用。'})).toBeVisible();
+    await expect(closedHeading).toHaveCount(0);
+    await expect(calendarTable).toHaveCount(0);
+    async function retryCalendar(next:Access,expectedStatus:number){
+      access=next;
+      const pendingStatus=page.waitForResponse(response=>pathIsCalendarStatus(new URL(response.url())));
+      await reread.click();
+      const response=await pendingStatus;
+      assert.equal(response.status(),expectedStatus);
+      return response.json();
+    }
+    const anonymous=await retryCalendar('anonymous',401);
+    assert.equal(anonymous.error.code,'LOGIN_REQUIRED');
+    await expect(page.getByRole('heading',{name:'请登录后查看日程',exact:true})).toBeVisible();
+    await expect(closedHeading).toHaveCount(0);
+    const denied=await retryCalendar('denied',403);
+    assert.equal(denied.error.code,'ACCOUNT_NOT_ALLOWED');
+    await expect(page.getByRole('heading',{name:'当前账号无法查看日程',exact:true})).toBeVisible();
+    await expect(closedHeading).toHaveCount(0);
+    await expect(calendarTable).toHaveCount(0);
+    await expect(newRecord).toBeDisabled();
+    assert.equal((await retryCalendar('closed',200)).configured,false);
+    await expect(closedHeading).toBeVisible();
+    await expect(calendarTable).toHaveCount(0);
+    assert.equal(requests.filter(({url})=>url.pathname==='/api/platform/personal/calendar').length,0);
+    assert.equal((await retryCalendar('ready',200)).configured,true);
+    await expect(calendarTable).toBeVisible();
     const timeZone=page.getByLabel('查看时区',{exact:true});
     await expect(timeZone).toHaveValue(width===390?'UTC':'Asia/Shanghai');
     if(width===390)await timeZone.fill('Asia/Shanghai');
@@ -101,6 +153,13 @@ test('OPT-IN owner schedule keeps actual records across readable month and week 
     await expect(views.getByRole('button',{name:'月历',exact:true})).toHaveAttribute('aria-pressed','true');
     await page.getByLabel('月历月份').fill('2030-11');
     const month=page.getByRole('table',{name:'2030-11 月历',exact:true});
+    await expect(month).toBeVisible();
+    await expect(month.getByRole('button',{name:'查看 2030-11-01 的日程',exact:true})).toContainText('2 条');
+    assert.equal((await retryCalendar('unavailable',503)).error.code,'AUTH_UNAVAILABLE');
+    await expect(page.getByRole('heading',{name:'暂时无法核对日程模块',exact:true})).toBeVisible();
+    await expect(month).toHaveCount(0);
+    await expect(page.getByText('Apple 日历预演',{exact:true})).toHaveCount(0);
+    assert.equal((await retryCalendar('ready',200)).configured,true);
     await expect(month).toBeVisible();
     await expect(month.getByRole('button',{name:'查看 2030-10-31 的日程',exact:true})).toHaveCount(0);
     const agenda=page.getByRole('region',{name:'所选日期日程'});
@@ -123,7 +182,14 @@ test('OPT-IN owner schedule keeps actual records across readable month and week 
     await expect(agenda).toContainText('已读取的来源中，这一天没有日程。');
     await expect(month.getByRole('button',{name:'查看 2030-11-30 的日程',exact:true})).toHaveAttribute('aria-pressed','true');
     assert.equal(snapshotReads(),beforeDayChanges,'switching days reuses the displayed snapshot');
-    await month.getByRole('button',{name:'查看 2030-11-01 的日程',exact:true}).click();
+    const scheduledCell=month.getByRole('button',{name:'查看 2030-11-01 的日程',exact:true});
+    if(width===390)await scheduledCell.tap();else await scheduledCell.press('Enter');
+    const selectedDateHeading=agenda.getByRole('heading',{name:'2030-11-01',exact:true});
+    await expect(selectedDateHeading).toBeVisible();
+    await expect(selectedDateHeading).toBeFocused();
+    await expect(selectedDateHeading).toBeInViewport();
+    await expect(scheduledCell).toHaveAttribute('aria-pressed','true');
+    assert.equal(snapshotReads(),beforeDayChanges,'focusing a day in the grid reuses the displayed snapshot');
     await expect(agenda).toContainText('全天');
     await expect(agenda).toContainText('23:30 起');
     await expect(agenda.getByRole('button',{name:timed.title,exact:true})).toBeVisible();
@@ -131,6 +197,26 @@ test('OPT-IN owner schedule keeps actual records across readable month and week 
     const calendarWidth=(await month.boundingBox())!.width;
     console.log('CALENDAR_LAYOUT '+JSON.stringify({viewport:width,calendarWidth,theme}));
     assert.ok(calendarWidth<=width+1);
+
+    await views.getByRole('button',{name:'日视图',exact:true}).click();
+    await expect(page.getByLabel('查看日期',{exact:true})).toHaveValue('2030-11-01');
+    await expect(agenda.getByRole('heading',{name:'2030-11-01',exact:true})).toBeVisible();
+    await expect(agenda).toContainText('23:30 起');
+    await expect(month).toHaveCount(0);
+    await expect(monthDates).toHaveCount(0);
+    assert.ok(requests.some(({url})=>url.searchParams.get('from')==='2030-11-01'&&url.searchParams.get('to')==='2030-11-02'));
+    await page.getByRole('button',{name:'上一天',exact:true}).click();
+    await expect(agenda.getByRole('heading',{name:'2030-10-31',exact:true})).toBeVisible();
+    await expect(agenda.getByRole('button',{name:allDay.title,exact:true})).toBeVisible();
+    await expect(agenda.getByRole('button',{name:timed.title,exact:true})).toHaveCount(0);
+    await page.getByRole('button',{name:'下一天',exact:true}).click();
+    await expect(agenda.getByRole('heading',{name:'2030-11-01',exact:true})).toBeVisible();
+    await page.getByLabel('查看日期',{exact:true}).fill('2030-11-02');
+    await expect(agenda).toContainText('至 01:05');
+    await expect(agenda.getByRole('button',{name:allDay.title,exact:true})).toHaveCount(0);
+    await views.getByRole('button',{name:'月历',exact:true}).click();
+    await expect(month.getByRole('button',{name:'查看 2030-11-02 的日程',exact:true})).toHaveAttribute('aria-pressed','true');
+    await month.getByRole('button',{name:'查看 2030-11-01 的日程',exact:true}).click();
 
     await views.getByRole('button',{name:'周历',exact:true}).click();
     const week=page.getByRole('table',{name:'2030-10-28 起的周历',exact:true});
@@ -166,7 +252,6 @@ test('OPT-IN owner schedule keeps actual records across readable month and week 
     assert.ok(requests.some(({url})=>url.pathname.endsWith(timed.id)));
     assert.ok(requests.some(({url})=>url.searchParams.get('from')==='2030-10-28'&&url.searchParams.get('to')==='2030-11-04'));
     assert.deepEqual(errors,[]);
-    await page.close();
-  }
+  });
   assert.deepEqual([...repository.rows.values()],initial);
 });

@@ -114,6 +114,141 @@ test('authentication denial and API unavailability remain distinct without expos
  const response=await unavailable(request(secret));assert.equal(response.status,503);assert.equal((await response.text()).includes('synthetic database'),false);
 });
 
+test('MCP preflight surfaces a definite rate limit and only a bounded retry hint',async()=>{
+ for(const [hint,expected] of [['17','17'],['3601',null],['1.5',null],[null,null]] as const){
+  const methods:string[]=[];
+  const handler=createMcpHttpHandler({enabled:true,origin,dispatch:async request=>{
+   methods.push(request.method);assert.equal(new URL(request.url).pathname,'/api/platform/agent/v2/capabilities');
+   return Response.json({error:'synthetic upstream detail'},{status:429,headers:hint===null?undefined:{'Retry-After':hint}});
+  }});
+  const response=await handler(new Request(endpoint,{method:'POST',headers:{host:'lifeos.nirvanachow.com',authorization:'Bearer '+secret,'content-type':'application/json'},body:'{}'}));
+  assert.equal(response.status,429);
+  assert.equal(response.headers.get('retry-after'),expected);
+  assert.deepEqual(await response.json(),{error:'RATE_LIMITED'});
+  assert.deepEqual(methods,['GET']);
+ }
+});
+
+test('throttling or unavailability after MCP preflight stays distinct without dispatching a write',async()=>{
+ const f=fixture();
+ let status:401|403|429|503|undefined;let dispatches=0;
+ const handler=()=>createMcpHttpHandler({enabled:true,origin,dispatch:async request=>{
+  if(status!==undefined&&++dispatches===2){
+   assert.equal(request.method,'GET');
+   return Response.json({error:'synthetic private diagnostic'},{status,headers:{'Retry-After':'17'}});
+  }
+  return f.dispatch(request);
+ }});
+ const client=await connect({...f,handler});
+ try{
+  status=429;
+  const discovery=await client.callTool({name:'lifeos_discover',arguments:{}});
+  assert.equal(discovery.isError,true);
+  assert.deepEqual(discovery.structuredContent,{ok:false,status:429,error:'RATE_LIMITED',retryAfterSeconds:17});
+  assert.equal(dispatches,2);
+  dispatches=0;
+  const rejected=await call(client,'snapshotTodos',{});
+  assert.equal(rejected.isError,true);
+  assert.deepEqual(rejected.structuredContent,{ok:false,status:429,error:'RATE_LIMITED',retryAfterSeconds:17});
+  assert.equal(dispatches,2);
+  dispatches=0;
+  await assert.rejects(client.listTools(),/RATE_LIMITED/);
+  assert.equal(dispatches,2);
+  for(const [denial,error] of [[401,'AUTH_REQUIRED'],[403,'ACCESS_DENIED'],[503,'API_ERROR']] as const){
+   dispatches=0;status=denial;
+   const unavailable=await call(client,'snapshotTodos',{});
+   assert.equal(unavailable.isError,true);
+   assert.deepEqual(unavailable.structuredContent,{ok:false,status:denial,error});
+   assert.equal(dispatches,2);
+  }
+  assert.equal(f.requests.filter(request=>request.method!=='GET').length,0);
+  assert.equal(f.repository.rows.size,0);
+ }finally{await client.close();}
+});
+
+test('a definite write rate limit is returned once without an unknown-outcome retry',async()=>{
+ const f=fixture();let attempts=0;
+ const business=new HttpBusinessClient(origin,secret,async request=>{
+  if(request.method==='POST'){
+   attempts++;return Response.json({error:'RATE_LIMITED'},{status:429,headers:{'Retry-After':'17'}});
+  }
+  return f.dispatch(request);
+ },new AbortController().signal);
+ const result=await business.execute('createTodo',{fields,idempotencyKey:'synthetic-rate-at-write'});
+ assert.deepEqual(result,{ok:false,status:429,error:'RATE_LIMITED',retryAfterSeconds:17});
+ assert.equal(attempts,1);
+ assert.equal(f.repository.rows.size,0);
+});
+
+test('a rate-limited PATCH preimage stops before submitting the mutation',async()=>{
+ const f=fixture(),signal=new AbortController().signal;
+ const created=await new HttpBusinessClient(origin,secret,f.dispatch,signal).execute('createTodo',{fields,idempotencyKey:'synthetic-rate-preimage-fixture'});
+ const id=(created.data?.entry as {id:string}).id;
+ const requests:string[]=[];
+ const business=new HttpBusinessClient(origin,secret,async request=>{
+  requests.push(request.method+' '+new URL(request.url).pathname);
+  if(request.method==='GET'&&new URL(request.url).pathname.endsWith('/v1/todos/'+id)){
+   return Response.json({error:'RATE_LIMITED'},{status:429,headers:{'Retry-After':'17'}});
+  }
+  return f.dispatch(request);
+ },signal);
+ const result=await business.execute('updateTodo',{id,expectedRevision:1,fields:{...fields,status:'done',personal:null},idempotencyKey:'synthetic-rate-at-preimage'});
+ assert.deepEqual(result,{ok:false,status:429,error:'RATE_LIMITED',retryAfterSeconds:17});
+ assert.equal(requests.some(request=>request.startsWith('PATCH ')),false);
+ assert.equal(f.repository.rows.get(id)?.revision,1);
+});
+
+test('business calls share only the current MCP request preflight and still reauthorize reads and writes',async()=>{
+ const f=fixture(),client=await connect(f);
+ const callsSince=(start:number)=>f.requests.slice(start).map(({method,path})=>method+' '+path.replace('/api/platform/agent',''));
+ const catalog='GET /v2/capabilities';
+ try{
+  let before=f.requests.length;
+  const created=(await call(client,'createTodo',{fields,idempotencyKey:'synthetic-single-catalog-create'})).structuredContent as any;
+  const id=created.data.entry.id;
+  const get='GET /v1/todos/'+id,patch='PATCH /v1/todos/'+id;
+  assert.equal(created.verification.verified,true);
+  assert.deepEqual(callsSince(before),[catalog,'POST /v1/todos',catalog,catalog,get]);
+
+  before=f.requests.length;
+  assert.equal((await call(client,'getTodo',{id})).isError,false);
+  assert.deepEqual(callsSince(before),[catalog,catalog,get]);
+
+  before=f.requests.length;
+  const updated=(await call(client,'updateTodo',{id,expectedRevision:1,fields:{...fields,status:'done',personal:null},idempotencyKey:'synthetic-single-catalog-update'})).structuredContent as any;
+  assert.equal(updated.verification.verified,true);
+  assert.deepEqual(callsSince(before),[catalog,catalog,catalog,get,patch,catalog,catalog,get]);
+
+  before=f.requests.length;
+  f.set({revokeBeforeWrite:true});
+  const denied=(await call(client,'updateTodo',{id,expectedRevision:2,fields:{...fields,title:'Must not be saved',personal:null},idempotencyKey:'synthetic-single-catalog-revoked'})).structuredContent as any;
+  assert.deepEqual(denied,{ok:false,status:401,error:'AUTH_REQUIRED'});
+  assert.deepEqual(callsSince(before),[catalog,catalog,catalog,get,patch]);
+  assert.equal(f.repository.rows.get(id)?.revision,2);
+
+  before=f.requests.length;
+  await assert.rejects(call(client,'getTodo',{id}));
+  assert.deepEqual(callsSince(before),[catalog]);
+ }finally{await client.close();}
+});
+
+test('a rate-limited independent readback does not retry an already confirmed write',async()=>{
+ const f=fixture();let writes=0;let rateLimitedReads=0;
+ const business=new HttpBusinessClient(origin,secret,async request=>{
+  if(request.method==='POST')writes++;
+  if(request.method==='GET'&&new URL(request.url).pathname.includes('/v1/todos/')){
+   rateLimitedReads++;return Response.json({error:'RATE_LIMITED'},{status:429,headers:{'Retry-After':'17'}});
+  }
+  return f.dispatch(request);
+ },new AbortController().signal);
+ const result=await business.execute('createTodo',{fields,idempotencyKey:'synthetic-rate-at-readback'});
+ assert.equal(result.ok,true);
+ assert.deepEqual(result.readback,{ok:false,status:429,error:'RATE_LIMITED',retryAfterSeconds:17});
+ assert.equal(result.verification?.verified,false);
+ assert.equal(writes,1);assert.equal(rateLimitedReads,1);
+ assert.equal(f.repository.rows.size,1);
+});
+
 test('SDK rejects invalid content and oversized bodies and endpoint never forwards browser cookies',async()=>{
  const f=fixture();
  const request=(body:string,contentType='application/json')=>new Request(endpoint,{method:'POST',headers:{host:'lifeos.nirvanachow.com',authorization:'Bearer '+secret,cookie:'synthetic-owner-session','content-type':contentType,accept:'application/json, text/event-stream'},body});

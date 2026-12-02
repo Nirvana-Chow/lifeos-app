@@ -28,14 +28,28 @@ export const cookingReadOptions = (signal: AbortSignal): RequestInit => ({
   credentials:'same-origin', cache:'no-store', signal,
 });
 
-export async function readCookingAccess(fetcher: PersonalFetch, signal: AbortSignal) {
-  const response = await fetcher(cookingStatusPath, cookingReadOptions(signal));
-  if (!response.ok) return null;
-  return parseCookingAccess(await response.json());
-}
+export const cookingUnavailable = '当前空间的做饭记录尚未开放。';
 
 export class CookingScopeLost extends Error {
-  constructor() { super('本人身份或做饭记录权限已变化，请重新读取。'); }
+  constructor(message = '本人身份或做饭记录权限已变化，请重新读取。') { super(message); }
+}
+
+export async function assertCookingResponseAccess(response: Response, missingMessage?: string) {
+  if (response.status === 401) throw new CookingScopeLost('登录已失效，请重新登录后读取做饭记录。');
+  if (response.status === 403) throw new CookingScopeLost('当前账号没有读取做饭记录的权限。');
+  if (response.status !== 404) return;
+  const body = await response.clone().json().catch(() => null);
+  if (body?.error?.code === 'PERSONAL_MODULE_UNAVAILABLE') throw new CookingScopeLost(cookingUnavailable);
+  if (missingMessage) throw new CookingScopeLost(missingMessage);
+}
+
+export async function readCookingAccess(fetcher: PersonalFetch, signal: AbortSignal, requireRecipeSelection=false) {
+  const response = await fetcher(cookingStatusPath, cookingReadOptions(signal));
+  await assertCookingResponseAccess(response, cookingUnavailable);
+  if (!response.ok) throw Error('暂时无法核对做饭记录权限，请重试。');
+  const value=await response.json();
+  if(requireRecipeSelection&&value?.recipeSelectionEnabled!==true)throw new CookingScopeLost('个人菜谱收藏尚未开放。');
+  return parseCookingAccess(value);
 }
 
 export async function verifyCookingMutationAccess(
@@ -43,11 +57,7 @@ export async function verifyCookingMutationAccess(
   input: RequestInfo | URL,
   binding: PersonalBinding,
 ) {
-  if (response.status === 401 || response.status === 403) throw new CookingScopeLost();
-  if (response.status === 404) {
-    const body = await response.clone().json().catch(() => null);
-    if (body?.error?.code === 'PERSONAL_MODULE_UNAVAILABLE') throw new CookingScopeLost();
-  }
+  await assertCookingResponseAccess(response, input === cookingStatusPath ? cookingUnavailable : undefined);
   if (input !== cookingStatusPath || !response.ok) return;
   const status = statusWithBinding(await response.clone().json());
   if (status && (!sameCookingBinding(status, binding) || status.storageVerified === false || status.cookingEnabled === false)) {

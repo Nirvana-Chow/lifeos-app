@@ -27,7 +27,12 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
  await writeFile(join(root,'src/platform/runtime.ts'),`
  export const readPlatformLoginCapability=async()=>({mode:'personal',enabled:true,sessionDuration:true,ownerAlias:'owner'});
  export const readPlatformPasswordCapability=async()=>false;
- export const readPlatformPagePrincipal=async(headers)=>headers.get('cookie')?.includes('synthetic-owner=1')&&!headers.get('cookie')?.includes('synthetic-deny=1')?{id:'synthetic-owner'}:null;
+ export const readPlatformPagePrincipal=async(headers)=>{
+  const cookies=headers.get('cookie')??'';
+  if(cookies.includes('synthetic-deny=1'))return null;
+  return cookies.includes('synthetic-owner=switch')?{userId:'synthetic-owner-switch'}:
+   cookies.includes('synthetic-owner=1')?{userId:'synthetic-owner'}:null;
+ };
  `);
  const child=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],{
   cwd:root,detached:true,env:{PATH:process.env.PATH,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe'],
@@ -51,7 +56,8 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
   const page:Page=await browser.newPage({viewport:{width,height:900}});
   await page.context().addCookies([{name:'synthetic-owner',value:'1',url:origin}]);
   const documents:string[]=[],errors:string[]=[],writes:string[]=[],authPosts:string[]=[];
-  let ownerId='synthetic-owner',spaceId=journalStatus.spaceId,mfaVerified=true;
+  let ownerId='synthetic-owner',spaceId=journalStatus.spaceId,mfaVerified=true,thoughtOverview=false;
+  let resumeReads:number|null=null;
   page.on('request',request=>{if(request.resourceType()==='document')documents.push(new URL(request.url()).pathname);});
   page.on('pageerror',error=>errors.push(error.message));
   const fixture=journalFixture(25,'2030-11-26','Synthetic journal body');
@@ -78,12 +84,22 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
    const path=url.pathname;
    if(path.endsWith('/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
    if(path.endsWith('/auth/get-session'))return route.fulfill({json:{user:{id:ownerId},session:{mfaVerified,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+600000).toISOString()}}});
-   const access={...journalStatus,ownerId,spaceId,scope:'personal-manual-candidate',writable:true,allowedTypes:['todo','journal']};
+   const access={...journalStatus,ownerId,spaceId,scope:'personal-manual-candidate',writable:true,allowedTypes:thoughtOverview?['todo','journal','topic']:['todo','journal']};
+   if(path==='/api/platform/status'&&resumeReads!==null){
+    resumeReads++;
+    if(resumeReads>1)return route.fulfill({status:429,body:'Synthetic duplicate status request'});
+   }
    if(path.endsWith('/status'))return route.fulfill({json:access});
    if(path.endsWith('/overview')||path.endsWith('/workspace-snapshot')){
     const tasks=tasksForSpace();
     const includeAccess=path==='/api/platform/personal/todo/workspace-snapshot'&&url.searchParams.get('include')==='access';
     return route.fulfill({json:{...(includeAccess?{access}:{}),scope:path.endsWith('/overview')?'full-current-snapshot':'task-workspace-current-snapshot',truncated:false,total:tasks.length,items:tasks,today:url.searchParams.get('today'),observedAt:'2030-11-26T00:00:00.000Z'}});
+   }
+   if(thoughtOverview&&path.endsWith('/journal/recent-memos')){
+    return route.fulfill({json:{scope:'recent-memos-v1',ownerId,spaceId,rows:[],classificationPending:false}});
+   }
+   if(thoughtOverview&&path.endsWith('/topic/snapshot')){
+    return route.fulfill({json:{scope:'full-current-snapshot',truncated:false,total:0,items:[]}});
    }
    if(path.endsWith('/journal/snapshot')){
     const original={marker:'personal-manual-v1',type:'journal',spaceId,input:{spaceId,confirmed:true,
@@ -126,7 +142,32 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
   },nodes);
   const initialFrame=await capture();
   if(artifactDir)await page.screenshot({path:join(artifactDir,`${before?'before':'after'}-tasks-${width}.png`)});
-  const link=(await openNav()).getByRole('link',{name:/^(日记|记录)$/});
+  const taskNav=await openNav();
+  const link=taskNav.getByRole('link',{name:/^(日记|记录)$/});
+  if(!before){
+   for(const control of [taskNav.getByRole('button',{name:'待办',exact:true}),link]){
+    const longLabel=await control.evaluate(row=>{
+     const label=row.querySelector('span')!;
+     const icon=row.querySelector('svg')!;
+     const nav=row.closest('nav')!;
+     const original=label.textContent;
+     const initial=row.getBoundingClientRect();
+     const iconWidth=icon.getBoundingClientRect().width;
+     try{
+      label.textContent='用于验证侧栏不会横向滚动的超长中文导航标签'.repeat(3);
+      const bounds=row.getBoundingClientRect();
+      const style=getComputedStyle(label);
+      return {
+       sameRow:bounds.width===initial.width&&bounds.height===initial.height,
+       sameIcon:icon.getBoundingClientRect().width===iconWidth,
+       contained:nav.scrollWidth===nav.clientWidth&&label.getBoundingClientRect().right<=bounds.right,
+       truncated:label.scrollWidth>label.clientWidth&&style.overflowX==='hidden'&&style.textOverflow==='ellipsis',
+      };
+     }finally{label.textContent=original;}
+    });
+    assert.deepEqual(longLabel,{sameRow:true,sameIcon:true,contained:true,truncated:true},`long daily label at ${width}px: ${await control.getAttribute('aria-label')}`);
+   }
+  }
   await expect(link).toHaveAttribute('href','/personal/journal');
   await link.focus();
   const journalStart=performance.now();
@@ -155,17 +196,8 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
    await page.getByRole('button',{name:'新增日记',exact:true}).click();
    const draft=page.getByRole('textbox',{name:'正文',exact:true});
    await draft.fill('只保留在合成日记中的草稿');
-   const dismissed=page.waitForEvent('dialog');
-   await page.evaluate(()=>{setTimeout(()=>history.back(),0);});
-   const prompt=await dismissed;
-   assert.equal(prompt.type(),'confirm');
-   await prompt.dismiss();
-   await expect(page).toHaveURL(origin+'/personal/journal');
-   await expect(draft).toHaveValue('只保留在合成日记中的草稿');
-   const allowed=page.waitForEvent('dialog');
    backStart=performance.now();
    await page.evaluate(()=>{setTimeout(()=>history.back(),0);});
-   await (await allowed).accept();
   }else if(!before&&width===430){
    await (await openNav()).getByRole('button',{name:'待办',exact:true}).click();
   }else await page.goBack();
@@ -187,7 +219,16 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
    const nav=await openNav();
    await expect(nav.getByRole('button',{name:'待办',exact:true})).toHaveAttribute('aria-current','page');
    if(await page.getByRole('button',{name:'关闭导航',exact:true}).isVisible())await page.keyboard.press('Escape');
-   console.log('WORKSPACE_ROUTE_RETURN '+JSON.stringify({width,restoredScrollTop:240,draftGuard:width===1365,nativeBack:width!==430}));
+   console.log('WORKSPACE_ROUTE_RETURN '+JSON.stringify({width,restoredScrollTop:240,nativeBack:width!==430}));
+   if(width===1365){
+    await nav.getByRole('link',{name:/^(日记|记录)$/}).click();
+    await expect(page.getByRole('heading',{name:'记录',exact:true,level:1})).toBeVisible();
+    await page.getByText('草稿',{exact:true}).click();
+    await page.getByRole('button',{name:'未命名日记',exact:true}).click();
+    await expect(page.getByRole('textbox',{name:'正文',exact:true})).toHaveValue('只保留在合成日记中的草稿');
+    await page.getByRole('button',{name:'关闭编辑',exact:true}).click();
+    assert.deepEqual(writes,[]);
+   }
    if(width===430){
     await page.getByRole('button',{name:'LifeOS 总览',exact:true}).click();
     await expect(page.getByRole('heading',{name:'总览',exact:true,level:1})).toBeVisible();
@@ -208,6 +249,23 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
    await page.goto(origin+'/personal?page=tasks',{waitUntil:'domcontentloaded'});
    await expect(page.locator('[data-workspace-state="ready"]')).toHaveCount(1);
    await capture();
+   resumeReads=0;
+   await page.evaluate(()=>{
+    let visibility='hidden';
+    Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>visibility});
+    try{
+     window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+     document.dispatchEvent(new Event('visibilitychange'));
+     visibility='visible';
+     document.dispatchEvent(new Event('visibilitychange'));
+     window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+    }finally{Reflect.deleteProperty(document,'visibilityState');}
+   });
+   await expect.poll(()=>resumeReads).toBe(1);
+   await expect(page.getByRole('heading',{name:'待办',exact:true,level:1})).toBeVisible();
+   assert.equal(resumeReads,1);
+   assert.deepEqual(await compare(),{sameDocument:true,sameNodes:[true,true,true,true,true]});
+   resumeReads=null;
    const filter=page.getByRole('textbox',{name:'搜索待办',exact:true});
    const openJournal=async()=>{
     const journalLink=(await openNav()).getByRole('link',{name:/^(日记|记录)$/});
@@ -223,10 +281,22 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
     await expect(page.locator('[data-workspace-state="ready"]')).toHaveCount(1);
    };
    const receivedFilters:string[]=[];
-   for(const changeScope of [()=>{},()=>{ownerId='synthetic-owner-switch';},()=>{spaceId='synthetic-space-switch';}]){
+   for(const change of ['same','owner','space'] as const){
     await filter.fill('合成筛选词 保留日记导航与滚动');
     await openJournal();
-    changeScope();
+    if(change!=='same'){
+     if(change==='owner')ownerId='synthetic-owner-switch';else spaceId='synthetic-space-switch';
+     await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+     await expect(page.getByRole('button',{name:'重新登录',exact:true})).toBeVisible();
+     await expect(page.getByRole('heading',{name:'记录',exact:true,level:1})).toBeHidden();
+     assert.deepEqual(await compare(),{sameDocument:true,sameNodes:[true,true,true,true,true]});
+     await page.context().addCookies([{name:'synthetic-owner',value:'switch',url:origin}]);
+     await page.goto(origin+'/personal?page=tasks',{waitUntil:'domcontentloaded'});
+     await expect(filter).toHaveValue('');
+     receivedFilters.push(await filter.inputValue());
+     await capture();
+     continue;
+    }
     await page.evaluate(()=>{
      const proof=window as Window&{firstVisibleTaskFilter?:string|null};
      proof.firstVisibleTaskFilter=null;
@@ -260,6 +330,28 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
    assert.deepEqual(receivedFilters,['合成筛选词 保留日记导航与滚动','','']);
    assert.deepEqual(authPosts,['/api/platform/auth/sign-in/email','/api/platform/auth/two-factor/verify-totp']);
    console.log('WORKSPACE_SCOPE_AND_SESSION '+JSON.stringify({sameScopePreserved:true,ownerCleared:true,spaceCleared:true,returnTo:journalQuery}));
+  }
+  if(!before&&width===390){
+   thoughtOverview=true;
+   await page.goto(origin+'/personal?page=tasks',{waitUntil:'domcontentloaded'});
+   await expect(page.locator('[data-workspace-state="ready"]')).toHaveCount(1);
+   await capture();
+   await page.getByRole('button',{name:'LifeOS 总览',exact:true}).click();
+   await expect(page).toHaveURL(origin+'/personal');
+   await page.getByRole('button',{name:'新增思考',exact:true}).click();
+   const thought=page.getByRole('dialog',{name:'新增思考',exact:true});
+   const text=thought.getByRole('textbox',{name:'正文',exact:true});
+   await text.fill('合成首页草稿 · 不应丢失');
+   await page.evaluate(()=>{setTimeout(()=>history.back(),0);});
+   await expect(page).toHaveURL(origin+'/personal?page=tasks');
+   await expect(thought).toHaveCount(0);
+   const recordsLink=(await openNav()).getByRole('link',{name:/^(日记|记录)$/});
+   await recordsLink.click();
+   await expect(page.getByRole('heading',{name:'记录',exact:true,level:1})).toBeVisible();
+   await page.getByText('草稿',{exact:true}).click();
+   await page.getByRole('button',{name:'未命名思考',exact:true}).click();
+   await expect(text).toHaveValue('合成首页草稿 · 不应丢失');
+   assert.equal((await compare()).sameDocument,true);
   }
   assert.deepEqual(errors,[]);
   assert.deepEqual(writes,[]);

@@ -49,6 +49,41 @@ test('health trends separate source units, retain explicit zero and never backfi
   assert.equal(projection.projectHealthTrend([zero],'bodyFat').series[0].points[0].value,0);
 });
 
+test('circumference trends use each original site, unit, date and revision', () => {
+  assert.ok(presentation);assert.ok(projection);
+  const fields=presentation.emptyHealthFields('body','UTC');
+  if(fields.personal.healthKind!=='body')throw Error('body expected');
+  fields.occurredOn='2026-11-01';
+  fields.personal.circumference={
+    waist:{value:78,unit:'cm'},chest:{value:35,unit:'in'},hip:{value:90,unit:'cm'},
+    upperArm:{value:28,unit:'cm'},thigh:{value:50,unit:'cm'},calf:{value:34,unit:'cm'},
+  };
+  const record={id:'original',revision:4,fields};
+  for(const [site,measurement] of Object.entries(fields.personal.circumference)){
+    assert.ok(measurement);
+    const trend=projection.projectHealthTrend([record],site as keyof typeof fields.personal.circumference);
+    assert.deepEqual(trend.series,[{unit:measurement.unit,points:[
+      {id:'original',revision:4,date:'2026-11-01',value:measurement.value},
+    ]}]);
+  }
+});
+
+test('circumference selection keeps a chosen undated site and defaults to one with a date', () => {
+  assert.ok(presentation);assert.ok(projection);
+  const undated=presentation.emptyHealthFields('body','UTC');
+  const dated=presentation.emptyHealthFields('body','UTC');
+  if(undated.personal.healthKind!=='body'||dated.personal.healthKind!=='body')throw Error('body expected');
+  undated.personal.circumference.waist={value:78,unit:'cm'};
+  dated.personal.circumference.thigh={value:50,unit:'cm'};
+  dated.occurredOn='2026-11-01';
+  const records=[{id:'undated',revision:1,fields:undated},{id:'dated',revision:2,fields:dated}];
+
+  assert.deepEqual(projection.selectCircumferenceTrend(records,null),{metrics:['waist','thigh'],metric:'thigh'});
+  assert.deepEqual(projection.selectCircumferenceTrend(records,'waist'),{metrics:['waist','thigh'],metric:'waist'});
+  assert.deepEqual(projection.selectCircumferenceTrend(records.slice(0,1),null),{metrics:['waist'],metric:'waist'});
+  assert.deepEqual(projection.selectCircumferenceTrend([],null),{metrics:[],metric:null});
+});
+
 test('planned training is excluded from completed trends and unknown duration is not zero', () => {
   assert.ok(presentation);assert.ok(projection);
   const planned = presentation.emptyHealthFields('training','UTC');

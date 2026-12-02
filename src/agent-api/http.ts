@@ -1,3 +1,4 @@
+import {RecipeSelectionService} from '../cooking/recipe-selection-service.ts';
 import type {LearningService} from '../personal-learning/service.ts';
 import {readBusinessBearer} from '../business-mcp-oauth/boundary.ts';
 import type {FilePermission} from '../file-handoff/authorization.ts';
@@ -10,6 +11,7 @@ import type {RequirementEventService} from '../requirement-events/service.ts';
 import {RequirementAdmissionService} from '../requirement-events/admission.ts';
 import {handleStorageReviewAgent} from '../storage-review/agent.ts';
 import {PersonalFinanceService} from '../personal-finance/service.ts';
+import {mediaKinds} from '../personal-media/domain.ts';
 import {financeKeys} from '../platform/domain.ts';
 import type {OperationScope,AgentRecordType} from './personal-operation-registry.ts';
 import {isRecordModule,personalRecordModuleEnabled,completeRecordFields,personalRecordDetail,personalRecordSnapshot,fencedRecordRepository} from './personal-records.ts';
@@ -20,7 +22,7 @@ import {assertLocalRequest, readJSONBody} from '../platform/request-boundary.ts'
 import type {PersonalConfig} from '../personal-candidate/config.ts';
 import {PersonalService, personalEntryType} from '../personal-candidate/service.ts';
 import {assertAgentGrant,assertAgentTodoWriteGrant} from './grant-fence.ts';
-import {agentApiVersion, agentOperations,agentEventTransports,agentCapabilityOperations} from './capabilities.ts';
+import {agentApiVersion, agentOperations,agentRecipeSelectionOperations,agentEventTransports,agentCapabilityOperations} from './capabilities.ts';
 import {AuthorityService} from '../agent-authority/service.ts';
 import {AgentRateLimitError} from './rate-limit.ts';
 
@@ -32,6 +34,7 @@ type Grant = Readonly<{grantId: string; ownerId: string; spaceId: string; scopes
 type Options = {
   fileHandoff?:FileHandoffRuntime;
   learning?:{forAgent:(grant:Grant, operationId:string, scopes:readonly OperationScope[])=>LearningService;ready:()=>Promise<boolean>};
+  recipeSelectionReady?:()=>Promise<boolean>;
   enabled?: boolean;
   modules?: AgentModules;
   mountPath?: '/api/platform/agent';
@@ -80,6 +83,10 @@ export function createAgentHandler(options: Options) {
     const operation = agentCapabilityOperations.find(entry => entry.id === id);
     if(operation?.module==='fileHandoff'){if(!modules.fileHandoff||!options.fileHandoff||options.fenceWrites!==true)return false;try{if(!await options.fileHandoff.ready())return false;}catch{return false;}}
     if(isRequirementEventOperation(id)||id==='streamRequirementEvents'){if(!modules.requirementEvents||!options.requirementEvents)return false;try{if(!await options.requirementEvents.ready())return false;}catch{return false;}}
+    if(operation?.module==='recipeSelection'){
+      if(!modules.recipeSelection||!config.cookingEnabled||!config.recipeSelectionEnabled||!options.recipeSelectionReady||options.fenceWrites!==true||!options.repository.readRecipeSelectionSnapshot)return false;
+      try{if(!await options.recipeSelectionReady())return false;}catch{return false;}
+    }
     if(operation?.module==='learning'){if(!modules.learning||!options.learning||options.fenceWrites!==true)return false;try{if(!await options.learning.ready())return false;}catch{return false;}}
     if(operation?.module==='storageReview'&&(!modules.storageReview||!modules.businessDataPolicy||options.fenceWrites!==true))return false;
     if(operation&&isRecordModule(operation.module)&&operation.id.startsWith('snapshot')&&!options.repository.readCurrentSnapshot)return false;
@@ -99,6 +106,7 @@ export function createAgentHandler(options: Options) {
     const path = new URL(request.url);
     const mount = options.mountPath ?? '';
     const route = path.pathname.startsWith(mount + '/') ? path.pathname.slice(mount.length) : '';
+    const recipeSelectionRoute=/^\/v1\/recipe-selections\/([a-f0-9]{16})(?:\/(history|remove))?$/.exec(route);
     const learningRoute=/^\/v1\/learning\/cards\/([a-f0-9-]{36})(?:\/(reviews)(?:\/([a-f0-9-]{36}))?)?$/.exec(route);
     const storageRoute=/^\/v1\/storage-reviews\/([a-f0-9-]{36})(?:\/(checklist|decisions|notes))?$/.exec(route);
     const fileRoute=/^\/v1\/file-handoffs\/([a-f0-9-]{36})(?:\/(content|acknowledgments))?$/.exec(route);
@@ -112,9 +120,9 @@ export function createAgentHandler(options: Options) {
     const organizationRoute=/^\/v1\/organization\/(project|domain|topic)(?:\/([a-f0-9-]{36}))?$/.exec(route);
     const organizationType=organizationRoute?.[1] as OrganizationType|undefined;
     const organizationId=organizationRoute?.[2];
-    const template=learningRoute?'/v1/learning/cards/{id}'+(learningRoute[2]?'/reviews'+(learningRoute[3]?'/{reviewId}':''):''):fileRoute?'/v1/file-handoffs/{id}'+(fileRoute[2]?'/'+fileRoute[2]:''):executionRoute?'/v1/requirement-events/claims/{id}':storageRoute?'/v1/storage-reviews/{id}'+(storageRoute[2]?'/'+storageRoute[2]:''):personalRoute?personalId?`/v1/records/${personalType}/{id}`:route:feedbackRoute?feedbackId?'/v1/feedback/{id}':route:requirementId?'/v1/requirements/{id}':organizationRoute ? organizationId ? '/v1/organization/{type}/{id}' : '/v1/organization/{type}' : recordId ? '/v1/todos/{id}' : route;
+    const template=recipeSelectionRoute?'/v1/recipe-selections/{recipeId}'+(recipeSelectionRoute[2]?'/'+recipeSelectionRoute[2]:''):learningRoute?'/v1/learning/cards/{id}'+(learningRoute[2]?'/reviews'+(learningRoute[3]?'/{reviewId}':''):''):fileRoute?'/v1/file-handoffs/{id}'+(fileRoute[2]?'/'+fileRoute[2]:''):executionRoute?'/v1/requirement-events/claims/{id}':storageRoute?'/v1/storage-reviews/{id}'+(storageRoute[2]?'/'+storageRoute[2]:''):personalRoute?personalId?`/v1/records/${personalType}/{id}`:route:feedbackRoute?feedbackId?'/v1/feedback/{id}':route:requirementId?'/v1/requirements/{id}':organizationRoute ? organizationId ? '/v1/organization/{type}/{id}' : '/v1/organization/{type}' : recordId ? '/v1/todos/{id}' : route;
     const operation = agentCapabilityOperations.find(entry => entry.method === request.method && entry.path === template);
-    if (options.enabled !== true || !operation || operation.module==='learning'&&(!modules.learning||!options.learning) || operation.module==='storageReview'&&(!modules.storageReview||!modules.businessDataPolicy)||(isRequirementEventOperation(operation.id)||operation.id==='streamRequirementEvents')&&!modules.requirementEvents|| isRecordModule(operation.module)&&!personalRecordModuleEnabled(operation.module,config,modules as AgentModules) || operation.module === 'todo' && !config.allowedTypes.includes('todo') || operation.module === 'organization' && !modules.organization || operation.module === 'requirements' && (!modules.requirements||!config.requirementsEnabled) || path.search) return respond(404, {error: 'NOT_FOUND'});
+    if (options.enabled !== true || !operation || operation.module==='recipeSelection'&&(!modules.recipeSelection||!options.recipeSelectionReady||!config.cookingEnabled||!config.recipeSelectionEnabled||options.fenceWrites!==true) || operation.module==='learning'&&(!modules.learning||!options.learning) || operation.module==='storageReview'&&(!modules.storageReview||!modules.businessDataPolicy)||(isRequirementEventOperation(operation.id)||operation.id==='streamRequirementEvents')&&!modules.requirementEvents|| isRecordModule(operation.module)&&!personalRecordModuleEnabled(operation.module,config,modules as AgentModules) || operation.module === 'todo' && !config.allowedTypes.includes('todo') || operation.module === 'organization' && !modules.organization || operation.module === 'requirements' && (!modules.requirements||!config.requirementsEnabled) || path.search) return respond(404, {error: 'NOT_FOUND'});
     try {
       assertLocalRequest(request, config.baseURL);
       const token = readBusinessBearer(request.headers.get('authorization'));
@@ -129,9 +137,19 @@ export function createAgentHandler(options: Options) {
       try {await authority.assertCurrentAuthority(actor, operation.id);} catch {return respond(403, {error:'ACCESS_DENIED'});}
       if(actor.oauthFence)currentOAuth=async()=>{await authority.assertCurrentAuthority(actor,operation.id);};
       if (operation.id === 'discoverV2') {
-        const permitted = agentOperations.filter(entry => entry.requiredScopes.every(scope => actor.scopes.includes(scope)) && (!actor.businessDataPolicy&&!actor.oauthFence || entry.module==='catalog' || actor.allowedOperationIds?.includes(entry.id)));
+        const catalog=actor.scopes.includes('recipe-selection:read')?[...agentRecipeSelectionOperations,...agentOperations]:agentOperations;
+        const permitted = catalog.filter(entry => entry.requiredScopes.every(scope => actor.scopes.includes(scope)) && (!actor.businessDataPolicy&&!actor.oauthFence || entry.module==='catalog' || actor.allowedOperationIds?.includes(entry.id)));
         const readiness = await Promise.all(permitted.map(entry => available(entry.id)));
-        return respond(200, {apiVersion:'2', ...(actor.businessDataPolicy?{authorization:{businessDataPolicy:actor.businessDataPolicy,scopes:actor.scopes}}:{}), operations:permitted.filter((_, index) => readiness[index]),eventTransports:(await Promise.all(agentEventTransports.map(async transport=>transport.requiredScopes.every(scope=>actor.scopes.includes(scope))&&(!actor.businessDataPolicy&&!actor.oauthFence||actor.allowedOperationIds?.includes(transport.id))&&await available(transport.id)?transport:null))).filter(transport=>transport!==null)});
+        if(actor.scopes.includes('recipe-selection:read'))await authority.assertCurrentAuthority(actor,operation.id).catch(()=>{throw new PlatformError(403,'ACCESS_DENIED','授权已变化。');});
+        const operations = permitted.filter((_, index) => readiness[index]);
+        const mediaWrites = operations.filter(({id}) => id === 'createMedia' || id === 'updateMedia');
+        return respond(200, {
+          apiVersion:'2',
+          ...(actor.businessDataPolicy?{authorization:{businessDataPolicy:actor.businessDataPolicy,scopes:actor.scopes}}:{}),
+          operations,
+          ...(mediaWrites.length?{mediaWriteKinds:Object.fromEntries(mediaWrites.map(({id}) => [id,mediaKinds]))}:{}),
+          eventTransports:(await Promise.all(agentEventTransports.map(async transport=>transport.requiredScopes.every(scope=>actor.scopes.includes(scope))&&(!actor.businessDataPolicy&&!actor.oauthFence||actor.allowedOperationIds?.includes(transport.id))&&await available(transport.id)?transport:null))).filter(transport=>transport!==null),
+        });
       }
       if (operation.id === 'discover') {
         return respond(200, {apiVersion: agentApiVersion,
@@ -149,6 +167,31 @@ export function createAgentHandler(options: Options) {
         // authority is enforced by its same-connection SQL fence instead.
         const adapter=options.requirementEvents!,mutationGuard=async()=>{if(request.signal.aborted)throw new PlatformError(499,'REQUEST_CANCELLED','已取消。');if(operation.method!=='GET')await options.assertWritable(grant);};
         return createRequirementEventHandler({enabled:true,origin:config.baseURL,events:adapter.service,requirements:service.requirements,admission,openNotifications:adapter.openNotifications,authorize:async()=>({actor,mutationGuard,current:async()=>{await mutationGuard();await authority.assertCurrentAuthority(actor,operation.id);if(!await available(operation.id))throw new PlatformError(503,'AGENT_OPERATION_UNAVAILABLE','操作尚未就绪。');}})})(request);
+      }
+      if(operation.module==='recipeSelection'){
+        const selection=new RecipeSelectionService(options.repository,config);
+        const recipeId=recipeSelectionRoute?.[1];
+        const current=async()=>{
+          try{await authority.assertCurrentAuthority(actor,operation.id);}
+          catch{throw new PlatformError(403,'ACCESS_DENIED','授权已变化。');}
+        };
+        if(operation.method==='GET'){
+          const value=!recipeId?await selection.snapshot(actor.ownerId):operation.id==='getRecipeSelectionHistory'?
+            await selection.history(actor.ownerId,recipeId):{entry:await selection.get(actor.ownerId,recipeId)};
+          await current();return respond(200,value);
+        }
+        const input=object(await readJSONBody(request),['confirmed','expectedRevision']);
+        if(!recipeId||input.confirmed!==true)throw new PlatformError(400,'CONFIRMATION_REQUIRED','请确认本次收藏或移除。');
+        const guard=async()=>{
+          if(request.signal.aborted)throw new PlatformError(499,'REQUEST_CANCELLED','已取消。');
+          authority.assertActorOrigin(actor,operation.id);
+          await options.assertWritable(grant);
+        };
+        const result=await selection.change(actor.ownerId,recipeId,{selected:operation.id==='saveRecipeSelection',expectedRevision:input.expectedRevision},request.headers.get('idempotency-key')??'',guard,async tx=>{
+          if(!tx.lockRecipeSelectionAgentGrant)throw new PlatformError(503,'AGENT_WRITE_FENCE_UNAVAILABLE','业务授权检查暂不可用。');
+          if(!await tx.lockRecipeSelectionAgentGrant({...actor,operationId:operation.id},operation.requiredScopes))throw new PlatformError(403,'WRITE_GRANT_REVOKED','业务授权已失效。');
+        },{kind:'agent-grant',grantId:actor.grantId,operationId:operation.id});
+        await current();return respond(result.created?201:200,{entry:result.entry,duplicate:result.duplicate});
       }
       if(operation.module==='learning'){
         if(actor.businessDataPolicy||actor.oauthFence||actor.fileHandoff||!actor.scopes.includes('learning:read'))return respond(403,{error:'ACCESS_DENIED'});
@@ -281,7 +324,8 @@ export function createAgentHandler(options: Options) {
         async () => {
           if (request.signal.aborted) throw new PlatformError(499, 'REQUEST_CANCELLED', '已取消。');
           await options.assertWritable(grant);
-        }, options.fenceWrites ? tx => assertAgentTodoWriteGrant(tx, grant,operation.id) : undefined);
+        }, options.fenceWrites ? tx => assertAgentTodoWriteGrant(tx, grant,operation.id) : undefined,
+        operation.id === 'createTodo' ? 'agent-api' : undefined);
       return respond(operation.id === 'createTodo' && !result.duplicate ? 201 : 200,
         {entry: detail(result.entry), duplicate: result.duplicate});
     } catch (error) {

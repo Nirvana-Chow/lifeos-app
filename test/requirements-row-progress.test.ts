@@ -23,47 +23,52 @@ function fixture(state?: NonNullable<RequirementItem['fields']['workflow']>['sta
 
 function progress(row: RequirementItem) {
  const delivery=requirementDelivery(row.requirement,row.fields.workflow,row.fields.body,observedAt);
- return {...requirementRowProgress(row,delivery,observedAt),complete:requirementIsComplete(row.requirement,delivery,observedAt)};
+ return {...requirementRowProgress(row,observedAt),historicallyAccepted:requirementIsComplete(row.requirement,delivery,observedAt)};
 }
 
-test('registered work, review and blocked states do not imply worker activity or delivery',()=>{
+test('the summary row uses saved business workflow labels',()=>{
  for(const [state,label] of [['in_progress','登记为开发中'],['awaiting_review','待工程检查'],['planned','待开发'],
-  ['blocked','有阻塞'],['done','待核实上线'],[undefined,'推进未记录']] as const){
-  assert.deepEqual(progress(fixture(state)),{state:label,latest:undefined,complete:false});
+  ['blocked','有阻塞'],['done','已完成'],[undefined,'推进未记录']] as const){
+  assert.deepEqual(progress(fixture(state)),{state:label,latest:undefined,
+   action:state&&state!=='done'?{label:'下一步',text:'合成下一步'}:undefined,historicallyAccepted:false});
  }
- const blocked=fixture();
- blocked.requirement.blockedBy=['合成阻塞'];
- assert.equal(progress(blocked).state,'有阻塞');
 });
 
-test('merge and verified delivery supply the result while existing owner acceptance controls completion',()=>{
+test('saved workflow and historical release and acceptance can disagree',()=>{
  const row=fixture('done');
  row.requirement.evidence=[merged];
- assert.deepEqual(progress(row),{state:'待上线',latest:{label:'查看合并结果',href:commit,at:mergedAt},complete:false});
+ assert.deepEqual(progress(row),{state:'已完成',latest:{label:'查看合并结果',href:commit,at:mergedAt},action:undefined,historicallyAccepted:false});
  row.requirement.evidence.push(live);
- assert.deepEqual(progress(row),{state:'已上线，待验收',
-  latest:{label:'打开正式站结果',href:live.resultHref,at:liveAt},complete:false});
  row.requirement.status='accepted';
  row.requirement.acceptance={by:'user',baselineVersion:'fixture',ref:'synthetic-owner-review'};
- assert.equal(progress(row).state,'已完成');
- assert.equal(progress(row).complete,true);
+ row.fields.workflow!.state='blocked';
+ assert.deepEqual(progress(row),{state:'有阻塞',
+  latest:{label:'打开正式站结果',href:live.resultHref,at:liveAt},
+  action:{label:'下一步',text:'合成下一步'},historicallyAccepted:true});
+ delete row.fields.workflow;
+ assert.equal(progress(row).state,'推进未记录');
+ row.fields.workflow=null;
+ assert.equal(progress(row).state,'推进未记录');
+ row.fields.workflow=fixture('done').fields.workflow;
+ row.baselineConflict=true;
+ assert.equal(progress(row).state,'推进未记录');
+ row.baselineConflict=false;row.sourceId=null;row.revision=0;
+ assert.equal(progress(row).state,'推进未记录');
 });
 
-test('future delivery and personal acceptance receipts cannot advance the observed snapshot',()=>{
+test('future engineering evidence stays hidden without changing the saved workflow label',()=>{
  const row=fixture('done');
  const future='2026-11-26T08:00:01Z';
  row.requirement.status='accepted';
- row.requirement.acceptance={by:'user',baselineVersion:'fixture',ref:'synthetic-owner-review'};
+ row.requirement.acceptance={by:'user',baselineVersion:'fixture',ref:'synthetic-owner-review',at:future};
  row.requirement.evidence=[{...merged,at:future},{...live,at:future}];
- assert.deepEqual(progress(row),{state:'待核实上线',latest:undefined,complete:false});
+ assert.deepEqual(progress(row),{state:'已完成',latest:undefined,action:undefined,historicallyAccepted:false});
  row.requirement.evidence=[merged,{...live,at:future}];
- assert.deepEqual(progress(row),{state:'待上线',latest:{label:'查看合并结果',href:commit,at:mergedAt},complete:false});
+ assert.deepEqual(progress(row),{state:'已完成',latest:{label:'查看合并结果',href:commit,at:mergedAt},action:undefined,historicallyAccepted:false});
  row.requirement.evidence=[merged,live];
- row.requirement.acceptance.at=future;
- assert.equal(progress(row).state,'已上线，待验收');
- assert.equal(progress(row).complete,false);
+ assert.equal(progress(row).historicallyAccepted,false);
  row.requirement.acceptance.at=observedAt;
- assert.equal(progress(row).complete,true);
+ assert.equal(progress(row).historicallyAccepted,true);
 });
 
 test('the latest applicable saved follow-up is dated without copying the private note or trusting future data',()=>{
@@ -77,4 +82,32 @@ test('the latest applicable saved follow-up is dated without copying the private
  assert.equal(progress(row).latest?.href,live.resultHref);
  row.baselineConflict=false;row.sourceId=null;row.revision=0;
  assert.equal(progress(row).latest?.at,liveAt);
+});
+
+test('a known blocker takes priority only in the saved blocked state',()=>{
+ const row=fixture('blocked');
+ row.requirement.blockedBy=['  ', '等待\n  合成依赖确认', '其他依赖'];
+ assert.deepEqual(progress(row).action,{label:'阻塞',text:'等待 合成依赖确认'});
+ row.fields.workflow!.state='in_progress';
+ assert.deepEqual(progress(row).action,{label:'下一步',text:'合成下一步'});
+ row.fields.workflow!.state='done';
+ assert.equal(progress(row).action,undefined);
+});
+
+test('only a current saved step or a baseline-only engineering step appears in the row',()=>{
+ const row=fixture('planned');
+ row.requirement.roadmap={...requirements().requirements[0].roadmap!,nextStep:'合成工程下一步'};
+ row.fields.workflow!.nextStep='  ';
+ assert.equal(progress(row).action,undefined);
+ row.fields.workflow!.nextStep='🧭'.repeat(81);
+ assert.deepEqual(progress(row).action,{label:'下一步',text:'🧭'.repeat(80)+'…'});
+ row.baselineConflict=true;
+ assert.equal(progress(row).action,undefined);
+ row.baselineConflict=false;
+ row.revision=0;
+ assert.equal(progress(row).action,undefined);
+ row.sourceId=null;
+ assert.deepEqual(progress(row).action,{label:'工程下一步',text:'合成工程下一步'});
+ row.requirement.blockedBy=['合成依赖'];
+ assert.deepEqual(progress(row).action,{label:'阻塞',text:'合成依赖'});
 });

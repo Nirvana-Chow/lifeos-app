@@ -53,3 +53,16 @@ test('registry annotations do not alter existing Agent API or SDK wire definitio
  assert.deepEqual(project(registry).map(op=>op.id),capabilities.agentOperations.filter(op=>isBusinessMcpOperation(op.id)).map(op=>op.id));
  assert.deepEqual(project(registry,true).map(op=>op.id),capabilities.agentOperations.filter(op=>isOAuthBusinessOperation(op.id)).map(op=>op.id));
 });
+
+
+test('recipe selections have an explicit native registry and preserve the ordinary catalog',()=>{
+ const native=capabilities.agentRecipeSelectionOperations;
+ assert.deepEqual(native.map(operation=>operation.id),['snapshotRecipeSelections','getRecipeSelection','getRecipeSelectionHistory','saveRecipeSelection','removeRecipeSelection']);
+ for(const operation of native){
+  assert.equal(operation.policyClass,'explicit-recipe-selection');
+  assert.equal(capabilities.agentOperations.some(candidate=>candidate.id===operation.id),false);
+  assert.equal(capabilities.agentCapabilityOperations.some(candidate=>candidate.id===operation.id),true);
+  assert.equal(isBusinessMcpOperation(operation.id),false);
+  assert.equal(isOAuthBusinessOperation(operation.id,true),false);
+ }
+});

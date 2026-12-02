@@ -24,13 +24,14 @@ test('OPT-IN real login page and mounted expiry guard preserve device choice, ke
    await response.arrayBuffer();
   }
   browser=await chromium.launch({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH??'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
+  const verifiedOwner={...journalStatus,scope:'personal-manual-candidate',ownerId:'fixture-owner'};
   const active=(mode='fixed',expires=Date.now()+60000,needsRefresh=false)=>({user:{id:'fixture-owner'},session:{mfaVerified:true,sessionDurationMode:mode,sessionDurationSeconds:mode==='rolling'?34560000:1800,expiresAt:new Date(expires).toISOString()},needsRefresh});
   await t.test('native MFA login persists through a browser restart and still expires or signs out',async t=>{
    await checkNativeBrowserSessions(t,root,origin,process.env.LIFEOS_TEST_CHROMIUM_PATH??'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
   });
   await t.test('actual login page carries day selection through both native requests and supports mobile keyboard/custom validity',async()=>{
    const context=await browser!.newContext({viewport:{width:390,height:844}}),page=await context.newPage();const bodies:Record<string,unknown>[]=[];
-   try{await page.route('**/api/platform/**',async route=>{const path=new URL(route.request().url()).pathname;if(path.endsWith('/get-session'))return route.fulfill({json:active()});if(path==='/api/platform/status')return route.fulfill({json:{}});if(route.request().method()==='GET')return route.fulfill({status:404});assert.ok(['/api/platform/auth/sign-in/email','/api/platform/auth/two-factor/verify-totp'].includes(path));bodies.push(JSON.parse(route.request().postData()??'{}'));return route.fulfill({json:path.endsWith('/sign-in/email')?{twoFactorRedirect:true}:{user:{id:'fixture-owner'}}});});
+   try{await page.route('**/api/platform/**',async route=>{const path=new URL(route.request().url()).pathname;if(path.endsWith('/get-session'))return route.fulfill({json:active()});if(path==='/api/platform/status')return route.fulfill({json:verifiedOwner});if(route.request().method()==='GET')return route.fulfill({status:404});assert.ok(['/api/platform/auth/sign-in/email','/api/platform/auth/two-factor/verify-totp'].includes(path));bodies.push(JSON.parse(route.request().postData()??'{}'));return route.fulfill({json:path.endsWith('/sign-in/email')?{twoFactorRedirect:true}:{user:{id:'fixture-owner'}}});});
     await page.goto(origin+'/login',{waitUntil:'domcontentloaded'});const select=page.getByLabel('这台设备保持登录');await expect(select).toHaveValue('month');await expect(select).toBeEnabled();await select.focus();await expect(select).toBeFocused();await page.keyboard.press('Tab');await expect(page.getByRole('button',{name:'登录',exact:true})).toBeFocused();await page.keyboard.press('Shift+Tab');await expect(select).toBeFocused();await select.selectOption('day');await expect(select).toHaveValue('day');
     await page.getByLabel('密码',{exact:true}).fill('Synthetic-browser-password');await page.getByLabel('验证器动态码',{exact:true}).fill('123456');await page.getByRole('button',{name:'登录',exact:true}).click();await expect(page).toHaveURL(origin+'/personal');assert.deepEqual(bodies.map(body=>body.sessionDuration),[{mode:'fixed',seconds:86400},{mode:'fixed',seconds:86400}]);assert.equal(bodies[0].rememberMe,true);assert.equal(bodies[1].trustDevice,false);
     await page.goto(origin+'/login?reauthenticate=1',{waitUntil:'domcontentloaded'});await select.selectOption('custom');await page.getByLabel('密码',{exact:true}).fill('Synthetic-browser-password');await page.getByLabel('登录时长',{exact:true}).fill('0');await page.getByRole('button',{name:'登录',exact:true}).click();assert.equal(bodies.length,2);await expect(page.getByLabel('登录时长',{exact:true})).toBeFocused();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
@@ -40,6 +41,7 @@ test('OPT-IN real login page and mounted expiry guard preserve device choice, ke
    const context=await browser!.newContext(),page=await context.newPage();
    const destination=origin+'/personal?page=tasks&create=todo';
    let expires=Date.now()+60000,unavailable=false,ownerReady=true;
+   let ownerScope=verifiedOwner;
    let pendingDeviceRead:Promise<void>|undefined,heldDeviceReads=0;
    const posts:string[]=[];
    try{
@@ -50,7 +52,7 @@ test('OPT-IN real login page and mounted expiry guard preserve device choice, ke
       if(pendingDeviceRead){heldDeviceReads++;await pendingDeviceRead;}
       return route.fulfill(unavailable?{status:503}:{json:active('fixed',expires)});
      }
-     if(path==='/api/platform/status')return route.fulfill(ownerReady?{json:{}}:{status:401});
+     if(path==='/api/platform/status')return route.fulfill(ownerReady?{json:ownerScope}:{status:401});
      if(path.endsWith('/sign-in/email'))return route.fulfill({json:{twoFactorRedirect:true}});
      if(path.endsWith('/two-factor/verify-totp')){
       expires=Date.now()+180000;
@@ -63,6 +65,32 @@ test('OPT-IN real login page and mounted expiry guard preserve device choice, ke
     const draft=page.getByLabel('未发送草稿');
     await expect(draft).toBeVisible({timeout:30000});
     await draft.fill('Synthetic unsent draft');
+    const foregroundRead=Promise.withResolvers<void>();
+    const currentRead=Promise.withResolvers<void>();
+    pendingDeviceRead=foregroundRead.promise;
+    try{
+     await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+     await expect.poll(()=>heldDeviceReads).toBe(1);
+     await expect(draft).toBeHidden({timeout:1500});
+     pendingDeviceRead=currentRead.promise;
+     await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
+     await expect.poll(()=>heldDeviceReads).toBe(2);
+     foregroundRead.resolve();
+     await expect(draft).toBeHidden();
+     await expect(page.getByRole('heading',{name:'正在核对登录状态…'})).toBeVisible();
+    }finally{pendingDeviceRead=undefined;foregroundRead.resolve();currentRead.resolve();}
+    await expect(draft).toBeVisible();
+    for(const field of ['ownerId','spaceId'] as const){
+     ownerScope={...verifiedOwner,[field]:'other-synthetic-binding'};
+     await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+     await expect(page.getByRole('button',{name:'重新登录',exact:true})).toBeVisible();
+     await expect(draft).toBeHidden();
+     await expect(page).toHaveURL(destination);
+     ownerScope=verifiedOwner;
+     await page.getByRole('button',{name:'已完成登录，继续编辑'}).click();
+     await expect(draft).toBeVisible();
+     await expect(draft).toHaveValue('Synthetic unsent draft');
+    }
     unavailable=true;
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
     await expect(page.getByRole('heading',{name:'暂时无法核对登录状态'})).toBeVisible();
@@ -126,7 +154,7 @@ test('OPT-IN real login page and mounted expiry guard preserve device choice, ke
   });
   await t.test('existing device reopens directly; rolling renewal uses one explicitPOST and device revocation uses opaque ID',async()=>{
    const context=await browser!.newContext(),page=await context.newPage();await context.addCookies([{name:'fixture-ready',value:'1',url:origin}]);let refreshed=false,refreshPosts=0,revokeBody:unknown;
-   try{await page.route('**/api/platform/**',async route=>{const request=route.request(),path=new URL(request.url()).pathname;if(path.endsWith('/get-session')){if(request.method()==='POST'){refreshPosts++;assert.equal(request.postData(),'{}');refreshed=true;}return route.fulfill({json:active('rolling',Date.now()+60000,!refreshed)});}if(path==='/api/platform/status')return route.fulfill({json:{}});if(request.method()==='POST'){revokeBody=JSON.parse(request.postData()??'{}');return route.fulfill({json:{revoked:true,signedOut:false}});}return route.fulfill({json:{sessions:[{id:'fixture-other-session',current:false,createdAt:new Date().toISOString(),expiresAt:new Date(Date.now()+86400000).toISOString(),userAgent:'Synthetic browser',duration:{mode:'fixed',seconds:86400}}],truncated:false}});});
+   try{await page.route('**/api/platform/**',async route=>{const request=route.request(),path=new URL(request.url()).pathname;if(path.endsWith('/get-session')){if(request.method()==='POST'){refreshPosts++;assert.equal(request.postData(),'{}');refreshed=true;}return route.fulfill({json:active('rolling',Date.now()+60000,!refreshed)});}if(path==='/api/platform/status')return route.fulfill({json:verifiedOwner});if(request.method()==='POST'){revokeBody=JSON.parse(request.postData()??'{}');return route.fulfill({json:{revoked:true,signedOut:false}});}return route.fulfill({json:{sessions:[{id:'fixture-other-session',current:false,createdAt:new Date().toISOString(),expiresAt:new Date(Date.now()+86400000).toISOString(),userAgent:'Synthetic browser',duration:{mode:'fixed',seconds:86400}}],truncated:false}});});
     await page.goto(origin+'/login',{waitUntil:'domcontentloaded'});await expect(page).toHaveURL(origin+'/personal');await expect(page.getByRole('heading',{name:'合成本人空间'})).toBeVisible();assert.equal(refreshPosts,1);page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'撤销这次登录'}).click();await expect(page.getByText('已撤销该设备登录。')).toBeVisible();assert.deepEqual(revokeBody,{id:'fixture-other-session'});
    }finally{await context.close();}
   });
@@ -157,8 +185,8 @@ test('OPT-IN real login page and mounted expiry guard preserve device choice, ke
       if(failure==='offline')return route.abort('internetdisconnected');
      }
      const data:Record<string,unknown>={
-      '/api/platform/status':{scope:'isolated-synthetic-review'},
-      '/api/platform/personal/status':{...journalStatus,writable:true},
+      '/api/platform/status':verifiedOwner,
+      '/api/platform/personal/status':{...verifiedOwner,writable:true},
       '/api/platform/personal/journal/snapshot':{scope:'full-current-snapshot',items:[record],total:1,truncated:false,observedAt:'2026-11-12T16:00:00.000Z'},
       '/api/platform/personal/overview':{items:[]},
      };
@@ -244,8 +272,8 @@ test('OPT-IN real login page and mounted expiry guard preserve device choice, ke
     await expect(page).toHaveURL(journal);
     await login.close();
 
-    page.once('dialog',dialog=>dialog.accept());
-    await page.getByRole('button',{name:'取消',exact:true}).click();
+    await page.getByRole('button',{name:'关闭编辑',exact:true}).click();
+    await expect(draft).toBeHidden();
     await expect(page.getByText('北京时间 2026-11-13',{exact:true})).toBeVisible({timeout:30000});
     await page.getByRole('button',{name:'账号与更多操作',exact:true}).click();
     await page.getByRole('dialog',{name:'账号操作'}).getByRole('button',{name:'退出登录',exact:true}).click();

@@ -7,6 +7,7 @@ import {Button} from '../ui-review/ui/button';
 import {Dialog,DialogContent,DialogTitle,DialogDescription} from '../ui-review/ui/dialog';
 import type {FinanceDraft} from '../platform/domain';
 import type {FinanceBinding,FinanceSnapshot,PersonalFinanceEntry,PersonalFinanceStatus} from './contracts';
+import {AccountFlowDiagram} from './account-flow';
 import {RecordedFlowDiagram} from './recorded-flow';
 import {financeAmountMinor,financeKindLabels,formatFinanceAmount,summarizeFinance} from './domain';
 import {clearPersonalFinanceCommand,freezePersonalFinanceCommand,isRejectedPersonalFinanceCommand,keepPersonalFinanceCommand,PersonalFinanceClientError,readPersonalFinanceCommand,readPersonalFinanceHistory,readPersonalFinanceRecord,readPersonalFinanceSnapshot,readPersonalFinanceStatus,sendPersonalFinanceCommand,type PersonalFinanceCommand} from './client';
@@ -24,9 +25,14 @@ export function PersonalFinanceWorkbench({navigationGuard}:{navigationGuard?:{cu
  const [status,setStatus]=useState<PersonalFinanceStatus|null>(null),[snapshot,setSnapshot]=useState<{scope:string;value:FinanceSnapshot}|null>(null),[verified,setVerified]=useState(false);
  const [editor,setEditor]=useState<Editor|null>(null),[pending,setPending]=useState<PersonalFinanceCommand|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[rejectedKey,setRejectedKey]=useState<string|null>(null);
  const [search,setSearch]=useState(''),[kind,setKind]=useState('all'),[view,setView]=useState<'transactions'|'accounts'>('transactions'),[rowEstimate,setRowEstimate]=useState(52);
+ const [repaymentReview,setRepaymentReview]=useState<{scope:string;accountRef:string}|null>(null);
+ const repaymentButton=useRef<HTMLButtonElement>(null),repaymentHeading=useRef<HTMLHeadingElement>(null),repaymentFilter=useRef<HTMLSelectElement>(null);
+ const flowTrigger=useRef<HTMLButtonElement|null>(null);
+ const repaymentFocus=useRef<'filter'|'summary'|null>(null);
  const generation=useRef(0),saving=useRef(false),bindingRef=useRef<string|null>(null),editorRef=useRef(editor),pendingRef=useRef(pending);editorRef.current=editor;pendingRef.current=pending;
  const owner=status?.configured?{ownerId:status.ownerId,spaceId:status.spaceId}:null,scope=owner?scopeOf(owner):null;
  const shown=verified&&snapshot?.scope===scope?snapshot.value:null,shownEditor=verified&&editor?.scope===scope?editor:null,shownPending=verified&&pending&&scopeOf(pending.binding)===scope?pending:null;
+ const review=shown&&repaymentReview?.scope===scope?repaymentReview:null;
  const shownRejected=!!shownPending&&rejectedKey===shownPending.key;
  const writable=!!shown&&status?.configured===true&&status.writable,dirty=!!shownEditor&&fingerprint(shownEditor.fields,shownEditor.amount)!==shownEditor.initial,locked=busy||!!shownPending;
  function canLeave(){const current=editorRef.current;if(saving.current||pendingRef.current)return false;return!current||fingerprint(current.fields,current.amount)===current.initial||window.confirm('这条流水尚未保存，放弃本次输入？');}
@@ -34,9 +40,9 @@ export function PersonalFinanceWorkbench({navigationGuard}:{navigationGuard?:{cu
   const token=++generation.current;setVerified(false);setError('');
   try{
    const next=await readPersonalFinanceStatus(fetch);if(token!==generation.current)return;
-   if(!next.configured){setStatus(next);setSnapshot(null);setEditor(null);setPending(null);setRejectedKey(null);bindingRef.current=null;setVerified(true);return;}
+   if(!next.configured){setStatus(next);setSnapshot(null);setEditor(null);setPending(null);setRejectedKey(null);setRepaymentReview(null);bindingRef.current=null;setVerified(true);return;}
    const nextOwner={ownerId:next.ownerId,spaceId:next.spaceId},nextScope=scopeOf(nextOwner);
-   if(bindingRef.current&&bindingRef.current!==nextScope){setEditor(null);setPending(null);setRejectedKey(null);setNotice('私人空间已变化，已隐藏原空间内容。');}
+   if(bindingRef.current&&bindingRef.current!==nextScope){setEditor(null);setPending(null);setRejectedKey(null);setRepaymentReview(null);setNotice('私人空间已变化，已隐藏原空间内容。');}
    const value=await readPersonalFinanceSnapshot(fetch,nextOwner),after=await readPersonalFinanceStatus(fetch);
    if(!after.configured||scopeOf(after)!==nextScope)throw new PersonalFinanceClientError('私人空间已变化，请重新读取。',403);
    const retained=readPersonalFinanceCommand(sessionStorage,nextOwner);if(token!==generation.current)return;
@@ -50,11 +56,16 @@ export function PersonalFinanceWorkbench({navigationGuard}:{navigationGuard?:{cu
  },[]);
  useEffect(()=>{if(navigationGuard)navigationGuard.current=canLeave;const before=(event:BeforeUnloadEvent)=>{const current=editorRef.current;if(pendingRef.current||saving.current||current&&fingerprint(current.fields,current.amount)!==current.initial){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',before);return()=>{if(navigationGuard)navigationGuard.current=null;window.removeEventListener('beforeunload',before);};},[navigationGuard]);
  useEffect(()=>{if(typeof window.matchMedia!=='function')return;const media=window.matchMedia('(min-width:1024px) and (pointer:fine)'),update=()=>setRowEstimate(media.matches?40:52);update();media.addEventListener('change',update);return()=>media.removeEventListener('change',update);},[]);
- async function open(record:PersonalFinanceEntry|null){
+ useEffect(()=>{
+  const target=repaymentFocus.current==='filter'?repaymentFilter.current:
+   repaymentFocus.current==='summary'?(repaymentButton.current??repaymentHeading.current):null;
+  if(target){repaymentFocus.current=null;target.focus();}
+ },[review]);
+ async function open(record:PersonalFinanceEntry|null,trigger?:HTMLButtonElement){
   if(!owner||!shown||locked||!canLeave())return;setError('');setNotice('');const token=generation.current;
   if(!record){const fields=fresh();setEditor({scope:scope!,record:null,fields,amount:'',initial:fingerprint(fields,''),history:null});return;}
   setBusy(true);
-  try{const before=await readPersonalFinanceStatus(fetch);if(!before.configured||scopeOf(before)!==scope)throw new PersonalFinanceClientError('私人空间已变化。',403);const [current,history]=await Promise.all([readPersonalFinanceRecord(fetch,owner,record.id),readPersonalFinanceHistory(fetch,owner,record.id)]);const after=await readPersonalFinanceStatus(fetch);if(!after.configured||scopeOf(after)!==scope)throw new PersonalFinanceClientError('私人空间已变化。',403);if(token!==generation.current)return;const fields=structuredClone(current.fields),amount=formatFinanceAmount(fields.amountMinor);setEditor({scope:scope!,record:current,fields,amount,initial:fingerprint(fields,amount),history});}
+  try{const before=await readPersonalFinanceStatus(fetch);if(!before.configured||scopeOf(before)!==scope)throw new PersonalFinanceClientError('私人空间已变化。',403);const [current,history]=await Promise.all([readPersonalFinanceRecord(fetch,owner,record.id),readPersonalFinanceHistory(fetch,owner,record.id)]);const after=await readPersonalFinanceStatus(fetch);if(!after.configured||scopeOf(after)!==scope)throw new PersonalFinanceClientError('私人空间已变化。',403);if(token!==generation.current)return;const fields=structuredClone(current.fields),amount=formatFinanceAmount(fields.amountMinor);flowTrigger.current=trigger??null;setEditor({scope:scope!,record:current,fields,amount,initial:fingerprint(fields,amount),history});}
   catch(cause){if(token===generation.current)setError(message(cause));}finally{setBusy(false);}
  }
  function close(){if(busy)return;if(shownPending){setEditor(null);return;}if(canLeave())setEditor(null);}
@@ -81,8 +92,32 @@ export function PersonalFinanceWorkbench({navigationGuard}:{navigationGuard?:{cu
   try{const before=await readPersonalFinanceStatus(fetch);if(!before.configured||scopeOf(before)!==scope)throw new PersonalFinanceClientError('私人空间已变化。',403);const current=await readPersonalFinanceRecord(fetch,owner,shownPending.path.split('/').at(-1)!);const after=await readPersonalFinanceStatus(fetch);if(!after.configured||scopeOf(after)!==scope)throw new PersonalFinanceClientError('私人空间已变化。',403);if(token!==generation.current)return;clearPersonalFinanceCommand(sessionStorage,shownPending);const fields=structuredClone(shownPending.body.fields),amount=formatFinanceAmount(fields.amountMinor);setEditor({scope:scope!,record:current,fields,amount,initial:fingerprint(current.fields,formatFinanceAmount(current.fields.amountMinor)),history:null});setPending(null);setRejectedKey(null);setError('');setNotice('已读取最新版本并保留原输入，请核对后保存。');await refresh();}
   catch(cause){if(token===generation.current){setError(message(cause));setRejectedKey(isRejected(shownPending)?shownPending.key:null);}}finally{setBusy(false);}
  }
- const entries=useMemo(()=>shown?.entries.filter(entry=>(kind==='all'||entry.fields.kind===kind)&&(!search||(entry.fields.notes+'\n'+(entry.fields.category??'')+'\n'+(entry.fields.fromAccountRef??'')+'\n'+(entry.fields.toAccountRef??'')).normalize('NFKC').toLocaleLowerCase().includes(search.normalize('NFKC').toLocaleLowerCase())))??[],[shown,kind,search]);
- const summary=useMemo(()=>summarizeFinance(entries),[entries]);
+ const ledgerEntries=useMemo(()=>shown?.entries.filter(entry=>(kind==='all'||entry.fields.kind===kind)&&(!search||(entry.fields.notes+'\n'+(entry.fields.category??'')+'\n'+(entry.fields.fromAccountRef??'')+'\n'+(entry.fields.toAccountRef??'')).normalize('NFKC').toLocaleLowerCase().includes(search.normalize('NFKC').toLocaleLowerCase())))??[],[shown,kind,search]);
+ const summary=useMemo(()=>summarizeFinance(ledgerEntries),[ledgerEntries]);
+ const {repayments,repaymentAccounts}=useMemo(()=>{
+  const repayments=shown?.entries.filter(entry=>entry.fields.kind==='repayment')??[];
+  const accounts=new Set<string>();
+  for(const {fields:{fromAccountRef,toAccountRef}} of repayments){
+   if(fromAccountRef)accounts.add(fromAccountRef);
+   if(toAccountRef)accounts.add(toAccountRef);
+  }
+  return {repayments,repaymentAccounts:[...accounts].sort()};
+ },[shown]);
+ const entries=useMemo(()=>{
+  if(!review)return ledgerEntries;
+  if(!review.accountRef)return repayments;
+  return repayments.filter(({fields})=>fields.fromAccountRef===review.accountRef||fields.toAccountRef===review.accountRef);
+ },[review,ledgerEntries,repayments]);
+ function reviewRepayments(){
+  if(!scope)return;
+  if(review){repaymentFilter.current?.focus();return;}
+  repaymentFocus.current='filter';
+  setRepaymentReview({scope,accountRef:''});
+ }
+ function returnFromRepayments(){
+  repaymentFocus.current='summary';
+  setRepaymentReview(null);
+ }
  const columns=useMemo<ColumnDef<typeof dataGridFeatures,PersonalFinanceEntry>[]>(()=>[
   {id:'date',header:'日期',size:125,minSize:110,accessorFn:entry=>entry.fields.occurredOn},
   {id:'kind',header:'类型',size:90,minSize:80,accessorFn:entry=>financeKindLabels[entry.fields.kind]},
@@ -109,11 +144,15 @@ export function PersonalFinanceWorkbench({navigationGuard}:{navigationGuard?:{cu
       netExpense={BigInt(shown.summary.netExpenseMinor)} difference={BigInt(shown.summary.netRecordedIncomeMinor)}/>
     </> : <p className={s.muted}>暂无已记录流水可绘制。</p>}
    </section>
-   <section aria-label="账户间转账">
-    <h3>账户间转账</h3>
-    {shown.summary.byKind.transfer.count > 0
-     ? <p>已记录 {shown.summary.byKind.transfer.count} 笔 · 转出与转入各 CNY {formatFinanceAmount(shown.summary.byKind.transfer.totalMinor)} · 不计入收入或支出</p>
-     : <p className={s.muted}>已读取流水中暂无账户间转账。</p>}
+   <AccountFlowDiagram key={scope} snapshot={shown} locked={locked} onOpen={open}/>
+   <section aria-label="还款">
+    <h3 ref={repaymentHeading} tabIndex={-1}>还款</h3>
+    {shown.summary.byKind.repayment.count > 0
+     ? <p>已记录 {shown.summary.byKind.repayment.count} 笔 · 合计 CNY {formatFinanceAmount(shown.summary.byKind.repayment.totalMinor)}</p>
+     : <p className={s.muted}>已读取流水中暂无还款。</p>}
+    {repaymentAccounts.length>0&&<Button type="button" ref={repaymentButton} variant="outline"
+     className={s.repaymentAction} aria-expanded={!!review} aria-controls={review?'finance-repayment-review':undefined}
+     onClick={reviewRepayments}>查看还款流水</Button>}
    </section>
    <section aria-label="资产快照">
     <h3>资产快照</h3>
@@ -126,11 +165,25 @@ export function PersonalFinanceWorkbench({navigationGuard}:{navigationGuard?:{cu
     </dl>
    </section>
    <div className={s.summary} aria-label="已读取流水汇总">{(['expense','income','refund'] as const).map(type=><article key={type}><span>已记录{financeKindLabels[type]}</span><strong>¥ {formatFinanceAmount(summary.byKind[type].totalMinor)}</strong><small>{summary.byKind[type].count} 笔</small></article>)}</div>
-   <div className={s.coverage}><p>当前筛选净支出 <strong>¥ {formatFinanceAmount(summary.netExpenseMinor)}</strong> · 转账与还款不计入收支</p><p>个人录入 · 已读取 {shown.total} 条{shown.coverage.firstOccurredOn?` · ${shown.coverage.firstOccurredOn} 至 ${shown.coverage.lastOccurredOn}`:''} · 外部账本未连接 · 余额未知</p></div>
-   <div className={s.toolbar}><div className={s.tabs} aria-label="财务视图"><Button variant="ghost" aria-pressed={view==='transactions'} onClick={()=>setView('transactions')}>流水</Button><Button variant="ghost" aria-pressed={view==='accounts'} onClick={()=>setView('accounts')}>账户与分类</Button></div>{view==='transactions'&&<div className={s.filters}><label className={s.search}>搜索<input value={search} placeholder="摘要、分类或账户" onChange={event=>setSearch(event.target.value)}/></label><label>流水类型<select value={kind} onChange={event=>setKind(event.target.value)}><option value="all">全部类型</option>{Object.entries(financeKindLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label></div>}</div>
-   {view==='transactions'?<><p className={s.muted}>显示 {entries.length} 条流水 · 点击摘要查看、修改与核对历史</p>{shown.total===0?<div className={s.empty}><h3>还没有个人流水</h3><p>从今天的一笔真实收支开始，保存后即可在这里回读。</p><Button disabled={!writable||locked} onClick={()=>void open(null)}>记第一笔</Button></div>:<div className={s.table} data-personal-finance-grid="reui"><DataGridContainer><DataGrid table={table} recordCount={entries.length} i18n={{labels:{empty:'没有符合筛选条件的流水'}}} tableLayout={{width:'fixed',headerSticky:true,columnsResizable:true,cellSelection:false}}><DataGridTableVirtual height="100%" estimateSize={rowEstimate} overscan={8}/></DataGrid></DataGridContainer></div>}</>:<div className={s.referenceGrid}><section><h3>已使用的账户引用</h3><p className={s.muted}>仅来自已保存流水，未据此推算余额。</p>{shown.accounts.length?<ul>{shown.accounts.map(account=><li key={account.reference}><span>{account.reference}</span><span className={s.muted}>余额未知</span></li>)}</ul>:<p className={s.emptySmall}>尚未填写账户引用。</p>}</section><section><h3>已使用的分类</h3>{shown.categories.length?<ul>{shown.categories.map(category=><li key={category}><span>{category}</span><span className={s.muted}>{shown.entries.filter(entry=>entry.fields.category===category).length} 笔</span></li>)}</ul>:<p className={s.emptySmall}>尚未填写分类。</p>}</section></div>}
+   <div className={s.coverage}><p>{review?'原筛选净支出':'当前筛选净支出'} <strong>¥ {formatFinanceAmount(summary.netExpenseMinor)}</strong> · 转账与还款不计入收支</p><p>个人录入 · 已读取 {shown.total} 条{shown.coverage.firstOccurredOn?` · ${shown.coverage.firstOccurredOn} 至 ${shown.coverage.lastOccurredOn}`:''} · 外部账本未连接 · 余额未知</p></div>
+   {review?<div className={s.toolbar} id="finance-repayment-review">
+    <div className={`${s.filters} ${s.repaymentFilters}`}>
+     <label>还款账户引用<select ref={repaymentFilter} value={review.accountRef} onChange={event=>setRepaymentReview({...review,accountRef:event.target.value})}>
+      <option value="">全部还款账户</option>
+      {review.accountRef&&!repaymentAccounts.includes(review.accountRef)&&<option value={review.accountRef}>原账户已无还款流水</option>}
+      {repaymentAccounts.map(account=><option key={account} value={account}>{account}</option>)}
+     </select></label>
+    </div>
+    <Button type="button" variant="outline" onClick={returnFromRepayments}>返回原视图</Button>
+   </div>:<div className={s.toolbar}><div className={s.tabs} aria-label="财务视图"><Button variant="ghost" aria-pressed={view==='transactions'} onClick={()=>setView('transactions')}>流水</Button><Button variant="ghost" aria-pressed={view==='accounts'} onClick={()=>setView('accounts')}>账户与分类</Button></div>{view==='transactions'&&<div className={s.filters}><label className={s.search}>搜索<input value={search} placeholder="摘要、分类或账户" onChange={event=>setSearch(event.target.value)}/></label><label>流水类型<select value={kind} onChange={event=>setKind(event.target.value)}><option value="all">全部类型</option>{Object.entries(financeKindLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label></div>}</div>}
+   {review||view==='transactions'?<>
+    <p className={s.muted} role={review?'status':undefined}>显示 {entries.length} 条{review?'还款':''}流水 · 点击摘要查看、修改与核对历史</p>
+    {review&&entries.length===0?<p className={s.emptySmall}>当前账户暂无可回看的还款流水。</p>
+     :shown.total===0?<div className={s.empty}><h3>还没有个人流水</h3><p>从今天的一笔真实收支开始，保存后即可在这里回读。</p><Button disabled={!writable||locked} onClick={()=>void open(null)}>记第一笔</Button></div>
+     :<div key={review?'repayment':'ledger'} className={s.table} data-personal-finance-grid="reui"><DataGridContainer><DataGrid table={table} recordCount={entries.length} i18n={{labels:{empty:'没有符合筛选条件的流水'}}} tableLayout={{width:'fixed',headerSticky:true,columnsResizable:true,cellSelection:false}}><DataGridTableVirtual height="100%" estimateSize={rowEstimate} overscan={8}/></DataGrid></DataGridContainer></div>}
+   </>:<div className={s.referenceGrid}><section><h3>已使用的账户引用</h3><p className={s.muted}>仅来自已保存流水，未据此推算余额。</p>{shown.accounts.length?<ul>{shown.accounts.map(account=><li key={account.reference}><span>{account.reference}</span><span className={s.muted}>余额未知</span></li>)}</ul>:<p className={s.emptySmall}>尚未填写账户引用。</p>}</section><section><h3>已使用的分类</h3>{shown.categories.length?<ul>{shown.categories.map(category=><li key={category}><span>{category}</span><span className={s.muted}>{shown.entries.filter(entry=>entry.fields.category===category).length} 笔</span></li>)}</ul>:<p className={s.emptySmall}>尚未填写分类。</p>}</section></div>}
   </>}
-  <Dialog open={!!shownEditor} onOpenChange={open=>{if(!open)close();}}><DialogContent className={s.editor} showCloseButton={false} onEscapeKeyDown={event=>{if(busy)event.preventDefault();}} onPointerDownOutside={event=>{event.preventDefault();close();}} aria-describedby="finance-editor-description">
+  <Dialog open={!!shownEditor} onOpenChange={open=>{if(!open)close();}}><DialogContent className={s.editor} showCloseButton={false} onEscapeKeyDown={event=>{if(busy)event.preventDefault();}} onPointerDownOutside={event=>{event.preventDefault();close();}} onCloseAutoFocus={event=>{const trigger=flowTrigger.current;flowTrigger.current=null;if(trigger?.isConnected){event.preventDefault();trigger.focus();}else if(repaymentFilter.current){event.preventDefault();repaymentFilter.current.focus();}}} aria-describedby="finance-editor-description">
    <header><div><DialogTitle>{shownPending?shownRejected?'这笔流水未保存':'待确认的流水':shownEditor?.record?'流水详情':'记一笔'}</DialogTitle><DialogDescription id="finance-editor-description">明确金额与日期。保存后重新读取同一记录。</DialogDescription></div><Button variant="ghost" disabled={busy} onClick={close}>关闭</Button></header>
    {shownEditor&&fields&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={locked||!writable}>
     <div className={s.formRow}><label>流水类型<select value={fields.kind} onChange={event=>edit({kind:event.target.value as FinanceDraft['kind'],originalEntryId:null})}>{Object.entries(financeKindLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label><label>金额（元 · CNY）<input autoFocus required inputMode="decimal" value={shownEditor.amount} placeholder="0.00" onChange={event=>setEditor(current=>current?{...current,amount:event.target.value}:current)}/></label></div>

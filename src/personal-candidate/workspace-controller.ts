@@ -6,6 +6,9 @@ import type{PersonalType}from'./config.ts';
 import{workspaceData,type WorkspaceData,type WorkspaceTask}from'./workspace-data.ts';
 import type{PublicEntry}from'../platform/contracts.ts';
 import{validateId}from'../platform/domain.ts';
+import {taskWorkspaceOwnerRechecked} from './task-read-recovery.ts';
+import {batchStatusCommandMatches,isTaskStatusBatchCommand,taskStatusBatchCommandKey,taskStatusBatchStatus,
+ type BatchStatusOutcome,type BatchStatusTarget} from './task-status-batch.ts';
 export type WorkspaceState={status:'unknown'|'loading';message?:string}|{status:'error'|'forbidden';message:string}|{status:'ready';data:WorkspaceData};
 export type WorkspaceAccess={authenticated:boolean|null;writable:boolean|null;loginAllowed:boolean|null;allowedTypes?:readonly PersonalType[];displayName?:string|null;message?:string|null};
 export type ControllerSnapshot={singleTask?:{entry:PublicEntry;spaceId:string};state:WorkspaceState;access:WorkspaceAccess;pendingTaskIds:readonly string[];mutationError:string|null;uncertain:boolean;saving:boolean;undoDeadline:number|null};
@@ -19,22 +22,43 @@ function snapshotFailure(status:number,code:unknown):string|null{
  return null;
 }
 const workspaceReadTimeoutMs=10_000;
+const taskSnapshotTag=/^W\/"lifeos-task-v1-[A-Za-z0-9_-]{43}"$/;
+type TaskSnapshotMemory={day:string;etag:string;body:Record<string,unknown>};
 export class PersonalWorkspaceController{
  private value:ControllerSnapshot={state:{status:'unknown'},access:{authenticated:null,writable:null,loginAllowed:null},pendingTaskIds:[],mutationError:null,uncertain:false,saving:false,undoDeadline:null};
  private listeners=new Set<()=>void>();private generation=0;private binding:PersonalBinding|null=null;private entries:PublicEntry[]=[];private session:PersonalMutationSession|null=null;private unsubscribe?:()=>void;
  private planningReadbackRequired=false;private busy=false;private preflight:AbortController|null=null;
  private refreshRead:AbortController|null=null;
+ private taskSnapshot:TaskSnapshotMemory|null=null;
+ private linkedTaskId?:string;
  private undo:{id:string;revision:number;status:WorkspaceTask['status'];deadline:number}|null=null;
  private pending:{command:PersonalCommand;base:PublicEntry|null;generation:number;session:PersonalMutationSession;priorStatus?:WorkspaceTask['status']}|null=null;
  private options:{fetcher:PersonalFetch;origin:string;storage?:Pick<Storage,'getItem'|'setItem'|'removeItem'>;today:()=>string;key:()=>string;now?:()=>number;readTimeoutMs?:number;taskWorkspace?:boolean};
  constructor(options:PersonalWorkspaceController['options']){this.options=options;}
- getSnapshot=()=>this.value;subscribe=(listener:()=>void)=>{this.listeners.add(listener);return()=>{this.listeners.delete(listener);};};
+ getSnapshot=()=>this.value;
+ subscribe=(listener:()=>void)=>{
+  this.listeners.add(listener);
+  const browser=this.options.taskWorkspace&&typeof window!=='undefined'?window:null;
+  if(this.listeners.size===1)browser?.addEventListener(taskWorkspaceOwnerRechecked,this.recoverRead);
+  return()=>{
+   this.listeners.delete(listener);
+   if(this.listeners.size===0)browser?.removeEventListener(taskWorkspaceOwnerRechecked,this.recoverRead);
+  };
+ };
+ private recoverRead=()=>{
+  const {state,saving,uncertain}=this.value;
+  if(saving||uncertain||state.status==='forbidden')return;
+  void this.refresh(this.linkedTaskId);
+ };
  private emit(patch:Partial<ControllerSnapshot>){this.value={...this.value,...patch};this.listeners.forEach(f=>f());}
  private clear(){this.preflight?.abort();this.preflight=null;this.clearUndo();this.pending=null;this.busy=false;this.binding=null;this.entries=[];this.unsubscribe?.();this.unsubscribe=undefined;this.session?.invalidateBinding();this.session=null;this.emit({singleTask:undefined,pendingTaskIds:[],mutationError:null,uncertain:false,saving:false});}
- suspend(){++this.generation;this.refreshRead?.abort();this.clear();this.emit({state:{status:'unknown'},access:{authenticated:null,writable:null,loginAllowed:null},pendingTaskIds:[],mutationError:null,uncertain:false,saving:false});}
- private async json(path:string,signal?:AbortSignal){
+ suspend(){this.taskSnapshot=null;this.suspendForBackground();}
+ // Backgrounding conceals all actionable data. The held read can only be displayed after server revalidation.
+ suspendForBackground(){++this.generation;this.refreshRead?.abort();this.clear();this.emit({state:{status:'unknown'},access:{authenticated:null,writable:null,loginAllowed:null},pendingTaskIds:[],mutationError:null,uncertain:false,saving:false});}
+ private async json(path:string,signal?:AbortSignal,etag?:string){
   const read=async()=>{
-   const response=await this.options.fetcher(path,{credentials:'same-origin',cache:'no-store',...(signal?{signal}:{})});
+   const response=await this.options.fetcher(path,{credentials:'same-origin',cache:'no-store',...(signal?{signal}:{}),...(etag?{headers:{'If-None-Match':etag}}:{})});
+   if(response.status===304)return{response,body:null};
    const body:unknown=await response.json().catch(error=>{if(response.ok)throw error;return null;});
    return{response,body};
   };
@@ -45,6 +69,7 @@ export class PersonalWorkspaceController{
  }
  async refresh(linkedTaskId?:string){
   if(this.value.saving)return;
+  this.linkedTaskId=linkedTaskId;
   this.clearUndo();this.pending=null;const token=++this.generation;this.entries=[];
   this.refreshRead?.abort();
   const read=new AbortController();
@@ -61,6 +86,7 @@ export class PersonalWorkspaceController{
    if(token===this.generation)this.emit({access:{...this.value.access,loginAllowed}});
   });
   const unavailable=(message:string,status?:number)=>{
+   this.taskSnapshot=null;
    this.clear();
    this.emit({state:{status:status===401||status===403?'forbidden':'error',message},
     access:{authenticated:status===401||status===403?false:null,writable:false,loginAllowed:this.value.access.loginAllowed}});
@@ -69,16 +95,25 @@ export class PersonalWorkspaceController{
   try{
    const taskWorkspace=this.options.taskWorkspace===true;
    const requestedDay=taskWorkspace?this.options.today():null;
-   const bundled=requestedDay!==null?await this.json('/api/platform/personal/todo/workspace-snapshot?today='+encodeURIComponent(requestedDay)+'&include=access',read.signal):undefined;
+   const remembered=this.taskSnapshot?.day===requestedDay?this.taskSnapshot:null;
+   const bundled=requestedDay!==null?await this.json('/api/platform/personal/todo/workspace-snapshot?today='+encodeURIComponent(requestedDay)+'&include=access',read.signal,remembered?.etag):undefined;
    if(token!==this.generation)return;
+   const revalidated=bundled?.response.status===304;
+   const etag=bundled?.response.headers.get('etag');
+   const observedAt=revalidated?bundled.response.headers.get('x-lifeos-snapshot-observed-at'):null;
+   let bundledBody=bundled?.body;
+   if(revalidated){
+    if(!remembered||etag!==remembered.etag||!observedAt||!Number.isFinite(Date.parse(observedAt)))throw Error('Unverified task snapshot');
+    bundledBody={...remembered.body,observedAt};
+   }
    const recoverable=bundled?snapshotFailure(bundled.response.status,errorCode(bundled.body)):null;
    if(recoverable&&!linkedTaskId){unavailable(recoverable);return;}
    // The linked-record recovery needs a fresh binding when the complete list could not be read.
    const {response,body:status}=!bundled||recoverable
     ?await this.json('/api/platform/personal/status',read.signal)
-    :bundled.response.ok?{response:bundled.response,body:obj(bundled.body)?bundled.body.access:null}:bundled;
+    :bundled.response.ok||revalidated?{response:bundled.response,body:obj(bundledBody)?bundledBody.access:null}:bundled;
    if(token!==this.generation)return;
-   if(!response.ok){
+   if(!response.ok&&!revalidated){
     const code=errorCode(status);
     if(bundled&&code==='PERSONAL_TYPE_DENIED'){unavailable('当前访问范围未确认包含待办。');return;}
     unavailable(response.status===401?'请登录本人账号。':response.status===403?'当前账号没有访问本人空间的权限。':
@@ -107,7 +142,7 @@ export class PersonalWorkspaceController{
    const today=requestedDay??this.options.today();
    const v=bundled??await this.json('/api/platform/personal/overview?today='+encodeURIComponent(today),read.signal);
    if(token!==this.generation)return;
-   if(!v.response.ok){
+   if(!v.response.ok&&!revalidated){
     const message=snapshotFailure(v.response.status,errorCode(v.body));
     if(message){
      unavailable(message);
@@ -117,7 +152,9 @@ export class PersonalWorkspaceController{
     unavailable(v.response.status===401?'登录已失效，请重新登录。':v.response.status===403?'当前账号没有读取待办的权限。':failure,v.response.status);return;
    }
    failure='待办快照未能核验，请重新读取。';
-   const checked=workspaceData(v.body,next.spaceId,today,taskWorkspace?'task-workspace-current-snapshot':'full-current-snapshot');
+   const body=bundled?bundledBody:v.body;
+   const checked=workspaceData(body,next.spaceId,today,taskWorkspace?'task-workspace-current-snapshot':'full-current-snapshot');
+   this.taskSnapshot=requestedDay!==null&&etag&&taskSnapshotTag.test(etag)&&obj(body)?{day:requestedDay,etag,body}:null;
    this.entries=checked.entries;this.planningReadbackRequired=false;this.emit({state:{status:'ready',data:checked.data}});
   }catch{if(token===this.generation)unavailable(timedOut?'本人空间读取超时，请重试。':failure);}
   finally{
@@ -175,7 +212,10 @@ export class PersonalWorkspaceController{
   const baseline=context.base??current;
   if(baseline&&(saved.kind!==baseline.kind||canonical(saved.source)!==canonical(baseline.source)))throw Error('保存回执的来源或版本不符，请重新读取核对。');
   let observed=saved;
-  if(command.id&&'status'in saved.draft&&planningKeys.some(key=>Object.hasOwn(saved.draft,key)||baseline&&Object.hasOwn(baseline.draft,key))){
+  if(isTaskStatusBatchCommand(command)){
+   if(!state.observed)throw Error('批量待办回读未确认。');
+   observed=state.observed;
+  }else if(command.id&&'status'in saved.draft&&planningKeys.some(key=>Object.hasOwn(saved.draft,key)||baseline&&Object.hasOwn(baseline.draft,key))){
    this.planningReadbackRequired=true;
    try{
     const result=await this.json('/api/platform/personal/todo/'+saved.id,this.preflight?.signal);
@@ -192,7 +232,8 @@ export class PersonalWorkspaceController{
   // Confirming an original operation is independent of installing its old revision.
   // A newer authoritative snapshot stays intact even after the original key resolves.
   if(current&&current.revision>saved.revision||command.id&&!current){this.pending=null;return clonePersonalJSON(saved);}
-  const already=current&&canonical(current)===canonical(observed);
+  const already=current&&(canonical(current)===canonical(observed)||
+   isTaskStatusBatchCommand(command)&&canonical(current)===canonical(saved));
   if(current&&!already&&(!command.id||current.revision!==command.body.expectedRevision))throw Error('本地版本或内容已变化，请重新读取核对。');
   const entries=this.entries.map(e=>e.id===saved.id?clonePersonalJSON(observed):e);if(!current)entries.push(clonePersonalJSON(observed));
   const data=this.value.state.data,checked=workspaceData({items:entries,total:entries.length,scope:'full-current-snapshot',truncated:false,today:data.today,observedAt:data.asOf},this.binding.spaceId,data.today);
@@ -207,6 +248,54 @@ export class PersonalWorkspaceController{
   const fields=command.body.fields;
   if(!('title'in fields)||!('notes'in fields))return null;
   return this.save(null,{title:fields.title,text:fields.notes,date:'',status:'open'},undefined,command);
+ }
+ describeBatchStatus(task:Pick<WorkspaceTask,'id'|'revision'>):BatchStatusTarget|null{
+  const entry=this.getTaskEntry(task);
+  if(!entry||!this.value.access.writable||!('status'in entry.draft)||entry.draft.status===taskStatusBatchStatus)return null;
+  return {id:entry.id,sourceId:entry.source.id,revision:entry.revision,title:entry.draft.title};
+ }
+ prepareBatchStatus(target:BatchStatusTarget):PersonalCommand|null{
+  const entry=this.getTaskEntry(target),binding=this.binding;
+  if(!entry||!binding||entry.source.id!==target.sourceId||!this.describeBatchStatus(target))return null;
+  return this.batchStatusCommand(entry,binding,taskStatusBatchCommandKey(this.options.key()));
+ }
+ private batchStatusCommand(entry:PublicEntry,binding:PersonalBinding,key:string){
+  const fields=editorFromEntry(entry,binding.spaceId).fields;
+  return makePersonalCommand(binding,'todo',entry.id,todoDraftFromEditor({...fields,status:taskStatusBatchStatus}),key,true,entry.revision);
+ }
+ hasPendingBatchStatus():boolean{
+  const pending=this.session?.getSnapshot().pending;
+  return !!pending&&isTaskStatusBatchCommand(pending);
+ }
+ async saveBatchStatus(target:BatchStatusTarget,command:PersonalCommand,recovery:boolean):Promise<BatchStatusOutcome>{
+  const binding=this.binding,session=this.session;
+  if(!binding||!session||!this.options.storage||this.busy||this.planningReadbackRequired||this.value.state.status!=='ready'||
+   !this.value.access.writable||!this.value.access.allowedTypes?.includes('todo')||!batchStatusCommandMatches(command,target,binding))return 'unknown';
+  const {pending,phase}=session.getSnapshot();
+  if(phase==='saving'||(phase==='uncertain'&&(!recovery||!pending||canonical(pending)!==canonical(command))))return 'unknown';
+  const entry=this.entries.find(entry=>entry.id===target.id&&entry.kind==='todo');
+  if(!entry||entry.source.id!==target.sourceId||entry.revision<target.revision||(!recovery&&entry.revision!==target.revision)||
+   (entry.revision===target.revision&&canonical(this.batchStatusCommand(entry,binding,command.key))!==canonical(command)))
+   return phase==='uncertain'?'unknown':'conflict';
+  this.busy=true;this.clearUndo();this.emit({saving:true,pendingTaskIds:[target.id],mutationError:null});
+  const token=this.generation,preflight=new AbortController();this.preflight=preflight;
+  try{
+   const check=await this.json('/api/platform/personal/status',preflight.signal);
+   if(token!==this.generation||session!==this.session)return 'unknown';
+   if(!check.response.ok||!obj(check.body)||check.body.scope!=='personal-manual-candidate'||check.body.ownerId!==binding.ownerId||
+    check.body.spaceId!==binding.spaceId||check.body.storageVerified!==true||check.body.writable!==true||
+    !Array.isArray(check.body.allowedTypes)||!check.body.allowedTypes.includes('todo')){this.suspend();return 'unknown';}
+   const context={command,base:entry,generation:token,session};this.pending=context;
+   if(phase==='uncertain')await session.retry(true);else await session.submit(command,true);
+   if(token!==this.generation||session!==this.session)return 'unknown';
+   const result=session.getSnapshot();
+   if(result.phase==='rejected')return 'conflict';
+   return await this.applyReceipt(context)?'verified':'unknown';
+  }catch{return 'unknown';}
+  finally{
+   if(this.preflight===preflight)this.preflight=null;
+   if(session===this.session&&token===this.generation){this.busy=false;this.readMutation();}
+  }
  }
  async saveTask(task:Pick<WorkspaceTask,'id'|'revision'>|null,fields:PersonalEditorFields):Promise<PublicEntry|null>{
   const entry=task?this.getTaskEntry(task):null,previous=entry&&this.binding?editorFromEntry(entry,this.binding.spaceId).fields:null;
@@ -240,7 +329,7 @@ export class PersonalWorkspaceController{
  }
  async retry(verifyReadback=false):Promise<PublicEntry|null>{
   const session=this.session;if(!session||!this.binding||this.value.state.status!=='ready'||this.value.saving||this.busy)return null;
-  const command=session.getSnapshot().pending;if(!command)return null;
+  const command=session.getSnapshot().pending;if(!command||isTaskStatusBatchCommand(command))return null;
   const current=command.id?this.entries.find(e=>e.id===command.id)??null:null;
   const context=this.pending?{...this.pending,generation:this.generation}:{command,base:current,generation:this.generation,session};
   // Retry preserves the original command and key; it never creates a second mutation.

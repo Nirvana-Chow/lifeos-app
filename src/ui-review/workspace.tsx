@@ -66,6 +66,7 @@ import {WorkspaceLayoutSettings, WorkspaceLayoutToggle} from "../workbench/works
 import {CategoryGrid} from "./category-grid";
 import {CollapseSidebarIcon,ExpandSidebarIcon,OpenNavigationIcon,SearchNavigationIcon,SettingsNavigationIcon,TodoNavigationIcon} from '../workbench/navigation-icons';
 import {useOwnerModules,OwnerModuleLinks} from './owner-module-navigation';
+import {WebAssistantHeaderButton} from '../web-assistant/web-assistant';
 import {PersonalSearchDialogTrigger} from '../personal-search/dialog';
 import {OwnerReleaseNotice} from './owner-release-notice';
 import {LogoutButton,useOwnerPageVerification} from '../personal-candidate/privacy';
@@ -934,6 +935,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
         </Button>
         {moduleSwitch()}
         <div className="lo-header-actions">
+          <WebAssistantHeaderButton />
           {props.desktopNavigation && <WorkspaceLayoutToggle className={`lo-icon-button ${workspaceStyles.layoutToggle}`}/>}
           <Button variant="ghost" size="icon" className="lo-icon-button" aria-label="打开设置" title="设置"
             data-workspace-nav onClick={()=>openSettings()}><SettingsNavigationIcon/></Button>
@@ -1045,7 +1047,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
             </nav>}
           {page === "overview" && state.status !== "ready" && <DataState state={state} onRefresh={onRefresh}/>}
           {page === "overview" && <DailyOverview
-            key={verifiedPrivateScope??'overview-unverified'} scope={verifiedPrivateScope??null}
+            key={verifiedPrivateScope??retainedPrivateScope??'overview-unverified'} scope={verifiedPrivateScope??null}
             state={state} showTasks={showPrivateRequirements}
             scheduleHref={ownerModules.scope===verifiedPrivateScope ? ownerModules.links.find(link=>link.id==='calendar')?.href : undefined}
             journalHref={ownerModules.scope===verifiedPrivateScope ? ownerModules.links.find(link=>link.id==='journal')?.href : undefined}
@@ -1071,6 +1073,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
                   <Search size={17} />
                   <Input
                     aria-label="搜索待办"
+                    data-task-detail-focus-fallback
                     placeholder="搜索待办"
                     value={filter.query}
                     onChange={(event) =>

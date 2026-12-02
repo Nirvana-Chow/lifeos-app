@@ -26,7 +26,11 @@ export function mountActivity(root, mapping, { fixtures, isolated = false, serve
     diary: recordedSource('diary'),
     development: { coverage: new Map(developmentEntries.map(entry => [localDay(entry.when), 'observed'])), entries: developmentEntries },
   } : fixtures;
-  let period = selection?.period ?? 'quarter';
+  const activityLocation = mapped && !isolated && window.location.pathname === '/personal/activity'
+    ? new URL(window.location.href) : null;
+  const returnRecord = activityLocation?.searchParams.get('sourceRecord');
+  const returnPeriod = returnRecord && activityLocation.searchParams.get('period');
+  let period = returnPeriod && Object.hasOwn(periodLabels, returnPeriod) ? returnPeriod : selection?.period ?? 'quarter';
   let calendar = null;
   const chartBody = root.querySelector('#chart-body');
   const calendarFooter = root.querySelector('#calendar-footer');
@@ -224,7 +228,23 @@ export function mountActivity(root, mapping, { fixtures, isolated = false, serve
         }
         entry.append(evidence);
       } else {
-        entry.prepend(element('span', recordSources[record.source], 'badge source-badge'));
+        const sourceLabel = recordSources[record.source];
+        if (activityLocation && record.sourceHref) {
+          const revisionLabel = sourceLabel + ' · 修订 ' + record.revision;
+          const source = element('a', revisionLabel, 'badge source-badge source-revision');
+          source.href = record.sourceHref + '&period=' + period;
+          source.dataset.sourceRecord = record.id;
+          source.setAttribute('aria-label', '查看来源 · ' + revisionLabel + ' · ' + record.title);
+          source.addEventListener('click', event => {
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            const back = new URL('/personal/activity', window.location.origin);
+            back.search = new URLSearchParams({ date: selected, period, sourceRecord: record.id });
+            window.history.replaceState(window.history.state, '', back);
+          });
+          entry.prepend(source);
+        } else {
+          entry.prepend(element('span', sourceLabel, 'badge source-badge'));
+        }
         if (!mapped) entry.append(element('p', record.text, 'record-body'));
         if (mapped) {
           const original = element('a', record.source === 'memos' ? '打开随手记原记录' : '打开日记原记录', 'original-record');
@@ -347,5 +367,14 @@ export function mountActivity(root, mapping, { fixtures, isolated = false, serve
       : mapping.state === 'unauthorized' ? '当前未获授权读取日记。' : '日记来源暂时无法核对。';
   }
   setPeriod(period, selected);
+  if (returnRecord) {
+    const source = [...detail.querySelectorAll('[data-source-record]')].find(link => link.dataset.sourceRecord === returnRecord);
+    const target = source ?? jump;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    activityLocation.searchParams.delete('sourceRecord');
+    activityLocation.searchParams.delete('period');
+    window.history.replaceState(window.history.state, '', activityLocation);
+  }
   renderGuide();
 }

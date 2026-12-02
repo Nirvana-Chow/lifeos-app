@@ -55,24 +55,31 @@ test('MediaFields keeps inert manual source references when a work kind changes'
  const changed=changeKind(value,'film');assert.deepEqual(changed.external,value.external);assert.doesNotThrow(()=>domain.validateMediaPersonal(changed));
 });
 
-test('legacy media forms omit unavailable writes while existing manual interests retain their original fields',()=>{
- const legacy=domain.emptyMediaPersonal('book');
- const form=MediaFields({value:legacy,onChange:()=>assert.fail('new kinds must not be writable'),options:{}});
- const selector=findSelect(form,'mediaKind');
- assert.ok(selector);
- const optionValues=(control:React.ReactElement<any>)=>React.Children.toArray(control.props.children)
-  .map(node=>React.isValidElement<{value:string}>(node)?node.props.value:undefined);
- assert.deepEqual(optionValues(selector),['book','film','series']);
+test('manual interest editors expose only the manual provider and preserve inert links between kinds',()=>{
+ const source={provider:'manual',id:'owner-note',url:'https://example.invalid/reference'} as const;
  for(const kind of ['music','photography'] as const){
-  selector.props.onChange({target:{value:kind}});
-  const external={provider:'manual',id:'owner-note',url:'https://example.invalid/reference'} as const;
-  const value={...domain.emptyMediaPersonal(kind),external};
-  const existing=MediaFields({value,onChange:()=>assert.fail('read-only interest must not change'),options:{}});
-  assert.equal(existing.props.disabled,true);
-  const existingKind=findSelect(existing,'mediaKind'),provider=findSelect(existing,'mediaProvider');
-  assert.ok(existingKind&&provider);
-  assert.deepEqual(optionValues(existingKind),[kind]);
-  assert.deepEqual(optionValues(provider),['manual']);
-  assert.deepEqual(domain.validateMediaPersonal(value).external,external);
+  const draft=changeKind({...domain.emptyMediaPersonal('book'),external:source},kind);
+  const tree=MediaFields({value:draft,onChange:()=>{},options:{}});
+  const provider=findSelect(tree,'mediaProvider');
+  assert.ok(provider);
+  assert.deepEqual(React.Children.toArray(provider.props.children).map(node=>React.isValidElement<{value:string}>(node)?node.props.value:undefined),['manual']);
+  assert.equal(domain.validateMediaPersonal(draft).external.url,source.url);
+  const platform={...domain.emptyMediaPersonal('film'),external:{provider:'tmdb',id:'1',url:'https://www.themoviedb.org/movie/1'}} as const;
+  const changed=changeKind({...platform},kind);
+  assert.deepEqual(changed.external,{provider:'manual',id:null,url:null});
+  assert.doesNotThrow(()=>domain.validateMediaPersonal(changed));
+ }
+});
+
+test('saved music and photography lock only the kind selector',()=>{
+ for(const kind of ['music','photography'] as const){
+  const value=domain.emptyMediaPersonal(kind);
+  const form=MediaFields({value,options:{},lockKind:true,onChange:()=>assert.fail('locked kind must not change')});
+  const selector=findSelect(form,'mediaKind'),state=findSelect(form,'mediaState');
+  assert.ok(selector&&state);
+  assert.equal(selector.props.disabled,true);
+  assert.equal(form.props.disabled,false);
+  assert.equal(state.props.disabled,undefined);
+  selector.props.onChange({target:{value:'film'}});
  }
 });

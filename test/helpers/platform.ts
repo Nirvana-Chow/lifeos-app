@@ -3,6 +3,7 @@ import {windowKey,compareWindowKeys} from '../../src/platform/window-domain.ts';
 import type {PlatformRepository,Transaction,StoredEntry,Receipt} from '../../src/platform/contracts.ts';
 /** Test storage/identity ports only; no validation, ownership, revisions or dedupe business rules. */
 export class MemoryPort implements PlatformRepository {
+ readRecipeSelectionSnapshot?:(owner:string,spaceId:string)=>Promise<StoredEntry[]>;
  readCurrentSnapshot?:PlatformRepository['readCurrentSnapshot'];
  rows=new Map<string,StoredEntry>();receipts=new Map<string,Receipt>();events:unknown[]=[];historyRows:StoredEntry[]=[];fail=false;reads=0;
  private tail:Promise<unknown>=Promise.resolve();

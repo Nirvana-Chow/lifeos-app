@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {beijingJournalDate,projectJournalHistory,journalRecordHref,readJournalHistory,readJournalOriginal} from '../src/personal-journal/history.ts';
+import {beijingJournalDate,projectJournalHistory,journalRecordHref,readJournalHistory,readJournalOriginal,rereadJournalTags} from '../src/personal-journal/history.ts';
 import {journalFixture,journalStatus,journalWithTopic,topicFixture} from './helpers/journal-history.ts';
 
 test('history today uses the server instant in Beijing across midnight, independent of client timezone',()=>{
@@ -81,4 +81,37 @@ test('only an exact, current owner topic pin classifies a record as a memo',asyn
  assert.equal(unchecked.sources.memos.rows.length,0);
  assert.equal(unchecked.sources.diary.rows.length,0);
  assert.equal(unchecked.sources.unclassified.length,4);
+});
+
+test('tag browsing groups current saved references across journal and memos, without guessing names',async()=>{
+ const memoMarker=topicFixture(101,'思考'),shared=topicFixture(102,'读书'),other=topicFixture(103,'读书');
+ const memo=journalWithTopic(journalFixture(1,'2025-11-13'),memoMarker,shared);
+ const diary=journalWithTopic(journalFixture(2,'2026-11-13'),shared);
+ const separate=journalWithTopic(journalFixture(3,null),other);
+ const stale=journalWithTopic(journalFixture(4,'2026-11-13'),{...shared,revision:2});
+ const items=[memo,diary,separate,stale],topics=[memoMarker,shared,other];
+ const snapshot=(rows:unknown[])=>({scope:'full-current-snapshot',items:rows,total:rows.length,truncated:false,observedAt:'2026-11-12T16:00:00.000Z'});
+ const routes={[root+'status']:{...journalStatus,allowedTypes:['journal','topic']},[root+'journal/snapshot']:snapshot(items),[root+'topic/snapshot']:snapshot(topics)};
+ const found=await readJournalHistory(fetcher(routes));
+ const tags=new Map(found.tagGroups?.map(({id,title,rows})=>[id,{title,records:rows.map(row=>row.id).sort()}]));
+ assert.deepEqual(tags.get(shared.id),{title:'读书',records:[memo.id,diary.id].sort()});
+ assert.deepEqual(tags.get(other.id),{title:'读书',records:[separate.id]});
+ assert.ok(![...tags.values()].some(tag=>tag.records.includes(stale.id)));
+ let statusReads=0;
+ const denied=await readJournalHistory(async input=>String(input)===root+'status'&&++statusReads===2
+  ?Response.json(journalStatus):fetcher(routes)(input));
+ assert.equal(denied.tagGroups,null);
+ const unchecked=await readJournalHistory(fetcher({...routes,[root+'topic/snapshot']:{...snapshot(topics),truncated:true}}));
+ assert.equal(unchecked.tagGroups,null);
+ const changed={...shared,revision:2};
+ const refreshed=await rereadJournalTags(fetcher({...routes,[root+'topic/snapshot']:snapshot([memoMarker,changed,other])}),found.binding,found.tagGroups!);
+ assert.deepEqual(refreshed?.map(tag=>tag.id).sort(),[memoMarker.id,other.id]);
+ const originalReads:string[]=[];
+ const oldTag=found.tagGroups!.find(tag=>tag.id===shared.id)!;
+ const originalRoute=fetcher({...routes,[root+'topic/'+shared.id]:{entry:changed}});
+ await assert.rejects(readJournalOriginal(async path=>{
+  originalReads.push(String(path));
+  return originalRoute(path);
+ },diary.id,found.binding,undefined,{topic:oldTag}),/标签已变化/);
+ assert.deepEqual(originalReads,[root+'status',root+'topic/'+shared.id]);
 });

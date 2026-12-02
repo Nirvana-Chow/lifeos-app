@@ -12,10 +12,10 @@ export const metadata=lifeOSInstallMetadata;
 export default async function Layout({children}: {children: ReactNode}) {
   const capability = await readPlatformLoginCapability();
   const principal=await readPlatformPagePrincipal(await headers()).catch(()=>null);
-  const content=principal?<PersistentPersonalWorkspace>{children}</PersistentPersonalWorkspace>:children;
+  const content=principal?<PersistentPersonalWorkspace ownerId={principal.userId}>{children}</PersistentPersonalWorkspace>:children;
   return <>
     <script dangerouslySetInnerHTML={{__html: workspaceLayoutInitializationScript}}/>
     <WorkspaceViewport/>
-    {capability.sessionDuration||capability.mode==='personal'?<DeviceSessionGuard capability={capability}>{content}</DeviceSessionGuard>:content}
+    {capability.sessionDuration||capability.mode==='personal'?<DeviceSessionGuard capability={capability} mountedOwnerId={principal?.userId}>{content}</DeviceSessionGuard>:content}
   </>;
 }

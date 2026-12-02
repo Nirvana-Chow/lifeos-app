@@ -2,6 +2,7 @@
 import {createContext,useContext,useEffect,useRef,useState,type ReactNode} from 'react';
 import {checkOwnerPageAccess} from '../session-duration/client';
 import {flushSync} from 'react-dom';
+import {taskWorkspaceOwnerRechecked} from './task-read-recovery';
 export const OwnerPageVerification=createContext<boolean|null>(null);
 export const OwnerSessionRecheck=createContext<(()=>void)|null>(null);
 export function useOwnerPageVerification(){return useContext(OwnerPageVerification);}
@@ -17,31 +18,53 @@ function StandalonePrivacyBoundary({children}:{children:ReactNode}){
  const[phase,setPhase]=useState<'active'|'checking'|'unavailable'>('active');
  const retry=useRef<(()=>void)|null>(null);
  useEffect(()=>{
-  let alive=true,generation=0;
+  let alive=true,generation=0,checkedThisResume=false;
+  let ownerRead:AbortController|null=null;
+  const abortOwnerRead=()=>{
+   ownerRead?.abort();
+   ownerRead=null;
+  };
   const hide=()=>{
    generation++;
+   checkedThisResume=false;
+   abortOwnerRead();
    setPhase('checking');
    document.documentElement.style.visibility='hidden';
   };
-  const check=async()=>{
-   if(document.visibilityState==='hidden')return;
-   const token=++generation;
+  const check=async(trigger:'resume'|'requested'|'manual')=>{
+   // Browsers can report both visibilitychange and pageshow for one return.
+   if(document.visibilityState==='hidden'||(trigger==='resume'&&checkedThisResume))return;
+   if(ownerRead){
+    if(trigger!=='requested')return;
+    abortOwnerRead();
+   }
+   checkedThisResume=true;
+   const taskPage=trigger==='manual'&&window.location.pathname==='/personal'?window.location.href:null;
+   const token=++generation,read=new AbortController();
+   ownerRead=read;
    setPhase('checking');
-   const result=await checkOwnerPageAccess(fetch);
+   const result=await checkOwnerPageAccess((input,init)=>fetch(input,{
+    ...init,signal:init?.signal?AbortSignal.any([init.signal,read.signal]):read.signal,
+   }));
    if(!alive||token!==generation)return;
+   ownerRead=null;
    if(result==='locked'){window.location.replace('/login');return;}
    if(result==='unavailable'){setPhase('unavailable');return;}
+   if(taskPage===window.location.href)window.dispatchEvent(new Event(taskWorkspaceOwnerRechecked));
    document.documentElement.style.visibility='';
    setPhase('active');
   };
-  const pageShow=()=>void check();
-  const visibility=()=>{if(document.visibilityState==='hidden')hide();else pageShow();};
-  retry.current=pageShow;
+  // The record editor dispatches a plain Event to request a new check after
+  // authorization failures. Native PageTransitionEvents mark a resume.
+  const pageShow=(event?:Event)=>void check(event&& !('persisted' in event)?'requested':'resume');
+  const visibility=()=>{if(document.visibilityState==='hidden')hide();else void check('resume');};
+  retry.current=()=>void check('manual');
   window.addEventListener('pagehide',hide);
   window.addEventListener('pageshow',pageShow);
   document.addEventListener('visibilitychange',visibility);
   return()=>{
    alive=false;
+   abortOwnerRead();
    retry.current=null;
    window.removeEventListener('pagehide',hide);
    window.removeEventListener('pageshow',pageShow);

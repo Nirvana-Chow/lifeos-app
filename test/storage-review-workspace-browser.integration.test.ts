@@ -89,9 +89,9 @@ test('OPT-IN authoritative storage route in the personal workspace preserves she
    if(path==='/api/platform/auth/get-session')return route.fulfill({json:{
     user:{id:ownerId},session:{mfaVerified,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+600000).toISOString()},
    }});
-   if(path==='/api/platform/status')return route.fulfill({status:denied?401:200,json:{}});
    if(path.endsWith('/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
    const access={scope:'personal-manual-candidate',ownerId,spaceId:currentSpace,storageVerified:true,writable:true,allowedTypes:['todo']};
+   if(path==='/api/platform/status')return route.fulfill({status:denied?401:200,json:access});
    if(path.endsWith('/status'))return route.fulfill({
     status:denied?401:unavailable?503:200,json:{...access,storageReviewEnabled:true},
    });
@@ -233,13 +233,21 @@ test('OPT-IN authoritative storage route in the personal workspace preserves she
    await expect(note).toBeHidden();
    unavailable=false;alternate=true;currentSpace='storage-synthetic-other-space';
    await page.getByRole('button',{name:'重新核对'}).click();
-   await expect(page.getByText('清单为空。请选择「导入清单」。')).toBeVisible(gate);
-   await expect(childRow).toHaveCount(0);
-   assert.equal((await page.locator('[data-storage-review-body]').textContent())?.includes('合成旧空间草稿'),false);
-   denied=true;
    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
    await expect(page.getByRole('button',{name:'重新登录',exact:true})).toBeVisible(gate);
+   await expect(note).toBeHidden();
+   denied=true;
+   const ownerDenied=page.waitForResponse(response=>response.url()===origin+'/api/platform/status'&&response.status()===401);
+   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+   await ownerDenied;
+   await expect(page.getByRole('button',{name:'重新登录',exact:true})).toBeVisible(gate);
+   await expect(note).toBeHidden();
+   denied=false;
+   await page.goto(origin+canonical,{waitUntil:'domcontentloaded'});
+   await expect(page.getByText('清单为空。请选择「导入清单」。')).toBeVisible(gate);
    await expect(childRow).toHaveCount(0);
+   await expect(page.getByRole('textbox',{name:'备注与处理要求',exact:true})).toHaveCount(0);
+   await expect(page.getByText('合成旧空间草稿',{exact:true})).toHaveCount(0);
   }
   denied=false;unavailable=false;alternate=false;currentSpace=spaceId;
   const direct=await page.goto(origin+canonical+'?review=storage-shell-v1',{waitUntil:'domcontentloaded'});

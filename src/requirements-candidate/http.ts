@@ -18,14 +18,20 @@ export async function handleRequirementsRequest(request:Request,owner:string,ser
  const allowed=snapshot||progress||history?['GET']:id?['GET','PATCH']:['POST'];
  if(!allowed.includes(request.method))return respond({error:{code:'METHOD_NOT_ALLOWED',message:'此需求操作不支持该方法。'}},405,{Allow:allowed.join(', ')});
  if(history){if(!id)throw new PlatformError(404,'NOT_FOUND','无此需求历史。');if([...url.searchParams.keys()].some(k=>k!=='limit')||url.searchParams.getAll('limit').length>1)throw new PlatformError(400,'INVALID_QUERY','读取参数无效。');const raw=url.searchParams.get('limit'),limit=raw===null?50:/^[1-9]\d{0,2}$/.test(raw)?Number(raw):NaN;const result=await service.history(owner,id,limit);await guard();return respond(result);}
- if(url.search)throw new PlatformError(400,'INVALID_QUERY','需求操作不支持额外查询参数。');
+ // Older browser bundles validate the exact row shape and keep using the default reads.
+ const includeUpdatedAt=request.method==='GET'&&(snapshot||id!==null)&&url.searchParams.size===1&&url.searchParams.get('include')==='updatedAt';
+ if(url.search&&!includeUpdatedAt)throw new PlatformError(400,'INVALID_QUERY','需求操作不支持额外查询参数。');
  if(progress){
   if(!guards.storageVerified)throw new PlatformError(503,'PERSONAL_STORAGE_UNAVAILABLE','本人记录存储尚未核验。');
   const result=readLifeOSDevelopmentProgress(await service.snapshot(owner));
   await guard();
   return respond(result);
  }
- if(request.method==='GET'){const result=snapshot?await service.snapshot(owner):{entry:await service.get(owner,id!)};await guard();return respond(result);}
+ if(request.method==='GET'){
+  const read={includeUpdatedAt};
+  const result=snapshot?await service.snapshot(owner,read):{entry:await service.get(owner,id!,read)};
+  await guard();return respond(result);
+ }
  if(request.headers.get('origin')!==new URL(service.config.baseURL).origin)throw new PlatformError(403,'ORIGIN_DENIED','需求保存需要相同来源。');
  const input=await readJSONBody(request);await guard(true);
  const result=await service.mutate(owner,id,input,request.headers.get('idempotency-key')??'',()=>guard(true));

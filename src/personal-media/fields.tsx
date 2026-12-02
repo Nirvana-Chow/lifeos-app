@@ -1,19 +1,18 @@
 'use client';
 import type {PublicEntry} from '../platform/contracts';
 import {RelationFields} from '../personal-candidate/relation-fields';
-import {legacyMediaKinds,mediaStates,mediaProviders,isManualOnlyMediaKind,type MediaPersonal,type MediaKind} from './domain';
+import {mediaKinds,mediaStates,mediaProviders,isManualOnlyMediaKind,type MediaPersonal,type MediaKind} from './domain';
 import {mediaKindLabels,mediaStateLabel} from './projection';
 import styles from './media.module.css';
 const providerLabels={manual:'手动来源',openlibrary:'Open Library（书籍资料）',tmdb:'TMDB（手动链接）',imdb:'IMDb（手动链接）',douban:'豆瓣（手动链接）'};
 const numeric=(value:string)=>value===''?null:Number(value);
-export function MediaFields({value,onChange,options,disabled=false}:{value:MediaPersonal;onChange:(value:MediaPersonal)=>void;options:Record<string,PublicEntry[]>;disabled?:boolean}){
+export function MediaFields({value,onChange,options,disabled=false,lockKind=false}:{value:MediaPersonal;onChange:(value:MediaPersonal)=>void;options:Record<string,PublicEntry[]>;disabled?:boolean;lockKind?:boolean}){
  const manualOnly=isManualOnlyMediaKind(value.mediaKind);
- const editableKinds=manualOnly?[value.mediaKind]:legacyMediaKinds;
- function changeKind(kind:MediaKind){if(manualOnly||isManualOnlyMediaKind(kind))return;const progress=value.progress.unit==='percent'?value.progress:{current:null,total:null,unit:null};onChange({...value,mediaKind:kind,isbn:kind==='book'?value.isbn:null,progress,external:value.external.provider==='manual'?value.external:{provider:'manual',id:null,url:null}});}
- return <fieldset disabled={disabled||manualOnly} className={styles.fields}>
+ function changeKind(kind:MediaKind){if(lockKind)return;const progress=value.progress.unit==='percent'?value.progress:{current:null,total:null,unit:null};onChange({...value,mediaKind:kind,isbn:kind==='book'?value.isbn:null,progress,external:value.external.provider==='manual'?value.external:{provider:'manual',id:null,url:null}});}
+ return <fieldset disabled={disabled} className={styles.fields}>
   <legend>{manualOnly?mediaKindLabels[value.mediaKind]:'阅读 / 观影'}</legend>
   <div className={styles.grid}>
-   <label>作品类型<select name="mediaKind" value={value.mediaKind} onChange={event=>changeKind(event.target.value as MediaKind)}>{editableKinds.map(kind=><option key={kind} value={kind}>{mediaKindLabels[kind]}</option>)}</select></label>
+   <label>作品类型<select name="mediaKind" disabled={lockKind} value={value.mediaKind} onChange={event=>changeKind(event.target.value as MediaKind)}>{mediaKinds.map(kind=><option key={kind} value={kind}>{mediaKindLabels[kind]}</option>)}</select></label>
    <label>{manualOnly?'记录状态':'阅读 / 观看状态'}<select name="mediaState" value={value.state} onChange={event=>onChange({...value,state:event.target.value as MediaPersonal['state']})}>{mediaStates.map(state=><option key={state} value={state}>{mediaStateLabel(value.mediaKind,state)}</option>)}</select></label>
   </div>
   <label>{value.mediaKind==='book'?'作者':value.mediaKind==='photography'?'摄影者':manualOnly?'创作者':'导演 / 创作者'}（每行一位）<textarea name="mediaCreators" rows={2} maxLength={4820} value={value.creators.join('\n')} onChange={event=>onChange({...value,creators:event.target.value.split('\n')})}/></label>

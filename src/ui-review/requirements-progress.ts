@@ -1,9 +1,13 @@
 import {validateCalendarDate,validateCalendarZone} from '../calendar-candidate/domain.ts';
 import type {Requirement} from '../platform/requirements';
 import type {RequirementWorkflow} from '../requirements-candidate/domain';
+import type {RequirementItem} from '../requirements-candidate/service';
 export const workflowProgressLabels={planned:'待开发',in_progress:'进行中',blocked:'有阻塞',awaiting_review:'待工程检查',done:'开发完成',unrecorded:'未梳理'} as const;
 export type WorkflowProgressState=keyof typeof workflowProgressLabels;
 export type WorkflowMap=ReadonlyMap<string,RequirementWorkflow|null|undefined>;
+export function savedRequirementWorkflow(item:RequirementItem|undefined){
+ return item?.sourceId&&item.revision>0&&!item.baselineConflict?item.fields.workflow??undefined:undefined;
+}
 export function workflowState(id:string,workflow?:WorkflowMap):WorkflowProgressState{return workflow?.get(id)?.state??'unrecorded';}
 export function workflowCounts(rows:Requirement[],workflow?:WorkflowMap){
  const counts={planned:0,in_progress:0,blocked:0,awaiting_review:0,done:0,unrecorded:0};

@@ -22,15 +22,29 @@ const titles=['开发完成待上线','待开发','已上线待验收','上线�
 const privateRequirementId='2be44e10-2511-4bc2-8a50-54e540dde112';
 const items:RequirementItem[]=states.map((state,index)=>{
  const requirement:Requirement={...baseline.requirements[index],...(index===4?{id:privateRequirementId}:{}),title:'合成需求 '+titles[index],
-  status:[2,3,5].includes(index)?'accepted':'not_started',blockedBy:[],
+  status:[2,3,5].includes(index)?'accepted':'not_started',blockedBy:index===3?['等待合成上游']:[],
   acceptance:[2,3,5].includes(index)?{by:'user',baselineVersion:baseline.baselineVersion,
    ref:index===2?'synthetic-future-acceptance':'synthetic-owner-acceptance',
    at:index===2?'2026-11-26T01:00:01Z':index===3?'2026-11-26T00:00:00Z':undefined}:undefined,
   evidence:index===2||index===3?publishedEvidence:index===5?publishedEvidence.map(evidence=>({...evidence,at:'2026-11-26T02:00:00Z'})):[]};
- return {id:requirement.id,requirement,sourceId:index===4?'10000000-0000-4000-8000-000000000001':null,revision:index===4?1:0,baselineConflict:false,baselineBinding:index===4?null:requirementBinding(baseline,requirement.id),
+ return {id:requirement.id,requirement,sourceId:state?'10000000-0000-4000-8000-'+String(index+1).padStart(12,'0'):null,revision:state?1:0,baselineConflict:false,baselineBinding:index===4?null:requirementBinding(baseline,requirement.id),
   fields:{title:requirement.title,body:index===4?'【开发跟进 2026-11-25T16:00:00Z】\n私有跟进正文哨兵':'合成说明',phaseId:requirement.roadmap!.phaseId,priority:requirement.roadmap!.priority,plannedStartOn:null,plannedEndOn:null,
    ...(state?{workflow:{state,purpose:'合成用途',nextStep:'合成下一步'}}:{})}};
 });
+// Expand the existing synthetic evidence to the requested 58-row shape.
+for(let index=0;index<52;index++){
+ const id='20000000-0000-4000-8000-'+String(index+1).padStart(12,'0');
+ const title='合成补充需求 '+(index+1);
+ const done=index<3;
+ items.push({...items[5],id,sourceId:id,revision:1,baselineBinding:null,
+  requirement:{...items[5].requirement,id,title,status:'not_started',acceptance:undefined,evidence:[]},
+  fields:{...items[5].fields,title,...(done?{workflow:{state:'done',purpose:'',nextStep:''}}:{})}});
+}
+const conflictBase=baseline.requirements[6], conflictBinding=requirementBinding(baseline,conflictBase.id);
+items[9]={...items[9],id:conflictBase.id,baselineBinding:{...conflictBinding,itemVersion:conflictBinding.itemVersion+1},
+ baselineConflict:true,requirement:{...items[9].requirement,id:conflictBase.id},
+ fields:{...items[9].fields,workflow:{state:'done',purpose:'过期推进内容',nextStep:'过期待办哨兵'}}};
+
 const snapshot:RequirementsSnapshot={scope:'full-current-requirements-snapshot',total:items.length,truncated:false,observedAt:'2026-11-26T00:00:00Z',baseline,items};
 
 test('OPT-IN native requirements route shows complete owner counts, filters and existing detail', {
@@ -66,7 +80,7 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
  for(const width of [1365,390]){
   const page=await browser.newPage({viewport:{width,height:844},colorScheme:width===390?'dark':'light'});
   const errors:string[]=[],writes:string[]=[],outside:string[]=[],details:string[]=[];
-  let snapshotReads=0, writable=true, ownerId='synthetic-owner', spaceId='synthetic-space';
+  let snapshotReads=0, writable=true, requirementsEnabled=true, ownerId='synthetic-owner', spaceId='synthetic-space';
   let switchAccountOnObservation=false, awaitingObservation=false, statusUnavailable=false;
   let fallback:'latest'|'missing'|null=null;
   let singleObservation:RequirementItem|null=null, delayedDetail:RequirementItem|null=null;
@@ -103,7 +117,7 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
    if(req.method()!=='GET'){writes.push(path);return route.fulfill({status:405});}
    if(path.endsWith('/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
    if(path.endsWith('/status')&&statusUnavailable)return route.fulfill({status:503,json:{}});
-   if(path.endsWith('/status'))return route.fulfill({json:{scope:'personal-manual-candidate',ownerId,spaceId,storageVerified:true,writable,requirementsEnabled:true,allowedTypes:['todo']}});
+   if(path.endsWith('/status'))return route.fulfill({json:{scope:'personal-manual-candidate',ownerId,spaceId,storageVerified:true,writable,requirementsEnabled,allowedTypes:['todo']}});
    if(path.endsWith('/todo/workspace-snapshot'))return route.fulfill({json:{scope:'task-workspace-current-snapshot',access:{scope:'personal-manual-candidate',ownerId,spaceId,storageVerified:true,writable,allowedTypes:['todo']},truncated:false,total:0,items:[],observedAt:snapshot.observedAt,today:url.searchParams.get('today')}});
    if(path.endsWith('/requirements/snapshot')){
     snapshotReads++;
@@ -131,60 +145,89 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
   await page.goto(origin+'/personal?page=requirements',{waitUntil:'networkidle',timeout:60000});
   const pool=page.getByRole('region',{name:'需求池',exact:true});
   const counts=pool.getByRole('group',{name:'需求统计'});
-  const all=counts.getByRole('button',{name:'总需求 6',exact:true});
+  const all=counts.getByRole('button',{name:'总需求 58',exact:true});
   await expect(all).toBeVisible({timeout:15000});
   await expect(all).toHaveAttribute('aria-pressed','true');
   const list=pool.getByRole('list',{name:'需求清单'});
-  await expect(list.getByRole('listitem')).toHaveCount(6);
+  await expect(list.getByRole('listitem')).toHaveCount(58);
   const row=(title:string)=>list.getByRole('listitem').filter({has:page.getByRole('button',{name:'合成需求 '+title,exact:true})});
   await expect(row('开发完成待上线').getByText(items[0].id,{exact:true})).toBeVisible();
   await expect(row('待工程审查').getByText(privateRequirementId,{exact:true})).toBeVisible();
   await expect(row('开发完成待上线').getByRole('button')).toHaveAccessibleDescription(items[0].id);
   await expect(row('待工程审查').getByRole('button')).toHaveAccessibleDescription(privateRequirementId);
-  await expect(row('开发完成待上线')).toContainText('待核实上线');
+  await expect(row('开发完成待上线')).toContainText('已完成');
+  await expect(row('开发完成待上线')).not.toContainText('下一步：');
   await expect(row('待开发')).toContainText('暂无可核实的跟进');
-  await expect(row('已上线待验收')).toContainText('已上线，待验收');
+  await expect(row('待开发')).toContainText('下一步：合成下一步');
+  await expect(row('上线且已验收')).toContainText('阻塞：等待合成上游');
+  await expect(row('上线且已验收')).not.toContainText('下一步：');
+  await expect(row('已上线待验收')).toContainText('已完成');
   await expect(row('已上线待验收').locator('time')).toHaveAttribute('datetime','2026-11-25T14:00:00Z');
   await expect(row('已上线待验收').getByRole('link',{name:'打开正式站结果'})).toHaveAttribute('href','https://lifeos.nirvanachow.com/personal?page=projects');
   await expect(row('待工程审查')).toContainText('已记录跟进');
   await expect(row('待工程审查').locator('time')).toHaveAttribute('datetime','2026-11-25T16:00:00Z');
-  await expect(row('未标记')).toContainText('待核实上线');
+  await expect(row('未标记')).toContainText('推进未记录');
   await expect(row('未标记').getByRole('link',{name:'打开正式站结果'})).toHaveCount(0);
   await expect(row('未标记').getByRole('link',{name:'查看合并结果'})).toHaveCount(0);
   await expect(list).not.toContainText('私有跟进正文哨兵');
   assert.equal(details.length,0,'rows already have their evidence in the pool snapshot');
   currentItems=items.map((item,index)=>index===0||index===4?{...item,fields:{...item.fields,
-   workflow:{...item.fields.workflow!,state:index===0?'in_progress':'blocked'}}}:item);
+   workflow:{...item.fields.workflow!,state:index===0?'in_progress':'blocked',nextStep:'刷新后已保存下一步'}}}:item);
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await expect(row('开发完成待上线')).toContainText('登记为开发中');
+  await expect(row('开发完成待上线')).toContainText('下一步：刷新后已保存下一步');
   await expect(row('待工程审查')).toContainText('有阻塞');
   currentItems=items;
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
-  await expect(row('开发完成待上线')).toContainText('待核实上线');
+  await expect(row('开发完成待上线')).toContainText('已完成');
 
   await expect(pool.getByRole('group',{name:'需求视图'})).toHaveCount(0);
   await expect(pool.getByLabel('阶段',{exact:true})).toHaveCount(0);
   await expect(pool.getByRole('button',{name:'刷新需求',exact:true})).toHaveCount(0);
   await expect(pool.getByRole('button',{name:'新增需求',exact:true})).toHaveCount(0);
   await expect(pool.getByRole('button',{name:'管理视图',exact:true})).toHaveCount(1);
-  await counts.getByRole('button',{name:'已完成 1',exact:true}).click();
-  await expect(list.getByRole('listitem')).toHaveCount(1);
-  const completedAction=list.getByRole('button',{name:'合成需求 上线且已验收',exact:true});
+  await counts.getByRole('button',{name:'已完成 5',exact:true}).click();
+  await expect(list.getByRole('listitem')).toHaveCount(5);
+  await expect(row('上线且已验收')).toHaveCount(0);
+  const completedAction=list.getByRole('button',{name:'合成需求 已上线待验收',exact:true});
   await completedAction.press('Enter');
   const detail=page.getByRole('dialog');
-  await expect(detail.getByText(items[3].id,{exact:true})).toBeVisible();
-  await expect(detail.getByRole('textbox',{name:'需求标题',exact:true})).toHaveValue('合成需求 上线且已验收');
+  await expect(detail.getByText(items[2].id,{exact:true})).toBeVisible();
+  await expect(detail.getByRole('textbox',{name:'需求标题',exact:true})).toHaveValue('合成需求 已上线待验收');
   await expect(detail.getByRole('button',{name:'保存需求',exact:true})).toBeEnabled();
-  assert.ok(details.includes(items[3].id));
+  assert.ok(details.includes(items[2].id));
   await page.keyboard.press('Escape');
   await expect(detail).toHaveCount(0);
   await expect(completedAction).toBeFocused();
-  await counts.getByRole('button',{name:'未完成 5',exact:true}).click();
-  await expect(list.getByRole('listitem')).toHaveCount(5);
-  for(const title of ['开发完成待上线','已上线待验收','未标记']){
-   await expect(list.getByRole('button',{name:'合成需求 '+title,exact:true})).toBeVisible();
-  }
-  await expect(list.getByRole('button',{name:'合成需求 上线且已验收',exact:true})).toHaveCount(0);
+  await counts.getByRole('button',{name:'未完成 53',exact:true}).click();
+  await expect(list.getByRole('listitem')).toHaveCount(53);
+  await expect(row('上线且已验收')).toContainText('有阻塞');
+  await expect(row('未标记')).toContainText('推进未记录');
+  const conflicted=pool.getByRole('button',{name:'合成补充需求 4',exact:true});
+  await expect(conflicted.locator('..')).toContainText('推进未记录');
+  await expect(conflicted.locator('..')).not.toContainText('过期待办哨兵');
+  await expect(row('开发完成待上线')).toHaveCount(0);
+  await pool.getByRole('button',{name:'管理视图',exact:true}).click();
+  await pool.getByLabel('显示范围',{exact:true}).selectOption('completed');
+  await expect(pool.getByText('5 / 58 项',{exact:true})).toBeVisible();
+  await expect(pool.getByRole('button',{name:/查看需求 .* 合成需求 开发完成待上线/})).toHaveCount(1);
+  await expect(pool.getByRole('button',{name:/查看需求 .* 合成补充需求 4$/})).toHaveCount(0);
+  await pool.getByLabel('推进状态',{exact:true}).selectOption('done');
+  await expect(pool.getByText('5 / 58 项',{exact:true})).toBeVisible();
+  const range=pool.getByLabel('显示范围',{exact:true});
+  await range.selectOption('all');
+  requirementsEnabled=false;
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(pool.getByText('当前仅可查看公开需求。',{exact:true})).toBeVisible();
+  await expect(pool.getByLabel('推进状态',{exact:true})).toHaveCount(0);
+  await expect(counts).toHaveCount(0);
+  await expect(pool.getByText(baseline.requirements.length+' / '+baseline.requirements.length+' 项',{exact:true})).toBeVisible();
+  await expect(pool.getByRole('button',{name:/查看需求 .* 合成补充需求/})).toHaveCount(0);
+  requirementsEnabled=true;
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(pool.getByLabel('推进状态',{exact:true})).toHaveValue('done');
+  await pool.getByLabel('推进状态',{exact:true}).selectOption('all');
+  await pool.getByRole('button',{name:'返回需求清单',exact:true}).click();
   await row('未标记').getByRole('button',{name:'合成需求 未标记',exact:true}).click();
   await expect(detail.getByRole('textbox',{name:'需求标题'})).toHaveValue('合成需求 未标记');
   await expect(detail.getByRole('link',{name:'打开正式站结果'})).toHaveCount(0);
@@ -200,9 +243,12 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
   await expect(detail.getByRole('heading',{name:'合成需求 独立读回',exact:true})).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(detail).toHaveCount(0);
-  await expect(counts.getByRole('button',{name:'未完成 5',exact:true})).toBeVisible();
-  await expect(counts.getByRole('button',{name:'已完成 1',exact:true})).toBeVisible();
+  await expect(counts.getByRole('button',{name:'未完成 52',exact:true})).toBeVisible();
+  await expect(counts.getByRole('button',{name:'已完成 6',exact:true})).toBeVisible();
+  await expect(list.getByRole('button',{name:'合成需求 独立读回',exact:true})).toHaveCount(0);
+  await counts.getByRole('button',{name:'已完成 6',exact:true}).click();
   await expect(list.getByRole('button',{name:'合成需求 独立读回',exact:true})).toBeVisible();
+  await all.click();
   await expect(list.getByRole('button',{name:'合成需求 PATCH 回执',exact:true})).toHaveCount(0);
   assert.equal(snapshotReads,readsBeforePatch,'verified PATCH should use the observed row without another snapshot read');
   const title=detail.getByRole('textbox',{name:'需求标题',exact:true});
@@ -272,7 +318,7 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
   await title.fill('合成需求 已失效');
   await saveButton.click();
   await expect(detail).toHaveCount(0);
-  await expect(counts.getByRole('button',{name:'总需求 5',exact:true})).toBeVisible();
+  await expect(counts.getByRole('button',{name:'总需求 57',exact:true})).toBeVisible();
   currentItems=[...currentItems,items[2]];
   fallback=null;
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
@@ -323,7 +369,7 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
 
   await page.keyboard.press('Escape');
   await expect(detail).toHaveCount(0);
-  await expect(counts.getByRole('button',{name:'已完成 2',exact:true})).toBeVisible();
+  await expect(counts.getByRole('button',{name:'已完成 6',exact:true})).toBeVisible();
   writable=false;
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await expect(pool.getByText('当前仅可查看需求。',{exact:true})).toBeVisible();
@@ -375,7 +421,7 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
   assert.deepEqual(writes,[items[1].id,items[1].id,items[1].id,items[1].id,items[2].id,items[0].id].map(id=>'/api/platform/personal/requirements/'+id));
   assert.deepEqual(outside,[]);
   assert.deepEqual(activityReads,[]);
-  console.log('REQUIREMENTS_ROW_PROGRESS_BROWSER_PASS width='+width+' counts=6/1/5 details=on-demand partial=bounded failed=bounded identity-unverified=withheld equality=accepted no-worker-reads=true');
+  console.log('REQUIREMENTS_ROW_PROGRESS_BROWSER_PASS width='+width+' counts=58/5/53 details=on-demand partial=bounded failed=bounded identity-unverified=withheld equality=accepted no-worker-reads=true');
   await page.close();
  }
 });

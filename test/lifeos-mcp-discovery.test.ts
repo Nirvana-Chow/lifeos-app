@@ -163,7 +163,7 @@ test('new record alternatives construct complete writes from their advertised sc
  }finally{await f.close();}
 });
 
-test('bridge preserves the published media schemas and refuses handcrafted new media writes through MCP',async()=>{
+test('activation keeps published MCP schemas and rejects an old-kind PATCH of new media',async()=>{
  const f=await fixture();try{
   const published={
    snapshotMedia:'63dbc5cc85c342f296170692caa06113c4362f66f45904b94ce9e6315967bf4b',
@@ -180,28 +180,41 @@ test('bridge preserves the published media schemas and refuses handcrafted new m
    headers:{host:new URL(origin).host,authorization:'Bearer synthetic-injected-key'},
   }));
   assert.equal(discovery.status,200);
-  assert.equal((await discovery.json()).mediaWriteKinds,undefined);
+  const kinds=['book','film','series','music','photography'];
+  assert.deepEqual((await discovery.json()).mediaWriteKinds,{createMedia:kinds,updateMedia:kinds});
+  const mcp=await f.client.callTool({name:'lifeos_discover',arguments:{}});
+  assert.equal((mcp.structuredContent as any).mediaWriteKinds,undefined);
+  let legacyAttempts=0;
   for(const kind of ['music','photography']){
    for(const operationId of ['createMedia','updateMedia']){
     const operation=agentOperations.find(op=>op.id===operationId)!;
     const args=fromSchema(f.descriptors.find(op=>op.id===operationId)!.inputSchema);
     args.fields.personal.mediaKind=kind;
-    args.idempotencyKey='synthetic-bridge-'+kind;
+    args.idempotencyKey='synthetic-activation-'+kind;
     assert.throws(()=>parseArguments(operation,args),{code:'INVALID_MEDIA_FIELDS'});
     const result=await f.client.callTool({name:'lifeos_call',arguments:{operationId,arguments:args}});
     assert.equal(result.isError,true);
    }
+   assert.equal(f.writes.length,legacyAttempts);
    const create=f.descriptors.find(op=>op.id==='createMedia')!.inputSchema;
    const {fields}=fromSchema(create);
    fields.personal.mediaKind=kind;
    const direct=await f.handler(new Request(origin+'/api/platform/agent/v1/records/media',{
-    method:'POST',headers:{host:new URL(origin).host,authorization:'Bearer synthetic-injected-key','content-type':'application/json','idempotency-key':'synthetic-bridge-direct-'+kind},
+    method:'POST',headers:{host:new URL(origin).host,authorization:'Bearer synthetic-injected-key','content-type':'application/json','idempotency-key':'synthetic-activation-direct-'+kind},
     body:JSON.stringify({fields}),
    }));
-   assert.equal(direct.status,409);
-   assert.equal((await direct.json()).error,'MEDIA_WRITE_DEFERRED');
+   assert.equal(direct.status,201);
+   const {entry}=await direct.json();
+   const update=f.descriptors.find(op=>op.id==='updateMedia')!.inputSchema;
+   const oldKind={id:entry.id,expectedRevision:entry.revision,fields:fromSchema(create).fields,idempotencyKey:'synthetic-legacy-kind-change-'+kind};
+   assertMatches(update,oldKind);
+   const rejected=await f.client.callTool({name:'lifeos_call',arguments:{operationId:'updateMedia',arguments:oldKind}});
+   assert.equal((rejected.structuredContent as any).status,409);
+   assert.equal((rejected.structuredContent as any).error,'MEDIA_KIND_CHANGED');
+   assert.equal(f.writes.length,++legacyAttempts);
+   const current=await f.client.callTool({name:'lifeos_call',arguments:{operationId:'getMedia',arguments:{id:entry.id}}});
+   assert.deepEqual((current.structuredContent as any).data.entry,entry);
   }
-  assert.equal(f.writes.length,0);
  }finally{await f.close();}
 });
 

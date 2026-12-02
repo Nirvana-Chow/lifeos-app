@@ -6,6 +6,30 @@ function fixture(allowedTypes:unknown=['todo'],now=()=>0){let entry:any={created
 test('controller reads full real endpoint and patches expected revision preserving fields',async()=>{const f=fixture();await f.controller.refresh();assert.equal(f.controller.getSnapshot().state.status,'ready');await f.controller.setTaskStatus({id,revision:3},'done');assert.equal(f.writes.length,1);assert.deepEqual(f.writes[0].body,{spaceId:'fixture-space',confirmed:true,expectedRevision:3,fields:{title:'Fixture',notes:'Preserved',dueOn:null,status:'done'}});const s=f.controller.getSnapshot();assert.equal(s.state.status==='ready'&&s.state.data.tasks[0].revision,4);});
 test('expired session, disabled writes, stale row and incomplete snapshot never submit',async()=>{for(const mode of['auth','write','stale','truncate']){const f=fixture();await f.controller.refresh();if(mode==='auth')f.setAuth(false);if(mode==='write')f.setWritable(false);if(mode==='truncate'){f.setTruncated();await f.controller.refresh();}await f.controller.setTaskStatus({id,revision:mode==='stale'?2:3},'done');assert.equal(f.writes.length,0);}});
 test('lost response keeps exact command/key; retry recovers receipt rather than fresh mutation',async()=>{const f=fixture();await f.controller.refresh();f.lose();await f.controller.setTaskStatus({id,revision:3},'done');assert.equal(f.controller.getSnapshot().uncertain,true);await f.controller.setTaskStatus({id,revision:3},'open');assert.equal(f.writes.length,1);await f.controller.retry();assert.equal(f.writes.length,2);assert.deepEqual(f.writes[0],f.writes[1]);assert.equal(f.storage.size,0);assert.equal(f.controller.getSnapshot().state.status,'ready');});
+test('batch status rechecks owner, space and write access after confirmation, and normal retry cannot send it',async()=>{
+ for(const deny of ['owner','space','write'] as const){
+  const f=fixture();await f.controller.refresh();
+  const target=f.controller.describeBatchStatus({id,revision:3})!;
+  const command=f.controller.prepareBatchStatus(target)!;
+  if(deny==='owner')f.setAuth(false);
+  if(deny==='space')f.changeSpace();
+  if(deny==='write')f.setWritable(false);
+  assert.equal(await f.controller.saveBatchStatus(target,command,false),'unknown');
+  assert.equal(f.writes.length,0);
+  assert.equal(f.controller.getEditorBinding(),null);
+ }
+ const f=fixture();await f.controller.refresh();
+ const target=f.controller.describeBatchStatus({id,revision:3})!;
+ const command=f.controller.prepareBatchStatus(target)!;
+ f.lose();
+ assert.equal(await f.controller.saveBatchStatus(target,command,false),'unknown');
+ assert.equal(await f.controller.retry(),null);
+ assert.equal(f.writes.length,1);
+ f.setAuth(false);
+ assert.equal(await f.controller.saveBatchStatus(target,command,true),'unknown');
+ assert.equal(f.writes.length,1);
+ assert.equal(f.storage.size,1);
+});
 test('suspend clears cached private rows and logout does not depend on business writes',async()=>{const f=fixture();await f.controller.refresh();f.controller.suspend();assert.deepEqual(f.controller.getSnapshot().state,{status:'unknown'});await f.controller.setTaskStatus({id,revision:3},'done');assert.equal(f.writes.length,0);f.setWritable(false);await f.controller.logout();assert.equal(f.controller.getSnapshot().access.authenticated,false);});
 test('double click serializes during permission preflight',async()=>{const f=fixture();await f.controller.refresh();await Promise.all([f.controller.setTaskStatus({id,revision:3},'done'),f.controller.setTaskStatus({id,revision:3},'done')]);assert.equal(f.writes.length,1);});
 test('cancel or suspend settles a held permission preflight before its late response and sends zero writes',async()=>{
@@ -46,7 +70,7 @@ test('create explicitly uses POST while missing, stale and readonly edits never 
  assert.equal(saved?.revision,1);assert.equal('expectedRevision'in f.writes[0].body,false);assert.equal(f.reads(),1);assert.equal(f.detailReads(),1);
  f.setWritable(false);await f.controller.saveTask(null,{title:'Denied',text:'',date:'',status:'open'});assert.equal(f.writes.length,1);
 });
-test('unverified creation keeps the original key and recovers with an independent read',async()=>{
+test('creation with a known receipt recovers with an independent read and no repeat POST',async()=>{
  const f=fixture();await f.controller.refresh();f.setReadback(false);
  assert.equal(await f.controller.saveTask(null,{title:'Retained create',text:'',date:'',status:'open'}),null);
  assert.equal(f.controller.getSnapshot().uncertain,true);
@@ -55,7 +79,7 @@ test('unverified creation keeps the original key and recovers with an independen
  f.setReadback(true);
  assert.equal((await f.controller.retry())?.revision,1);
  assert.equal(f.detailReads(),2);
- assert.deepEqual(f.writes[0],f.writes[1]);
+ assert.equal(f.writes.length,1);
 });
 test('undo uses receipt revision and previous status within 10 seconds, never a stale whole draft',async()=>{
  let now=100;const f=fixture(['todo'],()=>now);await f.controller.refresh();
@@ -147,7 +171,7 @@ test('cancelling a held planning readback settles without rendering late saved d
  const f=fixture();let started=false,release!:()=>void;const gate=new Promise<void>(r=>release=r);const c=new PersonalWorkspaceController({fetcher:async(input,init)=>{if(String(input)==='/api/platform/personal/todo/'+id&&!init?.method){started=true;await gate;}return f.fetcher(input,init);},origin:'http://127.0.0.1:3331',today:()=> '2026-10-27',key:()=>crypto.randomUUID()});await c.refresh();let settled=false;const fields={title:'Fixture',text:'Preserved',date:'',status:'open' as const,plannedStartOn:'2030-11-05',plannedEndOn:'2030-11-10'},saving=c.saveTask({id,revision:3},fields).finally(()=>settled=true);for(let i=0;i<8;i++)await new Promise<void>(r=>setImmediate(r));assert.equal(started,true);c.cancel();for(let i=0;i<8;i++)await new Promise<void>(r=>setImmediate(r));assert.equal(settled,true);release();assert.equal(await saving,null);await c.saveTask({id,revision:3},fields);assert.equal(f.writes.length,1);const state=c.getSnapshot().state;assert.equal(state.status==='ready'&&state.data.tasks[0].plannedStartOn,null);
 });
 
-test('batch readback failure retains exact command across reload and does not skip independent GET',async()=>{
+test('batch readback failure retains the original receipt across reload and recovers by GET',async()=>{
  const f=fixture();let readback=false,expired=false;const reads:string[]=[];
  const fetcher:typeof fetch=async(input,init)=>{const path=String(input);if(path.endsWith('/status')&&expired)return Response.json({}, {status:401});if(path.endsWith('/todo/44444444-4444-4444-8444-444444444444')){reads.push(path);if(!readback)throw Error('lost readback');const response=await f.fetcher('/api/platform/personal/overview');const data=await response.json();return Response.json({entry:data.items[0]});}return f.fetcher(input,init);};
  const storage={getItem:(k:string)=>f.storage.get(k)??null,setItem:(k:string,v:string)=>{f.storage.set(k,v);},removeItem:(k:string)=>{f.storage.delete(k);}};
@@ -155,7 +179,7 @@ test('batch readback failure retains exact command across reload and does not sk
  const command=makePersonalCommand({ownerId:'fixture-owner',spaceId:'fixture-space'},'todo',null,{title:'明天交稿',notes:'',dueOn:null,status:'open'},'batch-exact-original',true);
  const first=create();await first.refresh();assert.equal(await first.saveBatchTask(command),null);assert.equal(first.getSnapshot().uncertain,true);assert.equal(reads.length,1);assert.equal(f.writes.length,1);first.suspend();
  const second=create();await second.refresh();assert.equal(second.getSnapshot().uncertain,true);expired=true;assert.equal(await second.saveBatchTask(command),null);assert.notEqual(second.getSnapshot().state.status,'ready');assert.equal(f.writes.length,1);
- expired=false;readback=true;await second.refresh();const saved=await second.saveBatchTask(command);assert.equal(saved?.id,'44444444-4444-4444-8444-444444444444');assert.equal(second.getSnapshot().uncertain,false);assert.equal(reads.length,2);assert.deepEqual(f.writes[0],f.writes[1]);assert.equal(f.storage.size,0);
+ expired=false;readback=true;await second.refresh();const saved=await second.saveBatchTask(command);assert.equal(saved?.id,'44444444-4444-4444-8444-444444444444');assert.equal(second.getSnapshot().uncertain,false);assert.deepEqual(reads,Array(2).fill('/api/platform/personal/todo/44444444-4444-4444-8444-444444444444'));assert.equal(f.writes.length,1);assert.equal(f.storage.size,0);
 });
 test('batch preflight preserves raw input while following the single writer title normalization',async()=>{
  const {TaskBatch}=await import('../src/personal-candidate/task-batch.ts');const f=fixture();await f.controller.refresh();const store=new Map<string,string>();const batch=new TaskBatch({ownerId:'fixture-owner',spaceId:'fixture-space'},{getItem:k=>store.get(k)??null,setItem:(k,v)=>{store.set(k,v);},removeItem:k=>{store.delete(k);}},()=>crypto.randomUUID());batch.preview('  明天交稿  ');await batch.run(c=>f.controller.saveBatchTask(c));assert.equal(f.writes.length,1);assert.equal(f.writes[0].body.fields.title,'明天交稿');assert.equal(batch.raw,'  明天交稿  ');
@@ -167,11 +191,11 @@ test('batch status and POST/GET authorization loss conceal private projections w
   const c=new PersonalWorkspaceController({fetcher,origin:'http://127.0.0.1:3331',storage:{getItem:k=>f.storage.get(k)??null,setItem:(k,v)=>{f.storage.set(k,v);},removeItem:k=>{f.storage.delete(k);}},today:()=> '2026-10-27',key:()=>crypto.randomUUID()});await c.refresh();
   const command=makePersonalCommand({ownerId:'fixture-owner',spaceId:'fixture-space'},'todo',null,{title:'Private batch content',notes:'',dueOn:null,status:'open'},'batch-auth-boundary',true);
   if(loss==='preflight'){f.lose();await c.saveBatchTask(command);assert.equal(c.getSnapshot().uncertain,true);}
-  triggered=true;await c.saveBatchTask(command);assert.notEqual(c.getSnapshot().state.status,'ready',loss);assert.equal(c.getEditorBinding(),null,loss);if(loss!=='preflight')assert.equal(f.storage.size,1,'POST/GET loss preserves writer command');
+  triggered=true;await c.saveBatchTask(command);assert.notEqual(c.getSnapshot().state.status,'ready',loss);assert.equal(c.getEditorBinding(),null,loss);if(loss!=='preflight')assert.equal(f.storage.size,loss==='get'?2:1,'preserve the original command and any validated receipt');
  }
 });
 test('unattempted retained batch yields to an unrelated original unknown command',async()=>{const f=fixture();await f.controller.refresh();f.lose();await f.controller.saveTask(null,{title:'Original single task',text:'',date:'',status:'open'});assert.equal(f.controller.getSnapshot().uncertain,true);assert.equal(f.controller.matchesPendingBatchCommand(null),false);const pending=[...f.storage.values()].map(v=>JSON.parse(v))[0];assert.equal(f.controller.matchesPendingBatchCommand(pending),true);assert.equal(f.writes.length,1);});
-test('batch post-readback status scope loss conceals owner space storage and writable mismatches',async()=>{for(const patch of [{ownerId:'other-owner'},{spaceId:'other-space'},{storageVerified:false},{writable:false},{scope:'wrong-scope'},{allowedTypes:[]}]){const f=fixture();const fetcher:typeof fetch=async(input,init)=>{const path=String(input);if(path.endsWith('/status')&&f.writes.length){const body=await (await f.fetcher(input,init)).json();return Response.json({...body,...patch});}if(path.includes('/todo/')&&!init?.method){const body=await (await f.fetcher('/api/platform/personal/overview')).json();return Response.json({entry:body.items[0]});}return f.fetcher(input,init);};const c=new PersonalWorkspaceController({fetcher,origin:'http://127.0.0.1:3331',storage:{getItem:k=>f.storage.get(k)??null,setItem:(k,v)=>{f.storage.set(k,v);},removeItem:k=>{f.storage.delete(k);}},today:()=> '2026-10-27',key:()=>crypto.randomUUID()});await c.refresh();const command=makePersonalCommand({ownerId:'fixture-owner',spaceId:'fixture-space'},'todo',null,{title:'Private batch',notes:'',dueOn:null,status:'open'},'batch-post-scope-loss',true);assert.equal(await c.saveBatchTask(command),null);assert.notEqual(c.getSnapshot().state.status,'ready',JSON.stringify(patch));assert.equal(c.getEditorBinding(),null);assert.equal(f.storage.size,1);assert.deepEqual(JSON.parse([...f.storage.values()][0]),command);}});
+test('batch post-readback status scope loss conceals owner space storage and writable mismatches',async()=>{for(const patch of [{ownerId:'other-owner'},{spaceId:'other-space'},{storageVerified:false},{writable:false},{scope:'wrong-scope'},{allowedTypes:[]}]){const f=fixture();const fetcher:typeof fetch=async(input,init)=>{const path=String(input);if(path.endsWith('/status')&&f.writes.length){const body=await (await f.fetcher(input,init)).json();return Response.json({...body,...patch});}if(path.includes('/todo/')&&!init?.method){const body=await (await f.fetcher('/api/platform/personal/overview')).json();return Response.json({entry:body.items[0]});}return f.fetcher(input,init);};const c=new PersonalWorkspaceController({fetcher,origin:'http://127.0.0.1:3331',storage:{getItem:k=>f.storage.get(k)??null,setItem:(k,v)=>{f.storage.set(k,v);},removeItem:k=>{f.storage.delete(k);}},today:()=> '2026-10-27',key:()=>crypto.randomUUID()});await c.refresh();const command=makePersonalCommand({ownerId:'fixture-owner',spaceId:'fixture-space'},'todo',null,{title:'Private batch',notes:'',dueOn:null,status:'open'},'batch-post-scope-loss',true);assert.equal(await c.saveBatchTask(command),null);assert.notEqual(c.getSnapshot().state.status,'ready',JSON.stringify(patch));assert.equal(c.getEditorBinding(),null);assert.equal(f.storage.size,2);assert.deepEqual(JSON.parse([...f.storage.values()][0]),command);}});
 test('stopping a held batch retry preflight settles without losing command or posting late status',async()=>{const f=fixture();let hold=false,entered!:()=>void,release!:()=>void;const seen=new Promise<void>(r=>entered=r),gate=new Promise<void>(r=>release=r);const c=new PersonalWorkspaceController({fetcher:async(input,init)=>{if(hold&&String(input).endsWith('/status')){entered();await gate;}return f.fetcher(input,init);},origin:'http://127.0.0.1:3331',storage:{getItem:k=>f.storage.get(k)??null,setItem:(k,v)=>{f.storage.set(k,v);},removeItem:k=>{f.storage.delete(k);}},today:()=> '2026-10-27',key:()=>crypto.randomUUID()});await c.refresh();const command=makePersonalCommand({ownerId:'fixture-owner',spaceId:'fixture-space'},'todo',null,{title:'Synthetic retry',notes:'',dueOn:null,status:'open'},'held-batch-retry',true);f.lose();await c.saveBatchTask(command);hold=true;let settled=false;const retry=c.saveBatchTask(command).finally(()=>settled=true);await seen;c.cancel();for(let i=0;i<5;i++)await new Promise<void>(r=>setImmediate(r));try{assert.equal(settled,true);assert.equal(c.getSnapshot().uncertain,true);assert.equal(f.writes.length,1);assert.deepEqual(JSON.parse([...f.storage.values()][0]),command);}finally{release();await retry;}assert.equal(f.writes.length,1);});
 
 test('verified tasks load while the optional login availability response is held',async()=>{
@@ -419,4 +443,76 @@ test('bundled access cannot rebind visible Todo state to a different space while
  assert.deepEqual(controller.getSnapshot().state,{status:'error',message:'本人身份或空间发生变化，请重新读取。'});
  assert.equal(controller.getEditorBinding(),null);
  assert.equal(controller.getTaskEntry({id,revision:3}),null);
+});
+
+test('an explicit owner recheck retries the mounted Todo reader without replaying writes',async()=>{
+ const f=fixture(),origin='http://127.0.0.1:3331',today='2026-10-27';
+ const previous=await (await f.fetcher('/api/platform/personal/overview?today='+today)).json();
+ const access=await (await f.fetcher('/api/platform/personal/status')).json();
+ const browser=new EventTarget();
+ const windowDescriptor=Object.getOwnPropertyDescriptor(globalThis,'window');
+ Object.defineProperty(globalThis,'window',{configurable:true,value:browser});
+ const methods:string[]=[];
+ let snapshotStatus=200,snapshotReads=0;
+ const controller=new PersonalWorkspaceController({
+  taskWorkspace:true,origin,today:()=>today,key:()=>crypto.randomUUID(),
+  fetcher:async(input,init)=>{
+   const path=String(input);
+   methods.push(init?.method??'GET');
+   if(path.endsWith('/availability'))return f.fetcher(input);
+   assert.match(path,/\/todo\/workspace-snapshot\?/);
+   snapshotReads++;
+   if(snapshotStatus===503)return Response.json({error:{code:'TASK_WORKSPACE_SNAPSHOT_UNAVAILABLE'}},{status:503});
+   if(snapshotStatus!==200)return Response.json({}, {status:snapshotStatus});
+   return Response.json({...previous,scope:'task-workspace-current-snapshot',access});
+  },
+ });
+ const stop=controller.subscribe(()=>{});
+ const recheck=async()=>{
+  browser.dispatchEvent(new Event('lifeos:task-workspace-owner-rechecked'));
+  await new Promise<void>(resolve=>setImmediate(resolve));
+ };
+ try{
+  await controller.refresh();
+  const complete=controller.getSnapshot().state;
+  assert.equal(complete.status,'ready');
+  assert.deepEqual(controller.getTaskEntry({id,revision:3})?.draft,previous.items[0].draft);
+  controller.suspend();
+  snapshotStatus=503;
+  await controller.refresh();
+  assert.equal(controller.getSnapshot().state.status,'error');
+  assert.equal(controller.getTaskEntry({id,revision:3}),null);
+  snapshotStatus=200;
+  await recheck();
+  assert.equal(snapshotReads,3,'one successful owner recheck retries the failed snapshot');
+  assert.deepEqual(controller.getSnapshot().state,complete);
+  await recheck();
+  assert.equal(snapshotReads,4,'an explicit check also revalidates a snapshot from an earlier page restore');
+  for(const denied of [401,403]){
+   snapshotStatus=503;
+   await controller.refresh();
+   snapshotStatus=denied;
+   await recheck();
+   assert.equal(controller.getSnapshot().state.status,'forbidden');
+   assert.equal(controller.getEditorBinding(),null);
+   assert.equal(controller.getTaskEntry({id,revision:3}),null);
+   const deniedReads:number=snapshotReads;
+   snapshotStatus=200;
+   await recheck();
+   assert.equal(snapshotReads,deniedReads,'a completed denial stays concealed');
+  }
+  snapshotStatus=503;
+  await controller.refresh();
+  const readsBeforeUnmount=snapshotReads;
+  stop();
+  snapshotStatus=200;
+  await recheck();
+  assert.equal(snapshotReads,readsBeforeUnmount);
+  assert.ok(methods.every(method=>method==='GET'));
+ }finally{
+  stop();
+  controller.suspend();
+  if(windowDescriptor)Object.defineProperty(globalThis,'window',windowDescriptor);
+  else Reflect.deleteProperty(globalThis,'window');
+ }
 });

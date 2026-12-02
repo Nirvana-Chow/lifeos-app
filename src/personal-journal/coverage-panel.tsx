@@ -1,12 +1,14 @@
 'use client';
-import {useMemo,useState,type MouseEvent} from 'react';
+import {useEffect,useMemo,useState,type MouseEvent} from 'react';
 import {Button} from '../ui-review/ui/button';
 import {validateCalendarDate} from '../calendar-candidate/domain';
 import {journalMonthDays,projectJournalPeriod,shiftJournalMonth,type JournalPeriod} from './journal-period';
 import type {JournalHistory,JournalHistoryRow} from './history';
+import {projectSimilarDays,type SimilarDayInput} from './similar-days';
 import s from './coverage.module.css';
 
-type OpenOriginal=(event:MouseEvent<HTMLAnchorElement>,id:string)=>void;
+type OpenOriginal=(event:MouseEvent<HTMLAnchorElement>,id:string,requireTopicAccess?:boolean)=>void;
+type VerifyTopics=(signal:AbortSignal)=>Promise<boolean|undefined>;
 const labels:Record<JournalPeriod,string>={day:'日',week:'周',month:'月',quarter:'季度',year:'年'};
 const weekdays=['一','二','三','四','五','六','日'];
 const snapshotTime=new Intl.DateTimeFormat('sv-SE',{
@@ -25,14 +27,89 @@ function JournalReferences({rows,onOpen,label='日记'}:{rows:JournalHistoryRow[
  </>;
 }
 
+const similarDayLimit=5;
+const topicLimit=5;
+const referenceLimit=3;
+const similarDayMessages={
+ unauthorized:'当前无法读取关联主题。',
+ unknown:'暂时无法完整核对关联主题。',
+ future:'所选日期尚未到来。',
+ 'no-topics':'所选日期没有已核对的可匹配主题。',
+};
+
+type SimilarDaysProps={input:SimilarDayInput;date:string;onOpen:OpenOriginal;onVerifyTopics:VerifyTopics};
+
+function SimilarDays(props:SimilarDaysProps){
+ const [expanded,setExpanded]=useState(false);
+ return <details className={s.similarDays} onToggle={event=>setExpanded(event.currentTarget.open)}>
+  <summary>相似的一天</summary>
+  {expanded&&<SimilarDayResults key={props.date} {...props}/>}
+ </details>;
+}
+
+function SimilarDayResults({input,date,onOpen,onVerifyTopics}:SimilarDaysProps){
+ const [verified,setVerified]=useState<{input:SimilarDayInput;state:'allowed'|'unauthorized'|'unknown'}|null>(null);
+ useEffect(()=>{
+  if(input.state!=='ready')return;
+  const request=new AbortController();
+  // A disclosure disposed during mounting should never start a read.
+  queueMicrotask(()=>{
+   if(request.signal.aborted)return;
+   void onVerifyTopics(request.signal).then(allowed=>{
+    if(!request.signal.aborted)setVerified({input,state:allowed===undefined?'unknown':allowed?'allowed':'unauthorized'});
+   },()=>{
+    if(!request.signal.aborted)setVerified({input,state:'unknown'});
+   });
+  });
+  return()=>request.abort();
+ },[input,onVerifyTopics]);
+ const result=useMemo(()=>{
+  if(input.state!=='ready')return input;
+  if(verified?.input!==input)return null;
+  return verified.state==='allowed'?projectSimilarDays(input,date):{state:verified.state};
+ },[input,date,verified]);
+ return <section aria-label="相似的一天">
+   <p className={s.meta}>按已核对的同一关联主题比较更早的日记和 Memos。共同主题多的在前，再按日期从近到远排序。</p>
+   {result&&'incomplete' in result&&result.incomplete&&<p className={s.meta}>部分记录的主题引用待核对，结果可能不完整。</p>}
+   {!result?<p role="status">正在核对关联主题…</p>
+    :result.state!=='ready'?<p role="status">{similarDayMessages[result.state]}</p>
+    :result.days.length===0?<p role="status">已核对的记录中没有同主题的更早日期。</p>
+    :<>
+     {result.days.length>similarDayLimit&&<p className={s.meta}>显示前 {similarDayLimit} 天，共 {result.days.length} 天。</p>}
+     <ul className={s.records}>{result.days.slice(0,similarDayLimit).map(day=><li key={day.date}>
+      <time dateTime={day.date}>{day.date}</time>
+      {day.reasons.length>topicLimit&&<p className={s.meta}>显示 {topicLimit} 个共同主题，共 {day.reasons.length} 个。</p>}
+      {day.reasons.slice(0,topicLimit).map(reason=><div key={reason.id}>
+       <p className={s.meta}>共同主题 {reason.title}</p>
+       <div className={s.recordHeading}>{reason.references.slice(0,referenceLimit).map(ref=><a key={ref.id} href={ref.href}
+        onClick={event=>onOpen(event,ref.id,true)}>{ref.title}<small className={s.meta}> · {ref.source==='memos'?'Memos':'日记'} · 版本 {ref.revision}</small></a>)}</div>
+       {reason.references.length>referenceLimit&&<p className={s.meta}>显示 {referenceLimit} 条来源，共 {reason.references.length} 条。</p>}
+      </div>)}
+     </li>)}</ul>
+    </>}
+ </section>;
+}
+
+type JournalCoverageProps={
+ history:JournalHistory;
+ memos:JournalHistory;
+ similarDays:SimilarDayInput|null;
+ onVerifyTopics:VerifyTopics;
+ onOpen:OpenOriginal;
+ period:JournalPeriod;
+ onPeriodChange:(period:JournalPeriod)=>void;
+ date:string;
+ onDateChange:(date:string)=>void;
+};
+
 /** Read-only views of the same complete, owner-verified snapshot as journal history. */
-export function JournalCoveragePanel({history,memos,onOpen,period,onPeriodChange}:{history:JournalHistory;memos:JournalHistory;onOpen:OpenOriginal;period:JournalPeriod;onPeriodChange:(period:JournalPeriod)=>void}){
- const [date,setDate]=useState(history.today),[inputError,setInputError]=useState('');
+export function JournalCoveragePanel({history,memos,similarDays,onVerifyTopics,onOpen,period,onPeriodChange,date,onDateChange}:JournalCoverageProps){
+ const [inputError,setInputError]=useState('');
  const month=useMemo(()=>journalMonthDays(date,[...history.rows,...memos.rows]),[date,history.rows,memos.rows]);
  const selection=useMemo(()=>projectJournalPeriod(history,date,period),[history,date,period]);
  const memoSelection=useMemo(()=>projectJournalPeriod(memos,date,period),[memos,date,period]);
  const previous=shiftJournalMonth(date,-1),next=shiftJournalMonth(date,1),coverage=history.coverage;
- function select(value:string,grain=period){setDate(value);onPeriodChange(grain);setInputError('');}
+ function select(value:string,grain=period){onDateChange(value);onPeriodChange(grain);setInputError('');}
  function enterDate(value:string){try{validateCalendarDate(value);select(value);}catch{setInputError('请选择有效的参考日期。');}}
  return <section className={s.panel} aria-label="日记日历与周期资料">
   <div className={s.heading}><div><h2>日记日历</h2><p className={s.meta}>北京时间 {history.today}</p></div><Button type="button" variant="outline" onClick={()=>select(history.today,'day')}>回到今天</Button></div>
@@ -48,6 +125,7 @@ export function JournalCoveragePanel({history,memos,onOpen,period,onPeriodChange
     <div className={s.controls}><label>参考日期<input aria-label="参考日期" type="date" min="0001-01-01" max="9999-12-31" value={date} onChange={event=>enterDate(event.target.value)} aria-invalid={!!inputError}/></label><label>资料周期<select aria-label="资料周期" value={period} onChange={event=>onPeriodChange(event.target.value as JournalPeriod)}>{Object.entries(labels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label></div>
     {inputError&&<p role="alert">{inputError}</p>}
     <p className={s.range}>{selection.range.from} 至 {selection.range.to}（含首尾日）</p>
+    {period==='day'&&similarDays&&<SimilarDays input={similarDays} date={date} onOpen={onOpen} onVerifyTopics={onVerifyTopics}/>}
     {selection.range.from>history.today?<p role="status">此周期尚未开始。</p>:<>
     <details>
      <summary>核对本期复盘资料</summary>

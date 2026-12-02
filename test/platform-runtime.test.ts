@@ -1,4 +1,7 @@
 import ts from 'typescript';
+import {createPersonalPlatformHandler} from '../src/personal-candidate/runtime-http.ts';
+import {getRecordableRecipe,listRecipes} from '../src/cooking/catalog.ts';
+import type {Transaction} from '../src/platform/contracts.ts';
 import test from'node:test';import assert from'node:assert/strict';import{execFileSync}from'node:child_process';import{readFileSync}from'node:fs';
 test('default-disabled real runtime returns503 without falling back to fixture or a production URL',()=>{
  const script=`const m=await import('./src/platform/runtime.ts');const r=await m.handlePlatformRequest(new Request('http://127.0.0.1:3190/api/platform/todos'));console.log(JSON.stringify({status:r.status,body:await r.json()}));`;
@@ -31,4 +34,85 @@ test('the public platform route presents its unavailable code without isolation 
  assert.equal(await module.exports.GET(request),response);
  response=Response.json({error:{code:'OWNER_ONLY'}},{status:403,headers});
  assert.equal(await module.exports.GET(request),response);
+});
+
+test('three concurrent owner recipe writes retain identity checks outside the held writer pool',async()=>{
+ const ownerId='synthetic-recipe-owner',spaceId='synthetic-recipe-space',ownerEmail='recipe@example.invalid';
+ const origin='https://recipe.example.invalid',target={ownerId,ownerEmail,baseURL:origin,databaseURL:'postgres://synthetic.invalid/lifeos'};
+ const personal={...target,spaceId,databaseName:'synthetic',approval:'personal-manual-v1',allowedTypes:['todo','journal'],
+  cookingEnabled:true,recipeSelectionEnabled:true} as const;
+ const allHeld=Promise.withResolvers<void>();
+ const pools: SyntheticPool[]=[];
+ let writerHolders=0,saturatedReaderChecks=0,guardRechecks=0,commandsWritten=0;
+ class SyntheticPool{
+  readonly max:number;
+  restricted=false;
+  ownerMfa=false;
+  constructor(options:{max:number}){this.max=options.max;pools.push(this);}
+  readOwner(){
+   if(writerHolders===3){
+    if(this===pools[0]){saturatedReaderChecks++;throw Error('Writer pool has no available owner-read connection');}
+    guardRechecks++;
+   }
+   return {userId:ownerId,email:ownerEmail};
+  }
+  async end(){}
+ }
+ class SyntheticRepository{
+  private readonly writer:SyntheticPool;
+  constructor(writer:SyntheticPool){this.writer=writer;}
+  async transaction<T>(_owner:string,_key:string,apply:(tx:Transaction)=>Promise<T>){
+   assert.equal(this.writer,pools[0]);
+   assert.equal(this.writer.max,3);
+   if(++writerHolders===this.writer.max)allHeld.resolve();
+   await allHeld.promise;
+   try{return await apply({
+    lockRecordIdentity:async()=>{},receipt:async()=>null,get:async()=>null,
+    write:async()=>{commandsWritten++;},saveReceipt:async()=>{},
+   } as unknown as Transaction);}
+   finally{writerHolders--;}
+  }
+ }
+ const mocks:Record<string,object>={
+  pg:{Pool:SyntheticPool},
+  './config.ts':{readPlatformConfig:()=>target},
+  '../personal-candidate/config.ts':{readPersonalConfig:()=>personal},
+  './postgres.ts':{PostgresPlatformRepository:SyntheticRepository,verifyRestrictedPool:async(pool:SyntheticPool)=>{pool.restricted=true;}},
+  '../personal-candidate/owner-mfa.ts':{verifyOwnerMfaPool:async(pool:SyntheticPool)=>{assert.equal(pool.restricted,true);pool.ownerMfa=true;}},
+  '../agent-api/config.ts':{readAgentBusinessModules:()=>({classification:false})},
+  '../business-mcp-oauth/boundary.ts':{readBusinessOAuthConfig:()=>null},
+  '../personal-candidate/auth-policy.ts':{personalAuthPolicy:()=>({assertSessionWrite:async()=>{}})},
+  '../personal-candidate/account-access.ts':{readOwnerAccountAccess:()=>false,ownerAccountAccess:()=>null},
+  '../personal-candidate/owner-recovery-lock.ts':{ownerRecoveryLock:()=>null,ownerRecoveryRateLimit:()=>null},
+  '../personal-candidate/owner-recovery-access.ts':{ownerRecoveryAccess:()=>null},
+  '../agent-authority/owner-adapter.ts':{createOwnerAuthority:()=>null},
+  '../personal-candidate/runtime-http.ts':{createPersonalPlatformHandler,requirePersonalBusinessWrite:()=>{}},
+  './auth.ts':{
+   createPlatformAuth:(_config:unknown,pool:SyntheticPool,options:{readOnlySessions?:boolean})=>{
+    if(options.readOnlySessions){assert.equal(pool.restricted,true);assert.equal(pool.ownerMfa,true);}
+    return pool;
+   },
+   readOwnerPrincipal:async(pool:SyntheticPool)=>pool.readOwner(),
+   readOwnerMfaState:async(pool:SyntheticPool)=>({kind:'ready',principal:pool.readOwner()}),
+  },
+ };
+ const source=readFileSync(new URL('../src/platform/runtime.ts',import.meta.url),'utf8');
+ const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;
+ const runtime={exports:{} as {handlePlatformRequest:(request:Request)=>Promise<Response>}};
+ new Function('require','module','exports',code)((path:string)=>mocks[path]??{},runtime,runtime.exports);
+ const recipes=listRecipes().filter(recipe=>!!getRecordableRecipe(recipe.id)).slice(0,3);
+ assert.equal(recipes.length,3);
+ const statuses=await Promise.all(recipes.map(async({id},index)=>{
+  const response=await runtime.exports.handlePlatformRequest(new Request(origin+'/api/platform/personal/cooking/recipes/'+id,{
+   method:'PUT',headers:{host:new URL(origin).host,origin,'content-type':'application/json','idempotency-key':'synthetic-concurrent-recipe-'+index},
+   body:JSON.stringify({selected:true,expectedRevision:null,expectedOwnerId:ownerId,expectedSpaceId:spaceId}),
+  }));
+  return response.status;
+ }));
+ assert.deepEqual(statuses,[201,201,201]);
+ assert.equal(pools.length,2);
+ assert.deepEqual(pools.map(pool=>[pool.max,pool.restricted,pool.ownerMfa]),[[3,true,true],[2,true,true]]);
+ assert.equal(saturatedReaderChecks,0);
+ assert.ok(guardRechecks>=3,'the requests must revalidate while every writer is held');
+ assert.equal(commandsWritten,3);
 });

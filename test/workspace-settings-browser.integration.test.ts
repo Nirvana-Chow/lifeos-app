@@ -192,7 +192,7 @@ async function fixture(root:string,managedCallback=false,moduleNavigation=false,
   symlink(join(source,'node_modules'),join(root,'node_modules')),
   symlink(join(source,'components'),join(root,'components')),
  ]);
- await writeFile(join(root,'src/platform/runtime.ts'),'export const readPlatformMfaState=async()=>({kind:"ready"}); export const readPlatformPagePrincipal=async(headers?:Headers)=>headers?.has("x-fixture-denied")?null:({id:"synthetic-owner"}); export const readPlatformPasswordCapability=async()=>true; export const readPlatformLoginCapability=async()=>('+JSON.stringify(sessionRecovery?{mode:'personal',enabled:true,sessionDuration:true,ownerAlias:'owner'}:{sessionDuration:false})+');\n');
+ await writeFile(join(root,'src/platform/runtime.ts'),'export const readPlatformMfaState=async()=>({kind:"ready"}); export const readPlatformPagePrincipal=async(headers?:Headers)=>headers?.has("x-fixture-denied")?null:({userId:"synthetic-owner"}); export const readPlatformPasswordCapability=async()=>true; export const readPlatformLoginCapability=async()=>('+JSON.stringify(sessionRecovery?{mode:'personal',enabled:true,sessionDuration:true,ownerAlias:'owner'}:{sessionDuration:false})+');\n');
  if(sessionRecovery)await writeFile(join(root,'src/business-mcp-oauth/page-state.ts'),'export const readOAuthPageState=async()=>null;');
  if(moduleNavigation)await Promise.all(['journal','schedule','media','cooking','portfolio','career','resume','[...section]'].map(name=>
   cp(join(source,'app/personal',name),join(root,'app/personal',name),{recursive:true})));
@@ -758,7 +758,7 @@ test('OPT-IN foreground task editor expiry releases modality and restores its dr
   const page=await browser.newPage({viewport:{width:390,height:844}});t.after(()=>page.close());
   const writes=await installSyntheticReads(page,origin),authPosts:string[]=[];
   let expiresAt=Date.now()+120_000;
-  await page.route(origin+'/api/platform/status',route=>route.fulfill({json:{scope:'synthetic-owner-session'}}));
+  await page.route(origin+'/api/platform/status',route=>route.fulfill({json:{scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:'synthetic-space'}}));
   await page.route(origin+'/api/platform/auth/**',route=>{
    const request=route.request(),path=new URL(request.url()).pathname;
    if(path.endsWith('/get-session')){
@@ -802,6 +802,7 @@ test('OPT-IN foreground task editor expiry releases modality and restores its dr
   await expect(editor).toHaveCount(0);
   const password=page.getByLabel('密码',{exact:true});
   const code=page.getByLabel('验证器动态码',{exact:true});
+  await expect(password).toBeEnabled();
   await password.focus();await expect(password).toBeFocused();
   await page.keyboard.type('Synthetic-browser-password');
   await page.keyboard.press('Tab');await expect(code).toBeFocused();
@@ -867,7 +868,7 @@ test('OPT-IN confirmed header logout clears already loaded private requirements'
  await page.route(origin+'/api/platform/personal/status',route=>route.fulfill({json:{scope:'personal-manual-candidate',ownerId:'synthetic-owner',spaceId:'synthetic-space',storageVerified:true,writable:true,allowedTypes:['todo','journal'],requirementsEnabled:true}}));
  const baseline=requirements(),example=baseline.requirements.find(item=>item.roadmap)!;
  const title='合成退出后应清除的私有需求';
- await page.route(origin+'/api/platform/personal/requirements/snapshot',route=>route.fulfill({json:{scope:'full-current-requirements-snapshot',total:1,truncated:false,observedAt:'2030-11-02T00:00:00Z',baseline,items:[{
+ await page.route(origin+'/api/platform/personal/requirements/snapshot?include=updatedAt',route=>route.fulfill({json:{scope:'full-current-requirements-snapshot',total:1,truncated:false,observedAt:'2030-11-02T00:00:00Z',baseline,items:[{
   id:example.id,revision:1,sourceId:'11111111-1111-4111-8111-111111111111',baselineBinding:requirementBinding(baseline,example.id),baselineConflict:false,
   requirement:{...example,title},fields:{title,body:'合成需求正文',phaseId:example.roadmap!.phaseId,priority:example.roadmap!.priority,plannedStartOn:null,plannedEndOn:null},
  }]}}));
@@ -896,7 +897,7 @@ test('OPT-IN requirements draft survives only same-owner tab revalidation',{
  const baseline=requirements();
  let ownerId='synthetic-owner';
  await page.route(origin+'/api/platform/personal/status',route=>route.fulfill({json:{scope:'personal-manual-candidate',ownerId,spaceId:'synthetic-space',storageVerified:true,writable:true,allowedTypes:['todo','journal'],requirementsEnabled:true}}));
- await page.route(origin+'/api/platform/personal/requirements/snapshot',route=>route.fulfill({json:{scope:'full-current-requirements-snapshot',total:0,truncated:false,observedAt:'2030-11-02T00:00:00Z',baseline,items:[]}}));
+ await page.route(origin+'/api/platform/personal/requirements/snapshot?include=updatedAt',route=>route.fulfill({json:{scope:'full-current-requirements-snapshot',total:0,truncated:false,observedAt:'2030-11-02T00:00:00Z',baseline,items:[]}}));
  await page.goto(origin+'/personal?page=requirements');
  const add=page.getByRole('button',{name:'新增需求',exact:true});
  const draft=page.getByLabel('需求标题',{exact:true});
@@ -987,8 +988,16 @@ test('OPT-IN feedback dirty and uncertain state guards settings links and docume
  await page.goBack({waitUntil:'domcontentloaded'});await expect(original).toBeEnabled();
  // Exercise the privacy recheck required when a document returns from bfcache.
  const privacyRead=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/platform/status');
- await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+ await page.evaluate(()=>{
+  window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+  window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+ });
  assert.equal((await privacyRead).status(),200,'restored synthetic owner passes the fresh platform privacy check');
+ // The feedback controller independently clears its owner binding on pagehide
+ // and rechecks the current owner when the restored document regains focus.
+ const feedbackOwnerRead=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/platform/personal/status');
+ await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+ assert.equal((await feedbackOwnerRead).status(),200);
  await expect(page).toHaveURL(origin+'/personal/requirements/feedback');await expect(original).toBeEnabled();await original.fill('Synthetic unsaved feedback');
  // Exercise delegated same-origin navigation without restoring a hidden navigation link.
  await categories.evaluate(nav=>{

@@ -1,25 +1,35 @@
 import type {RequirementItem} from '../requirements-candidate/service.ts';
-import {requirementDelivery, requirementIsComplete, type RequirementDelivery} from './requirements-delivery.ts';
-import {savedProgressEntries} from './requirements-progress.ts';
+import type {RequirementWorkflow} from '../requirements-candidate/domain.ts';
+import {requirementDelivery} from './requirements-delivery.ts';
+import {savedProgressEntries, savedRequirementWorkflow, workflowProgressLabels} from './requirements-progress.ts';
 
 type ProgressEvidence = {label: string; at?: string; href?: string};
+type RowAction = {label: '阻塞'|'下一步'|'工程下一步'; text: string};
 
-export function requirementRowProgress(row: RequirementItem, delivery: RequirementDelivery | undefined, observedAt: string) {
+function actionSummary(text: string) {
+ const chars = [...text.trim().replace(/\s+/g,' ')];
+ return chars.length>80 ? chars.slice(0,80).join('')+'…' : chars.join('');
+}
+
+function rowAction(row: RequirementItem, workflow: RequirementWorkflow|undefined): RowAction|undefined {
+ if (row.baselineConflict || workflow?.state==='done') return;
+ if (workflow?.state==='blocked' || !row.sourceId) {
+  const blocker = row.requirement.blockedBy.find(value=>value.trim());
+  if (blocker) return {label:'阻塞',text:actionSummary(blocker)};
+ }
+ const savedStep = workflow?.nextStep.trim();
+ if (savedStep) return {label:'下一步',text:actionSummary(savedStep)};
+ const engineeringStep = !row.sourceId && row.requirement.roadmap?.nextStep.trim();
+ if (engineeringStep) return {label:'工程下一步',text:actionSummary(engineeringStep)};
+}
+
+export function requirementRowProgress(row: RequirementItem, observedAt: string) {
  const {requirement:item} = row;
- const workflow = row.baselineConflict ? undefined : row.fields.workflow?.state;
+ const saved = savedRequirementWorkflow(row);
+ const workflow = saved?.state;
  const engineering = requirementDelivery(item,undefined,undefined,observedAt);
- let state = '推进未记录';
- if (requirementIsComplete(item, delivery, observedAt)) state = '已完成';
- else if (workflow === 'blocked') state = '有阻塞';
- else if (engineering.state === 'live') state = '已上线，待验收';
- else if (engineering.state === 'merged') state = '待上线';
- else if (workflow === 'awaiting_review') state = '待工程检查';
- else if (workflow === 'done' || item.roadmap?.implementation === 'implemented' || item.status === 'awaiting_acceptance' || item.status === 'accepted') state = '待核实上线';
- else if (workflow === 'in_progress') state = '登记为开发中';
- else if (workflow === 'planned') state = '待开发';
- else if (item.blockedBy.length) state = '有阻塞';
- else if (engineering.state === 'in_progress') state = engineering.result ? '已有开发进展' : '登记为开发中';
- else if (engineering.state === 'not_implemented') state = '待开发';
+ const state = workflow === 'done' ? '已完成' : workflow === 'in_progress' ? '登记为开发中'
+  : workflow ? workflowProgressLabels[workflow] : '推进未记录';
 
  const through = Date.parse(observedAt);
  const proofTime = engineering.time;
@@ -32,5 +42,5 @@ export function requirementRowProgress(row: RequirementItem, delivery: Requireme
  } else if (engineering.result) {
   latest = {label:engineering.result.label, href:engineering.result.href, at:proofTime?.at};
  }
- return {state, latest};
+ return {state, latest,action:rowAction(row,saved)};
 }

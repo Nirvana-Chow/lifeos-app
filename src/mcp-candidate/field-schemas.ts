@@ -3,6 +3,7 @@
  * authority for dates, cross-field relations, current owner pins and business rules.
  */
 import {z} from 'zod';
+import {cookingRecipeSourcePattern,parseCookingRecipeSource} from '../cooking/recipe-source.ts';
 import {circumferenceSites} from '../personal-health/domain.ts';
 import {requirementWorkflowStates} from '../requirements-candidate/domain.ts';
 import type {FinanceDraft} from '../platform/domain.ts';
@@ -86,7 +87,7 @@ const cooking = z.strictObject({
  schemaVersion:z.literal(1),
  recipe:z.strictObject({
   id:z.string().regex(/^[a-f0-9]{16}$/),
-  sourceUrl:text(2048,true).regex(/^https:\/\/github\.com\/Anduin2017\/HowToCook\/blob\/[a-f0-9]{40}\/dishes\//),
+  sourceUrl:text(2048,true).regex(cookingRecipeSourcePattern).refine(value=>!!parseCookingRecipeSource(value)),
  }).nullable().describe('Use the exact recipe ID and source URL from the LifeOS catalog, or null for a manually named dish. The server verifies the recipe pin.'),
 });
 const record=(personal:z.ZodType,occurredOn:z.ZodType=optionalDate)=>z.strictObject({title:text(240,true),text:text(16384),occurredOn,personal});

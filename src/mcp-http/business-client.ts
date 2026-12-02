@@ -1,4 +1,4 @@
-import {LifeOSApiClient,type CapabilityCatalog,type OperationResult,validateLocalArguments} from '../mcp-candidate/client.ts';
+import {LifeOSApiClient,apiDiscoveryFailure,readApiRateLimit,type CapabilityCatalog,type OperationResult,validateLocalArguments} from '../mcp-candidate/client.ts';
 import {parseArguments,type Operation} from '../mcp-candidate/schemas.ts';
 import {responseEntry,verifyReceipt,verifyCurrent} from '../mcp-candidate/semantic.mjs';
 import {PlatformError} from '../platform/domain.ts';
@@ -62,9 +62,11 @@ export class HttpBusinessClient{
    const catalog=await this.discover(),read=catalog.operations.find(candidate=>candidate.module===operation.module&&candidate.method==='GET'&&candidate.path.endsWith('{id}'));
    if(!read||typeof id!=='string')return{ok:false,status:403,error:'READBACK_UNAVAILABLE'};
    return await this.api.execute(read.id,{id,...(read.path.includes('{type}')?{type:args.type}:{})});
-  }catch{return{ok:false,status:503,error:'READBACK_UNAVAILABLE'};}
+  }catch(error){return apiDiscoveryFailure(error,'READBACK_UNAVAILABLE');}
  }
- async execute(operationId:string,input:unknown):Promise<HttpOperationResult>{
+ // The HTTP handler may supply its own freshly authorized catalog for this one
+ // inbound request. Agent reads, mutations and readback still check current access.
+ async execute(operationId:string,input:unknown,requestCatalog?:CapabilityCatalog):Promise<HttpOperationResult>{
   if(!isBusinessMcpOperation(operationId))return{ok:false,status:403,error:'OPERATION_UNAVAILABLE'};
   let operation:Operation,args:Record<string,unknown>,parsed:ReturnType<typeof parseArguments>;
   try{
@@ -75,16 +77,22 @@ export class HttpBusinessClient{
    if(error&&typeof error==='object'&&'status'in error&&error.status===403)return{ok:false,status:403,error:'OPERATION_UNAVAILABLE'};
    return{ok:false,status:400,error:'INVALID_ARGUMENTS'};
   }
-  try{const catalog=await this.discover();if(!catalog.operations.some(candidate=>candidate.id===operation.id))return{ok:false,status:403,error:'OPERATION_UNAVAILABLE'};}
-  catch{return{ok:false,status:403,error:'API_DISCOVERY_UNAVAILABLE'};}
+  try{const catalog=requestCatalog??await this.discover();if(!catalog.operations.some(candidate=>candidate.id===operation.id))return{ok:false,status:403,error:'OPERATION_UNAVAILABLE'};}
+  catch(error){return apiDiscoveryFailure(error);}
   if(operation.method==='GET'||operation.id==='previewTodoClassification')return this.api.execute(operationId,args);
   const key=parsed.key!;
   const unknown=(error:string,status=0):HttpOperationResult=>({ok:false,status,error,outcome:'unknown',retry:{operationId,idempotencyKey:key,requireSameArguments:true}});
   // Observe a current preimage when available, but never let a stale preimage
   // prevent the authoritative API from replaying an exact durable command.
   const before=operation.method==='PATCH'?await this.readback(operation,args,{}):undefined;
+  if(before?.ok===false&&before.status===429)return before;
   let result:{status:number;data:Record<string,unknown>};
-  try{result=await readResult(await this.transport(this.origin+apiMount+parsed.path,{method:operation.method,signal:AbortSignal.timeout(30000),headers:{authorization:'Bearer '+this.token,'content-type':'application/json','idempotency-key':key},body:JSON.stringify(parsed.body)}),this.token);}
+  try{
+   const response=await this.transport(this.origin+apiMount+parsed.path,{method:operation.method,signal:AbortSignal.timeout(30000),headers:{authorization:'Bearer '+this.token,'content-type':'application/json','idempotency-key':key},body:JSON.stringify(parsed.body)});
+   const rateLimit=readApiRateLimit(response);
+   if(rateLimit){await response.body?.cancel().catch(()=>{});return rateLimit;}
+   result=await readResult(response,this.token);
+  }
   catch{return unknown('API_WRITE_OUTCOME_UNKNOWN');}
   if(result.status<200||result.status>=300){
    const error=typeof result.data.error==='string'&&/^[A-Z][A-Z0-9_]{0,79}$/.test(result.data.error)?result.data.error:'API_ERROR';

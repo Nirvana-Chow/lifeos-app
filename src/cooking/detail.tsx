@@ -1,6 +1,7 @@
 import { ArrowLeft, ExternalLink } from 'lucide-react';
 import Link from 'next/link';
-import type { Recipe } from './catalog';
+import { getRecordableRecipe, type Recipe } from './catalog';
+import { RecipeSelections } from './recipe-selection-workbench';
 import { CookingRecordAction } from './log-action';
 import styles from './workspace.module.css';
 
@@ -31,7 +32,8 @@ function groupLines(lines: string[]) {
   return groups.filter(group => group.entries.length > 0);
 }
 
-export function CookingRecipe({ recipe, categoryLabel }: {recipe: Recipe; categoryLabel: string}) {
+export function CookingRecipe({ recipe, categoryLabel, recipeSelectionEnabled }: {recipe: Recipe; categoryLabel: string; recipeSelectionEnabled?:boolean}) {
+  const recordable = !!getRecordableRecipe(recipe.id);
   const sections = recipe.sections.flatMap(section => {
     const label = sectionNames[section.title as keyof typeof sectionNames];
     const groups = groupLines(section.lines);
@@ -52,7 +54,7 @@ export function CookingRecipe({ recipe, categoryLabel }: {recipe: Recipe; catego
           ))}
         </nav>
         <div className={styles.footer}>
-          {!recipe.referenceOnly && <CookingRecordAction recipeId={recipe.id} />}
+          {recordable && <CookingRecordAction recipeId={recipe.id} />}
           <span>来源：{recipe.attribution?.label ?? 'HowToCook 1.6.0'}</span>
           <a href={recipe.sourceUrl} target="_blank" rel="noreferrer">
             查看原菜谱<ExternalLink aria-hidden="true" size={14} />
@@ -62,8 +64,9 @@ export function CookingRecipe({ recipe, categoryLabel }: {recipe: Recipe; catego
             <a href={recipe.attribution.licenseUrl} target="_blank" rel="noreferrer">{recipe.attribution.license}</a>
           </>}
         </div>
+        {recordable && recipeSelectionEnabled && <RecipeSelections recipeId={recipe.id} />}
         {recipe.attribution && <p className={styles.meta}>{recipe.attribution.changes}</p>}
-        {recipe.referenceOnly && <p className={styles.meta}>参考菜谱，暂不支持关联做饭记录。</p>}
+        {!recordable && <p className={styles.meta}>参考菜谱，暂不支持关联做饭记录。</p>}
       </header>
 
       {sections.map(section => (

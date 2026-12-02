@@ -30,7 +30,7 @@ export async function checkNativeBrowserSessions(t:TestContext,root:string,origi
     const owner=await readOwnerMfaState(reader,config,headers);
     response.statusCode=owner.kind==='ready'?200:owner.kind==='unavailable'?503:401;
     response.setHeader('Content-Type','application/json');
-    response.end('{}');
+    response.end(JSON.stringify(owner.kind==='ready'?{scope:'personal-manual-candidate',ownerId:owner.principal.userId,spaceId:'fixture-space'}:{}));
     return;
    }
    const method=request.method!,parts:Buffer[]=[];

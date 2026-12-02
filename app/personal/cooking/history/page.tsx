@@ -1,6 +1,6 @@
 import { headers } from 'next/headers';
 import { notFound, redirect } from 'next/navigation';
-import { getRecipe } from '../../../../src/cooking/catalog';
+import { getRecordableRecipe } from '../../../../src/cooking/catalog';
 import { CookingHistoryPage } from '../../../../src/cooking/log-workbench';
 import { readPlatformPagePrincipal } from '../../../../src/platform/runtime';
 
@@ -11,7 +11,7 @@ export default async function Page({ searchParams }: {searchParams: Promise<{rec
   const principal = await readPlatformPagePrincipal(await headers()).catch(() => null);
   if (!principal) redirect('/login');
   const { recipe: recipeId } = await searchParams;
-  const recipe = typeof recipeId === 'string' ? getRecipe(recipeId) : undefined;
-  if (recipeId !== undefined && (!recipe || recipe.referenceOnly)) notFound();
+  const recipe = typeof recipeId === 'string' ? getRecordableRecipe(recipeId) : undefined;
+  if (recipeId !== undefined && !recipe) notFound();
   return <CookingHistoryPage recipe={recipe ? {id:recipe.id,name:recipe.name,sourceUrl:recipe.sourceUrl} : null} />;
 }

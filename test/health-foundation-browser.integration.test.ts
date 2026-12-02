@@ -11,7 +11,7 @@ import {cleanupAuthThemeFixture,trackAuthThemeProcess,type FixtureProcess} from 
 
 const spaceId = 'synthetic-health-space';
 const observedAt = '2030-11-02T00:00:00.000Z';
-function healthRecord(n:number,title:string,kind:'sleep'|'strength'|'frisbee'|'body'|'other',state:'planned'|'completed'='completed',occurredOn='2030-11-02') {
+function healthRecord(n:number,title:string,kind:'sleep'|'strength'|'frisbee'|'body'|'other',state:'planned'|'completed'='completed',occurredOn:string|null='2030-11-02') {
   const defaults = emptyHealthFields(kind==='sleep'||kind==='body'?kind:'training','Asia/Shanghai');
   const fields = {...defaults,title,occurredOn};
   if (fields.personal.healthKind==='training') {
@@ -20,9 +20,19 @@ function healthRecord(n:number,title:string,kind:'sleep'|'strength'|'frisbee'|'b
     fields.personal.durationMinutes = 30;
   }
   if (fields.personal.healthKind==='body') {
-    fields.personal.weight={value:70,unit:'kg'};
-    fields.personal.bodyFatPercent=20;
-    fields.personal.circumference.waist = {value:78,unit:'cm'};
+    if(n===6){
+      fields.personal.weight={value:70,unit:'kg'};
+      fields.personal.bodyFatPercent=20;
+      fields.personal.circumference={
+        waist:{value:78,unit:'cm'},chest:{value:35,unit:'in'},hip:{value:90,unit:'cm'},
+        upperArm:{value:28,unit:'cm'},thigh:{value:50,unit:'cm'},calf:{value:34,unit:'cm'},
+      };
+    }else if(n===8){
+      fields.personal.circumference.calf={value:13,unit:'in'};
+    }else if(n===10||n>=20){
+      fields.personal.weight={value:151,unit:'lb'};
+      fields.personal.circumference.waist={value:31,unit:'in'};
+    }
   }
   const id = '10000000-0000-4000-8000-'+String(n).padStart(12,'0');
   return {
@@ -91,20 +101,65 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   await context.addCookies([{name:'health-fixture',value:'owner',url:origin}]);
 
   let writable = false, revokeAfterHistory = false;
+  let deniedRead:{path:string;status:400|401|403}|undefined;
   let verifiedSpace = spaceId;
   let healthEnabled = true, denied = false, truncated = false, foreign = false, reads = 0;
   let items = [
     healthRecord(1,'合成睡眠','sleep'),healthRecord(2,'合成健身','strength'),
     healthRecord(3,'合成飞盘计划','frisbee','planned'),healthRecord(4,'合成飞盘实绩','frisbee'),
-    healthRecord(5,'合成健身计划','strength','planned','2031-02-01'),healthRecord(6,'合成体重体脂','body'),
+    healthRecord(5,'合成健身计划','strength','planned','2031-02-01'),healthRecord(6,'合成完整测量','body'),
+    healthRecord(8,'合成仅小腿围','body','completed',null),
+    healthRecord(9,'合成没有读数','body'),
+    healthRecord(10,'合成英制测量','body'),
   ];
   const writes:string[] = [];
   const detailReads:string[] = [];
+  let savingCase:{
+    where:'write'|'readback'|'status'; status:200|400|401|403; authorized:boolean;
+    record:ReturnType<typeof healthRecord>; receipt?:ReturnType<typeof healthRecord>;
+    requests:{key:string|null;body:unknown}[];
+    statusReads?:number; waitForRefresh?:Promise<void>;
+  }|undefined;
   await page.route('**/api/platform/**',async route => {
     const request = route.request(), url = new URL(request.url());
-    if(request.method()!=='GET'){writes.push(request.method());return route.fulfill({status:405,json:{}});}
+    if(request.method()!=='GET'){
+      writes.push(request.method());
+      const attempt=savingCase;
+      if(request.method()!=='PATCH'||!attempt||url.pathname!=='/api/platform/personal/health/'+attempt.record.id)
+        return route.fulfill({status:405,json:{}});
+      const body=request.postDataJSON();
+      attempt.requests.push({key:request.headers()['idempotency-key']??null,body});
+      if(!attempt.authorized&&attempt.where==='write')
+        return route.fulfill({status:attempt.status,json:{error:{code:attempt.status===400?'PERSONAL_TYPE_DENIED':'ACCESS_DENIED'}}});
+      if(attempt.receipt)return route.fulfill({json:{entry:attempt.receipt,duplicate:true}});
+      assert.equal(body.expectedRevision,attempt.record.revision);
+      assert.equal(body.spaceId,spaceId);
+      assert.equal(body.confirmed,true);
+      attempt.receipt={...attempt.record,revision:attempt.record.revision+1,draft:{...body.fields,disposition:'reference'}};
+      items=items.map(item=>item.id===attempt.record.id?attempt.receipt!:item);
+      return route.fulfill({json:{entry:attempt.receipt,duplicate:false}});
+    }
+    if(savingCase?.receipt&&!savingCase.authorized&&savingCase.where==='readback'&&
+      url.pathname==='/api/platform/personal/health/'+savingCase.record.id)
+      return route.fulfill({status:savingCase.status,json:{error:{code:savingCase.status===400?'PERSONAL_TYPE_DENIED':'ACCESS_DENIED'}}});
+    if(deniedRead?.path===url.pathname){
+      const error={message:'合成健康原件读取被拒绝',
+        ...(deniedRead.status===400?{code:'PERSONAL_TYPE_DENIED'}:{})};
+      return route.fulfill({status:deniedRead.status,json:{error}});
+    }
     if(url.pathname.endsWith('/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
-    if(url.pathname.endsWith('/status'))return route.fulfill({json:{scope:'personal-manual-candidate',ownerId:'synthetic-health-owner',spaceId:verifiedSpace,storageVerified:true,writable,allowedTypes:['todo','journal'],healthEnabled}});
+    if(url.pathname.endsWith('/status')){
+      const status={scope:'personal-manual-candidate',ownerId:'synthetic-health-owner',spaceId:verifiedSpace,
+        storageVerified:true,writable,allowedTypes:['todo','journal'],healthEnabled};
+      const attempt=savingCase;
+      if(attempt?.where==='status'&&attempt.receipt&&!attempt.authorized&&url.pathname==='/api/platform/personal/status'){
+        attempt.statusReads=(attempt.statusReads??0)+1;
+        if(attempt.statusReads===1)return route.fulfill({json:{...status,healthEnabled:false}});
+        // A later refresh must remain pending while the post-save UI is inspected.
+        await attempt.waitForRefresh;
+      }
+      return route.fulfill({json:status});
+    }
     if(url.pathname.endsWith('/health/snapshot')){
       reads++;
       if(denied)return route.fulfill({status:403,json:{error:{message:'合成读取拒绝'}}});
@@ -129,6 +184,63 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
     }
     return route.fulfill({status:404,json:{}});
   });
+  await t.test('direct detail and history denials conceal health data until rechecked',async()=>{
+    const list=origin+'/personal/health#body-weight';
+    const id=items[5].id;
+    const detailPath='/api/platform/personal/health/'+id;
+    const row=(name:string)=>page.getByRole('button',{name,exact:true});
+    const nav=page.getByRole('navigation',{name:'健康分区'});
+    const complete=page.getByRole('link',{name:'合成完整测量',exact:true});
+    const dialog=page.getByRole('dialog');
+    const title=dialog.getByRole('textbox',{name:'标题',exact:true});
+    const create=row('新增身体测量');
+    const trend=page.getByRole('region',{name:'健康趋势'});
+    const concealment=async(path:string,status:400|401|403,open:()=>Promise<unknown>,reopensOriginal=false)=>{
+      deniedRead={path,status};
+      const response=page.waitForResponse(result=>new URL(result.url()).pathname===path&&result.status()===status);
+      await open();
+      await response;
+      await expect(page.getByRole('alert').filter({hasText:'健康记录访问权限须重新核对'})).toBeVisible();
+      assert.deepEqual(await Promise.all([nav.count(),complete.count(),trend.count(),dialog.count()]),[0,0,0,0]);
+      assert.equal(await create.isDisabled(),true);
+      assert.deepEqual(writes,[]);
+      deniedRead=undefined;
+      await row('刷新').click();
+      if(reopensOriginal)await expect(dialog.getByRole('button',{name:'保存',exact:true})).toBeEnabled();
+      else await expect(create).toBeEnabled();
+      t.diagnostic((path.endsWith('/history')?'history':'detail')+' '+status+' concealed data and recovered after refresh');
+    };
+    try{
+      writable=true;
+      await page.goto(list);
+      await expect(create).toBeEnabled();
+      for(const path of [detailPath,detailPath+'/history']){
+        for(const status of [400,401,403] as const){
+          await expect(complete).toBeVisible();
+          await concealment(path,status,()=>complete.click());
+          await expect(page).toHaveURL(list);
+        }
+      }
+
+      await row('趋势').click();
+      await expect(trend).toBeVisible();
+      await concealment(detailPath,401,()=>page.evaluate(hash=>{window.location.hash=hash;},'body-weight/'+id),true);
+      await expect(title).toHaveValue('合成完整测量');
+      await title.fill('合成失效草稿');
+      await concealment(detailPath+'/history',403,()=>page.evaluate(()=>{
+        window.dispatchEvent(new Event('pagehide'));
+        window.dispatchEvent(new Event('pageshow'));
+      }),true);
+      await expect(title).toHaveValue('合成完整测量');
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expect(create).toBeEnabled();
+      assert.deepEqual(writes,[]);
+    }finally{
+      deniedRead=undefined;
+      writable=false;
+    }
+  });
   await page.goto(origin+'/personal');
   const modules = page.locator('header').getByRole('navigation',{name:'切换模块',exact:true});
   await modules.getByRole('link',{name:'身体基础',exact:true}).click();
@@ -139,6 +251,7 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   const sleep = nav.getByRole('link',{name:'睡眠',exact:true});
   const row = (name:string) => page.getByRole('button',{name,exact:true});
   const dialog = page.getByRole('dialog');
+  const heatmap = page.getByRole('group',{name:'已读运动日历热力图',exact:true});
   const filters = page.getByRole('region',{name:'运动记录筛选'});
   const skip = page.getByRole('link',{name:'跳到主要内容',exact:true});
   const main = page.locator('main#personal-main');
@@ -148,50 +261,370 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
     await expect(skip).toBeFocused();
     await page.keyboard.press('Enter');
   }
-  await expect(body).toHaveAttribute('aria-current','location');
-  await expect(row('合成体重体脂')).toBeVisible();
-  await expect(row('合成睡眠')).toHaveCount(0);
-  await expect(row('合成健身')).toHaveCount(0);
-  await expect(page.getByText('饮食 · 未接入')).toBeVisible();
-  const bodyTable = page.getByRole('table');
-  await expect(bodyTable.getByText('70 kg · 20% · 腰围 78 cm')).toBeVisible();
-  for (const width of [1365,390]) {
+  const bodyNav=page.getByRole('navigation',{name:'身体指标记录',exact:true});
+  const weight=bodyNav.getByRole('link',{name:'体重',exact:true});
+  const fat=bodyNav.getByRole('link',{name:'体脂',exact:true});
+  const circumference=bodyNav.getByRole('link',{name:'围度',exact:true});
+  const complete=page.getByRole('link',{name:'合成完整测量',exact:true});
+  const calfOnly=page.getByRole('link',{name:'合成仅小腿围',exact:true});
+  const bodyTable=page.getByRole('table');
+  const id=items[5].id;
+  const canonical=origin+'/personal/health';
+  const proof=process.env.LIFEOS_HEALTH_PROOF_DIR;
+  const title=dialog.getByRole('textbox',{name:'标题',exact:true});
+  for(const width of [390,430,1365]){
     await page.setViewportSize({width,height:900});
-    await expect(nav).toBeVisible();
-    const tableBounds = await bodyTable.boundingBox();
-    assert.ok(tableBounds && tableBounds.height<245,'one body record should not reserve a full viewport');
-    await expect.poll(()=>bodyTable.getByText('70 kg · 20% · 腰围 78 cm').evaluate(summary=>{
-      const range = document.createRange();
-      range.selectNodeContents(summary);
-      const text = range.getBoundingClientRect();
-      const table = summary.closest('table')!.getBoundingClientRect();
-      return text.left>=table.left && text.right<=Math.min(table.right,innerWidth)-8;
-    }),{message:'body metrics must fully fit the visible table width'}).toBe(true);
+    await body.click();
+    await expect(page).toHaveURL(canonical+'#body');
+    await expect(body).toHaveAttribute('aria-current','location');
+    await expect(bodyTable).toHaveCount(0);
+    await expect(page.getByText('饮食 · 未接入')).toBeVisible();
+    for(const link of [weight,fat,circumference]){
+      await expect(link).toBeInViewport({ratio:1});
+      await expect.poll(async()=>Math.floor((await link.boundingBox())?.height??0)).toBeGreaterThanOrEqual(width===1365?32:44);
+    }
+    if(proof)await page.screenshot({path:join(proof,`body-entrances-${width}.png`),animations:'disabled'});
+    for(const [section,link,summary] of [
+      ['weight',weight,'70 kg'],['fat',fat,'20%'],
+      ['circumference',circumference,'腰围 78 cm · 胸围 35 in · 臀围 90 cm · 上臂围 28 cm · 大腿围 50 cm · 小腿围 34 cm'],
+    ] as const){
+      await link.focus();
+      await page.keyboard.press('Enter');
+      await expect(link).toBeFocused();
+      await expect(link).toHaveAttribute('aria-current','location');
+      const fragment='#body-'+section;
+      await expect(page).toHaveURL(canonical+fragment);
+      await expect(complete).toHaveAttribute('href',fragment+'/'+id);
+      await expect(bodyTable.getByText(summary,{exact:true})).toBeVisible();
+      await expect.poll(()=>bodyTable.getByText(summary,{exact:true}).evaluate(element=>{
+        const range=document.createRange();
+        range.selectNodeContents(element);
+        const viewport=element.closest('[data-slot="data-grid-table-viewport"]')!.getBoundingClientRect();
+        return [...range.getClientRects()].every(rect=>rect.left>=viewport.left && rect.right<=Math.min(viewport.right,innerWidth));
+      })).toBe(true);
+      await expect(calfOnly).toHaveCount(section==='circumference'?1:0);
+      await expect(page.getByText('合成没有读数',{exact:true})).toHaveCount(0);
+      if(section==='circumference'){
+        await expect(bodyTable.getByText('小腿围 13 in',{exact:true})).toBeVisible();
+        await expect(calfOnly.locator('..').locator('time')).toHaveCount(0);
+        if(proof)await page.screenshot({path:join(proof,`body-circumference-${width}.png`),animations:'disabled'});
+      }
+      const readsBefore=detailReads.length;
+      await complete.click();
+      await expect(page).toHaveURL(canonical+fragment+'/'+id);
+      await expect(title).toHaveValue('合成完整测量');
+      assert.deepEqual(detailReads.slice(readsBefore),[id]);
+      await expect(dialog.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expect(page).toHaveURL(canonical+fragment);
+      await expect(complete).toBeFocused();
+    }
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-    const proof = process.env.LIFEOS_HEALTH_PROOF_DIR;
-    if(proof) await page.screenshot({path:join(proof,`body-${width}.png`),animations:'disabled'});
+    t.diagnostic('body categories and original ID at '+width+' px: '+id);
   }
-  await page.setViewportSize({width:1365,height:900});
-  await row('合成体重体脂').click();
-  await expect(dialog.getByRole('textbox',{name:'标题',exact:true})).toHaveValue('合成体重体脂');
+
+  await page.goForward();
+  await expect(title).toHaveValue('合成完整测量');
+  await page.reload();
+  await expect(title).toHaveValue('合成完整测量');
   await dialog.getByText('身体围度（可留空）',{exact:true}).click();
   await expect(dialog.getByLabel('腰围',{exact:true})).toHaveValue('78');
-  await expect(dialog.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
+  await expect(dialog.getByLabel('小腿围',{exact:true})).toHaveValue('34');
+  await page.goBack();
+  await expect(dialog).toHaveCount(0);
+  await expect(complete).toBeFocused();
+  await page.goBack();
+  await expect(fat).toHaveAttribute('aria-current','location');
+  await expect(fat).toBeFocused();
+  await page.goForward();
+  await expect(circumference).toBeFocused();
+  await row('趋势').click();
+  await expect(page.getByLabel('查看指标').locator('option')).toHaveText(['腰围','胸围','臀围','上臂围','大腿围','小腿围']);
+  await expect(page.getByRole('img',{name:/^腰围，cm，1 条有日期的记录/})).toBeVisible();
+  await expect(page.getByRole('img',{name:/^腰围，in，1 条有日期的记录/})).toBeVisible();
+  await expect(page.getByText(/1 条日期未知，1 条指标未知/)).toBeVisible();
+  await t.test('canonical circumference trend uses a readable ReUI chart at desktop and phone widths',async()=>{
+    const chart=page.getByRole('img',{name:'腰围，cm，1 条有日期的记录',exact:true});
+    await expect(chart).toHaveAttribute('data-slot','chart');
+    await expect(chart.locator('svg')).toBeVisible();
+    for(const width of [1365,390,430]){
+      await page.setViewportSize({width,height:900});
+      await expect.poll(()=>chart.evaluate(host=>{
+        const svg=host.querySelector('svg');
+        return !!svg&&svg.getBoundingClientRect().width===host.clientWidth&&host.clientWidth<=innerWidth;
+      })).toBe(true);
+    }
+    await page.setViewportSize({width:390,height:900});
+    try{
+      for(const colorScheme of ['light','dark'] as const){
+        await page.emulateMedia({colorScheme});
+        await expect(page.locator('html')).toHaveAttribute('data-lifeos-theme',colorScheme);
+        const contrast=await chart.evaluate(host=>{
+          const marker=host.querySelector('.recharts-scatter-symbol path');
+          const tick=host.querySelector('.recharts-cartesian-axis-tick-value');
+          if(!marker||!tick)throw Error('Scatter marker or axis tick missing');
+          const paint=document.createElement('canvas').getContext('2d')!;
+          function luminance(color:string){
+            paint.clearRect(0,0,1,1);
+            paint.fillStyle=color;
+            paint.fillRect(0,0,1,1);
+            const [r,g,b]=Array.from(paint.getImageData(0,0,1,1).data).map(value=>{
+              const channel=value/255;
+              return channel<=0.04045?channel/12.92:((channel+0.055)/1.055)**2.4;
+            });
+            return 0.2126*r+0.7152*g+0.0722*b;
+          }
+          let surface:Element=document.documentElement;
+          for(let element:Element|null=host;element;element=element.parentElement){
+            if(getComputedStyle(element).backgroundColor!=='rgba(0, 0, 0, 0)'){
+              surface=element;
+              break;
+            }
+          }
+          const background=luminance(getComputedStyle(surface).backgroundColor);
+          const ratio=(element:Element)=>{
+            const foreground=luminance(getComputedStyle(element).fill);
+            return (Math.max(foreground,background)+0.05)/(Math.min(foreground,background)+0.05);
+          };
+          return {marker:ratio(marker),tick:ratio(tick)};
+        });
+        assert.ok(contrast.marker>=3,colorScheme+' marker contrast '+contrast.marker);
+        assert.ok(contrast.tick>=4.5,colorScheme+' axis text contrast '+contrast.tick);
+        t.diagnostic(colorScheme+' circumference chart contrast: point '+contrast.marker.toFixed(2)+':1, tick '+contrast.tick.toFixed(2)+':1');
+      }
+    }finally{
+      await page.emulateMedia({colorScheme:'light'});
+      await page.setViewportSize({width:1365,height:900});
+    }
+  });
+  await t.test('circumference trends select only recorded sites and open the same original',async()=>{
+    const originalItems=items;
+    const measurement=(n:number,title:string,date:string|null,site:'upperArm'|'thigh',value:number,unit:'cm'|'in')=>{
+      const record=healthRecord(n,title,'body','completed',date);
+      const fields=record.source.original.input.fields;
+      if(fields.personal.healthKind!=='body')throw Error('body expected');
+      fields.personal.circumference[site]={value,unit};
+      return record;
+    };
+    const arm=measurement(11,'合成上臂原件','2030-11-01','upperArm',28.123456789,'cm');
+    const thigh=measurement(12,'合成大腿原件','2030-11-03','thigh',50,'cm');
+    const metric=page.getByRole('combobox',{name:'查看指标',exact:true});
+    const trend=page.getByRole('region',{name:'健康趋势',exact:true});
+    const search=page.getByRole('textbox',{name:/^搜索/});
+    items=[arm,thigh,
+      measurement(13,'合成英制上臂','2030-11-04','upperArm',12,'in'),
+      measurement(14,'合成未标日期上臂',null,'upperArm',29,'cm'),
+      healthRecord(15,'合成只有标题','body'),
+    ];
+    try{
+      await page.setViewportSize({width:390,height:900});
+      await row('刷新').click();
+      await expect(metric.locator('option')).toHaveText(['上臂围','大腿围']);
+      await expect(metric).toHaveValue('upperArm');
+      const metricChart=(name:string)=>trend.getByRole('img',{name,exact:true});
+      const armCm=metricChart('上臂围，cm，1 条有日期的记录');
+      const armIn=metricChart('上臂围，in，1 条有日期的记录');
+      for(const [chart,date,value] of [[armCm,'2030-11-01','28.123456789 cm'],[armIn,'2030-11-04','12 in']] as const){
+        await expect(chart).toHaveAttribute('data-slot','chart');
+        const series=chart.locator('..');
+        await series.getByText('数据明细（1 条）',{exact:true}).click();
+        const rows=series.getByRole('table').getByRole('row');
+        await expect(rows).toHaveCount(2);
+        await expect(rows.nth(1).getByRole('cell')).toHaveText([date,value,'1']);
+      }
+      for(const width of [390,430,1365]){
+        await page.setViewportSize({width,height:900});
+        await expect.poll(()=>armCm.evaluate(host=>{
+          const svg=host.querySelector('svg');
+          const ticks=Array.from(host.querySelectorAll('.recharts-yAxis-tick-labels .recharts-cartesian-axis-tick-value'));
+          if(!svg||!ticks.length)return false;
+          const bounds=svg.getBoundingClientRect();
+          return ticks.every(tick=>{
+            const label=tick.getBoundingClientRect();
+            return label.width>0&&label.left>=bounds.left&&label.right<=bounds.right;
+          });
+        })).toBe(true);
+      }
+      await page.setViewportSize({width:390,height:900});
+      await expect(trend.getByText(/1 条日期未知，2 条指标未知/)).toBeVisible();
+
+      await row('刷新').focus();
+      await page.keyboard.press('Tab');
+      await expect(metric).toBeFocused();
+      if(process.platform==='darwin'){
+        const keyboard=await context.newCDPSession(page);
+        try{await keyboard.send('Input.dispatchKeyEvent',{type:'char',key:'大',text:'大'});}
+        finally{await keyboard.detach();}
+      }else await page.keyboard.press('End');
+      await expect(metric).toHaveValue('thigh');
+      await expect(metricChart('大腿围，cm，1 条有日期的记录')).toBeVisible();
+      await expect(armCm).toHaveCount(0);
+      await expect(metric).toBeFocused();
+
+      await search.fill('合成上臂原件');
+      await expect(metric.locator('option')).toHaveText(['上臂围']);
+      await expect(armCm).toBeVisible();
+      await search.fill('合成未标日期上臂');
+      await expect(trend.getByText(/1 条日期未知/)).toBeVisible();
+      await expect(trend.getByRole('img')).toHaveCount(0);
+      await search.fill('合成只有标题');
+      await expect(metric).toHaveCount(0);
+      await expect(trend.getByText('当前筛选没有围度记录。',{exact:true})).toBeVisible();
+      await expect(trend.getByText(/0 条日期未知，1 条指标未知/)).toBeVisible();
+      await search.fill('');
+      await expect(metric).toHaveValue('thigh');
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+
+      await row('表格').click();
+      const original=page.getByRole('link',{name:'合成上臂原件',exact:true});
+      await expect(original).toHaveAttribute('href','#body-circumference/'+arm.id);
+      const readsBefore=detailReads.length;
+      await original.click();
+      await expect(page).toHaveURL(canonical+'#body-circumference/'+arm.id);
+      await expect(title).toHaveValue('合成上臂原件');
+      assert.deepEqual(detailReads.slice(readsBefore),[arm.id]);
+      await dialog.getByText('身体围度（可留空）',{exact:true}).click();
+      await expect(dialog.getByLabel('上臂围',{exact:true})).toHaveValue('28.123456789');
+      await page.keyboard.press('Escape');
+      await expect(original).toBeFocused();
+      await row('趋势').click();
+      await expect(metric).toHaveValue('thigh');
+      assert.deepEqual(writes,[]);
+    }finally{
+      items=originalItems;
+      await row('刷新').click();
+      await page.setViewportSize({width:1365,height:900});
+    }
+  });
+  await weight.click();
+  await row('趋势').click();
+  await expect(page.getByRole('img',{name:/^体重，kg，1 条有日期的记录/})).toBeVisible();
+  await expect(page.getByRole('img',{name:/^体重，lb，1 条有日期的记录/})).toBeVisible();
+
+  await page.setViewportSize({width:390,height:900});
+  await body.click();
+  await page.getByRole('link',{name:'查看全部原始身体测量',exact:true}).click();
+  await expect(page).toHaveURL(canonical+'#body-originals');
+  await row('合成没有读数').click();
+  await expect(title).toHaveValue('合成没有读数');
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
-  await row('趋势').click();
-  await expect(page.getByLabel('查看指标').locator('option')).toHaveText(['体重','体脂率','腰围']);
-  await page.getByLabel('查看指标').selectOption('waist');
-  await expect(page.getByRole('img',{name:/^腰围，cm，1 条有日期的记录/})).toBeVisible();
 
-  await page.goto(origin+'/personal/health#body');
+  const originalItems=items;
+  items=[...items,...Array.from({length:35},(_,i)=>healthRecord(i+20,'合成滚动测量 '+i,'body'))];
+  await weight.click();
+  await row('刷新').click();
+  await expect(page.getByText('37 条',{exact:true})).toBeVisible();
+  const viewport=page.locator('[data-slot="data-grid-table-viewport"]');
+  await viewport.evaluate(element=>{element.scrollTop=1300;});
+  await expect.poll(()=>viewport.evaluate(element=>element.scrollTop)).toBeGreaterThan(1000);
+  const scrollRecord=page.getByRole('link',{name:'合成滚动测量 15',exact:true});
+  await scrollRecord.click();
+  await expect(title).toHaveValue('合成滚动测量 15');
+  await page.keyboard.press('Escape');
+  await expect(scrollRecord).toBeFocused();
+  assert.ok(await viewport.evaluate(element=>element.scrollTop)>1000);
+  const rowOffset=()=>scrollRecord.evaluate(element=>element.getBoundingClientRect().top-
+   element.closest('[data-slot="data-grid-table-viewport"]')!.getBoundingClientRect().top);
+  const beforeSwitch=await rowOffset();
+  await fat.click();
+  await page.goBack();
+  await expect(weight).toBeFocused();
+  await expect.poll(async()=>Math.abs((await rowOffset())-beforeSwitch)).toBeLessThan(16);
+  assert.ok(await viewport.evaluate(element=>element.scrollTop)>1000);
+  t.diagnostic('390 px list restored the same row within 16px after category traversal');
+  const farId=items.find(record=>record.draft.title==='合成滚动测量 29')!.id;
+  await page.goto(canonical+'#body-weight/'+farId);
+  await expect(title).toHaveValue('合成滚动测量 29');
+  await page.reload();
+  await expect(title).toHaveValue('合成滚动测量 29');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('link',{name:'合成滚动测量 29',exact:true})).toBeFocused();
+  items=originalItems;
+
+  await page.goto(canonical+'#body-circumference/'+items[6].id);
+  await expect(title).toHaveValue('合成仅小腿围');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL(canonical+'#body-circumference');
+  await expect(calfOnly).toBeFocused();
+  const beforeUnknown=detailReads.length;
+  await page.goto(canonical+'#body-weight/'+items[6].id);
+  await expect(page.getByText('这条身体测量记录不在当前分区的已读列表。',{exact:true})).toBeVisible();
+  assert.equal(detailReads.length,beforeUnknown);
+
+  await page.goto(canonical+'#body-fat');
+  await page.reload();
+  await expect(complete).toBeVisible();
+  revokeAfterHistory=true;
+  await complete.click();
+  await expect(page.getByRole('alert').filter({hasText:'此模块尚未开放。'})).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await expect(complete).toHaveCount(0);
+  await expect(bodyNav).toHaveCount(0);
+  const revokedReads=detailReads.length;
+  await page.goto(canonical+'#body-fat/'+id);
+  await expect(page.getByRole('alert').filter({hasText:'此模块尚未开放。'})).toBeVisible();
+  assert.equal(detailReads.length,revokedReads);
+  assert.deepEqual(writes,[]);
+  healthEnabled=true;
+  await page.setViewportSize({width:1365,height:900});
+  await page.goto(canonical+'#body');
   await page.reload();
   await expect(body).toHaveAttribute('aria-current','location');
-  await expect(row('合成体重体脂')).toBeVisible();
+  await expect(weight).toBeVisible();
+  await expect(row('合成睡眠')).toHaveCount(0);
+  await expect(row('合成健身')).toHaveCount(0);
+  await t.test('canonical exercise heatmap restores focus to the selected record on a multi-record day',async()=>{
+    await page.goto(origin+'/personal/health#exercise');
+    await row('日历').click();
+    const date = heatmap.getByRole('button',{name:'2030-11-02，运动次数 2',exact:true});
+    await expect(date).toBeVisible();
+    await expect(heatmap.getByRole('button')).toHaveCount(1);
+    await date.press('Enter');
+    const records = page.getByRole('group',{name:'2030-11-02 的运动记录',exact:true});
+    const trigger = records.getByRole('button',{name:/^合成健身/});
+    await expect(records).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(records.getByRole('button',{name:'收起当日记录',exact:true})).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(trigger).toBeFocused();
+    const before = detailReads.length;
+    await page.keyboard.press('Enter');
+    await expect(dialog.getByRole('textbox',{name:'标题',exact:true})).toHaveValue('合成健身');
+    await expect(dialog.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
+    assert.deepEqual(detailReads.slice(before),[items[1].id]);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await records.getByRole('button',{name:'收起当日记录',exact:true}).press('Enter');
+    await expect(date).toBeFocused();
+  });
+  await t.test('canonical exercise heatmap restores focus to a single-record date after keyboard readback',async()=>{
+    await page.goto(origin+'/personal/health#exercise');
+    await row('日历').click();
+    await page.getByRole('textbox',{name:'搜索健康',exact:true}).fill('合成飞盘实绩');
+    const date = heatmap.getByRole('button',{name:'2030-11-02，运动次数 1',exact:true});
+    await expect(heatmap.getByRole('button')).toHaveCount(1);
+    await expect(date).toBeVisible();
+    const before = detailReads.length;
+    await date.press('Space');
+    await expect(dialog.getByRole('textbox',{name:'标题',exact:true})).toHaveValue('合成飞盘实绩');
+    await expect(dialog.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
+    assert.deepEqual(detailReads.slice(before),[items[3].id]);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(date).toBeFocused();
+  });
+  await page.goto(canonical+'#body');
+  await page.reload();
+  await expect(weight).toBeVisible();
   await sleep.click();
   await expect(page).toHaveURL(origin+'/personal/health#sleep');
   await expect(row('合成睡眠')).toBeVisible();
-  await expect(row('合成体重体脂')).toHaveCount(0);
+  await expect(complete).toHaveCount(0);
   await expect(row('合成健身')).toHaveCount(0);
   await page.reload();
   await expect(sleep).toHaveAttribute('aria-current','location');
@@ -217,6 +650,27 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   const gym=filters.getByRole('button',{name:'健身训练',exact:true});
   const frisbee=filters.getByRole('button',{name:'飞盘',exact:true});
   const exerciseStatus=filters.getByLabel('运动状态');
+  async function chooseExerciseStatus(value:'planned'|'completed',keyboardOnly=false){
+    if(process.platform==='darwin'){
+      // Chromium on macOS matches native select options by their displayed text.
+      const label=value==='planned'?'计划':'已完成';
+      await expect(exerciseStatus.locator('option[value="'+value+'"]')).toHaveText(label);
+      // Each selection starts a fresh type-ahead sequence.
+      await exerciseStatus.blur();
+      await exerciseStatus.focus();
+      await expect(exerciseStatus).toBeFocused();
+      const keyboard=await context.newCDPSession(page);
+      try{await keyboard.send('Input.dispatchKeyEvent',{type:'char',key:label[0],text:label[0]});}
+      finally{await keyboard.detach();}
+    }else if(keyboardOnly){
+      await exerciseStatus.focus();
+      await expect(exerciseStatus).toBeFocused();
+      await page.keyboard.press('End');
+    }else{
+      await exerciseStatus.selectOption(value);
+    }
+    await expect(exerciseStatus).toHaveValue(value);
+  }
   items=[...items,healthRecord(7,'合成其他运动','other')];
   writable=true;
   await page.reload();
@@ -244,10 +698,10 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
     await expect(row('合成健身')).toBeVisible();
     await frisbee.click();
     await expect(row('合成其他运动')).toHaveCount(0);
-    await exerciseStatus.selectOption('planned');
+    await chooseExerciseStatus('planned');
     await expect(row('合成飞盘计划')).toBeVisible();
     await expect(row('合成飞盘实绩')).toHaveCount(0);
-    await exerciseStatus.selectOption('completed');
+    await chooseExerciseStatus('completed');
     const completed=row('合成飞盘实绩');
     await expect(completed).toBeVisible();
     await expect(row('合成飞盘计划')).toHaveCount(0);
@@ -292,7 +746,7 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
     await expect(exerciseStatus).toHaveValue('completed');
 
     if(width===390){
-      await exerciseStatus.selectOption('planned');
+      await chooseExerciseStatus('planned');
       const planned=row('合成飞盘计划');
       await planned.click();
       await expect(titleField).toHaveValue('合成飞盘计划');
@@ -310,8 +764,7 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
       await page.goBack();
       await expect(planned).toBeFocused();
       await expect(exerciseStatus).toHaveValue('planned');
-      await exerciseStatus.focus();
-      await page.keyboard.press('End');
+      await chooseExerciseStatus('completed',true);
       await expect(completed).toBeVisible();
       await expect(exerciseStatus).toHaveValue('completed');
     }
@@ -333,6 +786,61 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
     await exercise.click();
     await expect(completed).toBeVisible();
     await expect(exerciseStatus).toHaveValue('completed');
+
+    await body.click();
+    for(const [category,link] of [['weight',weight],['fat',fat],['circumference',circumference]] as const){
+      await link.click();
+      const listLocation=new URL(beforeSleep);
+      listLocation.hash='body-'+category;
+      const sourceLocation=new URL(listLocation);
+      sourceLocation.hash+='/'+id;
+      await expect(page).toHaveURL(listLocation.href);
+      await complete.click();
+      await expect(page).toHaveURL(sourceLocation.href);
+      await expect(titleField).toHaveValue('合成完整测量');
+      assert.equal(detailReads.at(-1),id);
+      await page.goBack();
+      await expect(page).toHaveURL(listLocation.href);
+      await expect(dialog).toHaveCount(0);
+      await expect(complete).toBeFocused();
+      await page.goForward();
+      await expect(page).toHaveURL(sourceLocation.href);
+      await expect(titleField).toHaveValue('合成完整测量');
+      await page.keyboard.press('Escape');
+      await expect(complete).toBeFocused();
+    }
+    await sleep.click();
+    await expect(page).toHaveURL(sleepLocation.href);
+    await expect(row('合成睡眠')).toBeVisible();
+    await page.goBack();
+    await expect(circumference).toHaveAttribute('aria-current','location');
+    await expect(complete).toBeVisible();
+    await exercise.click();
+    await expect(page).toHaveURL(beforeSleep);
+    await expect(completed).toBeVisible();
+    await expect(frisbee).toHaveAttribute('aria-pressed','true');
+    await expect(exerciseStatus).toHaveValue('completed');
+
+    if(width===390){
+      await body.click();
+      await weight.click();
+      revokeAfterHistory=true;
+      await complete.click();
+      const closed=page.getByRole('alert').filter({hasText:'此模块尚未开放。'});
+      await expect(closed).toBeVisible();
+      assert.equal(detailReads.at(-1),id);
+      await page.goBack();
+      await page.goForward();
+      await expect(closed).toBeVisible();
+      await expect(dialog).toHaveCount(0);
+      await expect(complete).toHaveCount(0);
+      await expect(completed).toHaveCount(0);
+      healthEnabled=true;
+      await page.goto(beforeSleep);
+      await page.reload();
+      await expect(completed).toBeVisible();
+    }
+    t.diagnostic('exercise history, three body originals, sleep and restored exercise filters at '+width+' px');
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     assert.deepEqual(writes,[]);
   }
@@ -375,23 +883,23 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   await page.goto(exerciseLink);
   await page.reload();
   await row('表格').click();
-  await expect(row('合成体重体脂')).toHaveCount(0);
+  await expect(complete).toHaveCount(0);
   await expect(row('合成睡眠')).toHaveCount(0);
   await filters.getByRole('button',{name:'健身训练',exact:true}).click();
   await expect(row('合成健身')).toBeVisible();
   await expect(row('合成飞盘实绩')).toHaveCount(0);
-  await filters.getByLabel('运动状态').selectOption('planned');
+  await chooseExerciseStatus('planned');
   await expect(row('合成健身计划')).toBeVisible();
   await expect(row('合成健身')).toHaveCount(0);
-  await filters.getByLabel('运动状态').selectOption('completed');
+  await chooseExerciseStatus('completed');
   await expect(row('合成健身')).toBeVisible();
   await expect(row('合成健身计划')).toHaveCount(0);
   await filters.getByRole('button',{name:'飞盘',exact:true}).click();
   await expect(filters.getByText(/只显示活动类别为「其他」/)).toBeVisible();
-  await filters.getByLabel('运动状态').selectOption('planned');
+  await chooseExerciseStatus('planned');
   await expect(row('合成飞盘计划')).toBeVisible();
   await expect(row('合成飞盘实绩')).toHaveCount(0);
-  await filters.getByLabel('运动状态').selectOption('completed');
+  await chooseExerciseStatus('completed');
   await expect(row('合成飞盘实绩')).toBeVisible();
   await expect(row('合成飞盘计划')).toHaveCount(0);
   await useSkipLink();
@@ -420,7 +928,7 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   const plan = plans.getByRole('button',{name:'合成健身计划',exact:true});
   const completion = row('合成健身');
   const calendar = page.getByRole('region',{name:'运动日历与记录',exact:true});
-  await expect(calendar.getByRole('img',{name:/^已读运动日历，1 个/})).toBeVisible();
+  await expect(heatmap.getByRole('button')).toHaveCount(1);
   await expect(plans.getByRole('row',{name:/2031-02-01.*合成健身计划/})).toBeVisible();
   const analysisHeading = calendar.getByRole('heading',{name:'训练日记分析'});
   for (const activity of [calendar.getByRole('heading',{name:'最近已读运动'}),plans,calendar.getByRole('heading',{name:/^运动热力图/})]) {
@@ -441,7 +949,7 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
     await expect(body).toBeVisible();
     await expect(sleep).toBeVisible();
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-    const proof = process.env.LIFEOS_HEALTH_PROOF_DIR;
+
     if(proof) {
       await nav.scrollIntoViewIfNeeded();
       await page.screenshot({path:join(proof,`exercise-${width}.png`),animations:'disabled'});
@@ -455,10 +963,22 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   const search = page.getByRole('textbox',{name:'搜索健康',exact:true});
   await search.fill('合成飞盘实绩');
   await expect(calendar.getByRole('button',{name:'合成飞盘实绩',exact:true})).toBeVisible();
-  await expect(calendar.getByRole('img',{name:/^已读运动日历，1 个/})).toBeVisible();
+  const filteredDate = heatmap.getByRole('button',{name:'2030-11-02，运动次数 1',exact:true});
+  await expect(heatmap.getByRole('button')).toHaveCount(1);
+  const beforeFilteredRead = detailReads.length;
+  await filteredDate.click();
+  await expect(dialog.getByRole('textbox',{name:'标题',exact:true})).toHaveValue('合成飞盘实绩');
+  await expect(dialog.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
+  assert.deepEqual(detailReads.slice(beforeFilteredRead),[items[3].id]);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(filteredDate).toBeFocused();
   await expect(plans.getByText('当前没有匹配的运动计划。',{exact:true})).toBeVisible();
   await expect(plan).toHaveCount(0);
+  await search.focus();
+  await expect(search).toBeFocused();
   await search.clear();
+  await expect(search).toHaveValue('');
   await expect(plan).toBeVisible();
   await expect(plans.getByText('当前没有匹配的运动计划。',{exact:true})).toHaveCount(0);
   await row('趋势').click();
@@ -466,6 +986,7 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   await page.getByLabel('查看指标').selectOption('trainingMinutes');
   await expect(page.getByText(/2 条训练计划已排除/)).toBeVisible();
   const completedChart = page.getByRole('img',{name:/^已完成训练时长，min，2 条有日期的记录/});
+  await expect(completedChart).toHaveAttribute('data-slot','chart');
   await expect(completedChart.locator('svg')).toBeVisible();
   for (const width of [390,430]) {
     await page.setViewportSize({width,height:844});
@@ -492,7 +1013,7 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   items = [healthRecord(5,'合成健身计划','strength','planned','2031-02-01')];
   await row('刷新').click();
   await expect(plan).toBeVisible();
-  await expect(calendar.getByRole('img',{name:/^已读运动日历/})).toHaveCount(0);
+  await expect(heatmap).toHaveCount(0);
   await row('表格').click();
 
   items = [healthRecord(4,'合成飞盘实绩','frisbee')];
@@ -559,4 +1080,71 @@ export const readPlatformLoginCapability = async () => ({sessionDuration:false})
   await expect(filters).toHaveCount(0);
   assert.equal(reads,before);
   assert.deepEqual(writes,[]);
+
+  await t.test('save denials conceal health records and keep the original request until explicit recovery',async()=>{
+    denied=false;
+    foreign=false;
+    healthEnabled=true;
+    writable=true;
+    await page.setViewportSize({width:1365,height:900});
+    const pendingKey='lifeos.personal.pending.v1:synthetic-health-owner:synthetic-health-space';
+    const pending=()=>page.evaluate(key=>localStorage.getItem(key),pendingKey);
+    const scenarios=[
+      ['status',200],
+      ['write',401],['write',403],['write',400],
+      ['readback',401],['readback',403],['readback',400],
+    ] as const;
+    for(const [where,status] of scenarios){
+      const record=healthRecord(6,'合成保存前测量','body');
+      let allowRefresh=()=>{};
+      const waitForRefresh=where==='status'?new Promise<void>(resolve=>{allowRefresh=resolve;}):undefined;
+      const attempt:NonNullable<typeof savingCase>={where,status,authorized:false,record,requests:[],waitForRefresh};
+      savingCase=attempt;
+      items=[record];
+      try{
+        await page.goto(origin+'/personal/health#body-weight');
+        await page.reload();
+        await page.getByRole('link',{name:record.draft.title,exact:true}).click();
+        const dialog=page.getByRole('dialog');
+        await dialog.getByRole('textbox',{name:'标题',exact:true}).fill('合成更新后测量');
+        const closingStatus=where==='status'?page.waitForResponse(response=>
+          new URL(response.url()).pathname==='/api/platform/personal/status'):null;
+        await dialog.getByRole('button',{name:'保存',exact:true}).click();
+        if(closingStatus){
+          const response=await closingStatus;
+          assert.equal(response.status(),200);
+          assert.deepEqual(await response.json(),{scope:'personal-manual-candidate',
+            ownerId:'synthetic-health-owner',spaceId,storageVerified:true,writable:true,
+            allowedTypes:['todo','journal'],healthEnabled:false});
+        }
+        await expect(dialog,`${where} ${status} should close the health detail`).toHaveCount(0);
+        await expect(page.getByRole('navigation',{name:'健康分区'}),
+          `${where} ${status} should conceal the health workbench before another refresh`).toHaveCount(0);
+        await expect(page.locator(`[data-health-record="${record.id}"]`)).toHaveCount(0);
+        await expect(page.locator('[data-record-notice]')).toHaveCount(0);
+        await expect(page.getByRole('button',{name:'新增身体测量',exact:true})).toBeDisabled();
+        const retained=await pending();
+        assert.ok(retained);
+        assert.equal(JSON.parse(retained).key,attempt.requests[0]?.key);
+        assert.equal(attempt.requests.length,1);
+        assert.equal(items[0].revision,where==='write'?1:2);
+
+        attempt.authorized=true;
+        allowRefresh();
+        await page.getByRole('button',{name:'刷新',exact:true}).click();
+        const recover=page.getByRole('button',{name:/继续上次保存/});
+        await expect(recover).toBeEnabled();
+        await expect(dialog).toHaveCount(0);
+        assert.equal(await pending(),retained);
+        assert.equal(attempt.requests.length,1);
+        await recover.click();
+        await expect(page.locator('[data-record-notice]')).toHaveText(/已保存/);
+        assert.deepEqual(attempt.requests,[attempt.requests[0],attempt.requests[0]]);
+        assert.equal(items[0].revision,2);
+        assert.equal(await pending(),null);
+        t.diagnostic(`health save ${where} ${status} concealed records and recovered the original request`);
+      }finally{allowRefresh();}
+    }
+    savingCase=undefined;
+  });
 });

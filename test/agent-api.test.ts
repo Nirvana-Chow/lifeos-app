@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {MemoryPort} from './helpers/platform.ts';
+import {seedTodoCapture} from './helpers/todo-capture-fixture.ts';
 import {createAgentHandler} from '../src/agent-api/http.ts';
 import {PersonalService} from '../src/personal-candidate/service.ts';
+import {emptyMediaPersonal} from '../src/personal-media/domain.ts';
 
 const baseURL = 'http://127.0.0.1:3190';
 const ownerId = 'synthetic-owner-a';
@@ -92,6 +94,49 @@ test('all-data discovery shows actual policy and refuses an unregistered operati
   assert.equal((await send('/v1/todos/snapshot')).status,403);
 });
 
+test('direct discovery exposes current Media kinds only for ready, authorized HTTP writes',async()=>{
+  const repository=new MemoryPort(),transaction=repository.transaction.bind(repository);
+  repository.transaction=(owner,key,run)=>transaction(owner,key,tx=>run({...tx,lockRecordIdentity:async()=>{},lockAgentGrant:async()=>true}));
+  let grant={grantId:'synthetic-media',ownerId,spaceId,businessDataPolicy:'all-personal-business-v1' as const,
+    allowedOperationIds:['getMedia','createMedia','updateMedia'],scopes:['media:read'] as readonly ('media:read'|'media:write')[]};
+  let updateReady=false;
+  const handler=createAgentHandler({
+    config:{...config,mediaEnabled:true},repository,enabled:true,fenceWrites:true,mountPath:'/api/platform/agent',
+    modules:{organization:false,classification:false,personalRecords:true,businessDataPolicy:true},
+    verify:async()=>grant,readCurrentGrant:async()=>grant,assertWritable:async()=>{},
+    operationAvailable:id=>id!=='updateMedia'||updateReady,
+  });
+  const send=(path:string,method='GET',body?:unknown,key?:string)=>handler(new Request(baseURL+'/api/platform/agent'+path,{
+    method,headers:{host:'127.0.0.1:3190',authorization:'Bearer synthetic-access',...(body?{'content-type':'application/json'}:{}),...(key?{'idempotency-key':key}:{})},
+    ...(body?{body:JSON.stringify(body)}:{}),
+  }));
+  const kinds=['book','film','series','music','photography'];
+  const discover=async()=>await (await send('/v2/capabilities')).json();
+  assert.equal((await discover()).mediaWriteKinds,undefined);
+  grant={...grant,scopes:['media:read','media:write']};
+  const partial=await discover();
+  assert.deepEqual(partial.mediaWriteKinds,{createMedia:kinds});
+  assert.ok(!partial.operations.some((op:{id:string})=>op.id==='updateMedia'));
+  updateReady=true;
+  const catalog=await discover();
+  assert.deepEqual(catalog.mediaWriteKinds,{createMedia:kinds,updateMedia:kinds});
+  const descriptor=catalog.operations.find((op:{id:string})=>op.id==='createMedia');
+  assert.equal(descriptor.path,'/v1/records/media');
+  assert.deepEqual(descriptor.requiredScopes,['media:read','media:write']);
+
+  for(const kind of ['music','photography'] as const){
+    const fields={title:'Synthetic direct '+kind,text:'',occurredOn:null,personal:emptyMediaPersonal(kind)};
+    const saved=await send(descriptor.path,'POST',{fields},'synthetic-direct-create-'+kind);
+    assert.equal(saved.status,201);
+    const {entry}=await saved.json(),path='/v1/records/media/'+entry.id;
+    const updated=await send(path,'PATCH',{expectedRevision:1,fields:{...fields,text:'Updated record'}},'synthetic-direct-update-'+kind);
+    assert.equal(updated.status,200);
+    const read=await send(path);
+    assert.equal(read.status,200);
+    assert.deepEqual((await read.json()).entry,{type:'media',id:entry.id,sourceId:entry.sourceId,revision:2,fields:{...fields,text:'Updated record'}});
+  }
+});
+
 test('full todo snapshot returns complete fields beyond the bounded list without disclosing other types or owners', async () => {
   const {send, repository} = fixture();
   for (let n = 0; n < 55; n++) {
@@ -137,6 +182,19 @@ test('full todo snapshot fails closed when the complete-read adapter is unavaila
   const rejected = await send('/v1/todos/snapshot');
   assert.equal(rejected.status, 503);
   assert.equal(JSON.stringify(rejected.body).includes(fields.title), false);
+});
+
+test('a granted Agent can replay its historical capture receipt using the existing fields-only request', async () => {
+  const {send, repository} = fixture();
+  const key = 'fixture-agent-capture-replay';
+  const stored = await seedTodoCapture(repository,ownerId,spaceId,key,fields,{channel:'agent-api'});
+  assert.equal((await send('/v1/todos','POST','reader',{fields},key)).status,403);
+  const receipt = await send('/v1/todos','POST','writer',{fields},key);
+  assert.equal(receipt.status,200);
+  assert.deepEqual(receipt.body,{duplicate:true,entry:{id:stored.id,sourceId:stored.source.id,revision:1,fields:{...fields,personal:null}}});
+  assert.equal((await send('/v1/todos','POST','writer',{fields,expression:'spoken'},key)).status,400);
+  assert.equal(repository.rows.size,1);
+  assert.equal(repository.events.length,1);
 });
 
 test('shared todo service handles write scope, field rejection, replay, version and readback', async () => {

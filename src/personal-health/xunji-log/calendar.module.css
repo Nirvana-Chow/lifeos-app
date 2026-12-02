@@ -26,3 +26,36 @@
 .dayRecord small{font-size:var(--lo-font-meta);color:var(--muted-foreground)}
 @media(min-width:1024px) and (pointer:fine){.header select{min-height:32px;font-size:14px;padding:4px 8px}.root :global(button[data-slot=button]){min-height:32px;font-size:14px}.root h3{font-size:14px}.table th,.table td{padding-block:8px}}
 @media(max-width:680px){.header{align-items:flex-start}.header label{font-size:16px}.table th:first-child,.table td:first-child{width:100px}.table th,.table td{padding-inline:4px}.root .recordButton{font-size:16px}.metrics{gap:6px}}
+
+.heatmap{container-type:inline-size;min-width:0;color:var(--muted-foreground);font-size:var(--lo-font-meta)}
+.heatmapScroll{overflow-x:auto;padding:3px}
+.heatmapGrid{display:grid;grid-template-columns:22px repeat(var(--weeks),minmax(13px,28px));gap:2px}
+.week,.weekdays{display:grid;grid-template-rows:24px repeat(7,20px);min-width:0;position:relative;align-items:center}
+.weekdays{padding-top:24px;grid-template-rows:repeat(7,20px)}
+.month{position:absolute;top:0;left:2px;white-space:nowrap;line-height:24px}
+.heatmapDay{grid-row:calc(var(--weekday) + 2);position:relative;display:block;width:100%;height:100%;padding:0;border:0;background:transparent}
+button.heatmapDay{cursor:pointer;touch-action:manipulation}
+.heatmapDay::before,.heatmapLegend li span{background:var(--secondary);border:1px solid var(--border);border-radius:3px}
+.heatmapDay::before{content:'';position:absolute;inset:1px}
+.heatmap [data-activity=recorded]::before,.heatmapLegend [data-activity=recorded]{
+  background:color-mix(in srgb,var(--primary) var(--heatmap-intensity,0%),var(--lo-selected));
+  border-color:color-mix(in srgb,var(--primary) 42%,transparent);
+}
+.heatmap [data-activity=unknown]::before,.heatmapLegend [data-activity=unknown]{
+  background:repeating-linear-gradient(135deg,transparent 0 3px,var(--card) 3px 5px) var(--input);
+  border-color:var(--input);
+}
+.heatmap button:hover::before,.heatmap button[aria-expanded=true]::before{border-color:var(--foreground)}
+.heatmap button:focus-visible,.heatmapScroll:focus-visible,.dayRecords:focus-visible{outline:2px solid var(--ring);outline-offset:-2px;border-radius:4px}
+.heatmapLegend{display:flex;flex-wrap:wrap;gap:6px 12px;margin:8px 0 0;padding:0;list-style:none}
+.heatmapLegend li{display:flex;align-items:center;gap:5px}
+.heatmapLegend li span{display:block;flex:none;width:14px;height:14px}
+.maxIntensity{--heatmap-intensity:100%}
+@container (max-width:680px){
+  .heatmapGrid{grid-template-columns:minmax(308px,1fr);gap:0}
+  .week,.weekdays{grid-template-columns:repeat(7,minmax(44px,1fr));grid-template-rows:auto 44px;padding:0;text-align:center}
+  .weekdays{grid-template-rows:24px}
+  .month{position:static;grid-row:1;grid-column:1/-1;text-align:left;padding-inline:4px}
+  .heatmapDay{grid-column:calc(var(--weekday) + 1);grid-row:2}
+  .heatmapDay::before{inset:4px}
+}

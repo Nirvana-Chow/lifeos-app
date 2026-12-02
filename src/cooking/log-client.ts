@@ -1,6 +1,6 @@
 import type { PersonalBinding, PersonalFetch } from '../personal-candidate/client.ts';
 import { ownerRecord, recordFields } from '../personal-candidate/record-model.ts';
-import { cookingReadOptions, readCookingAccess, sameCookingBinding } from './log-access.ts';
+import { assertCookingResponseAccess, cookingReadOptions, CookingScopeLost, cookingUnavailable, readCookingAccess, sameCookingBinding } from './log-access.ts';
 import type { CookingFields } from './log-domain.ts';
 
 const cookingRecordsPath = '/api/platform/personal/cooking';
@@ -39,8 +39,9 @@ export function sortCookingRows(rows: readonly CookingLogRow[]) {
 
 export async function loadCookingHistory(fetcher: PersonalFetch, signal: AbortSignal) {
   const before = await readCookingAccess(fetcher, signal);
-  if (!before) throw Error('当前空间尚未开放做饭记录。');
+  if (!before) throw new CookingScopeLost(cookingUnavailable);
   const response = await fetcher(cookingRecordsPath + '/snapshot', cookingReadOptions(signal));
+  await assertCookingResponseAccess(response, cookingUnavailable);
   const value: unknown = response.ok ? await response.json() : null;
   if (!isObject(value) || value.scope !== 'full-current-snapshot' || value.truncated !== false
     || !Array.isArray(value.items) || value.items.length !== value.total) {
@@ -49,7 +50,8 @@ export async function loadCookingHistory(fetcher: PersonalFetch, signal: AbortSi
   const rows = value.items.map(entry => cookingLogRow(entry, before.spaceId));
   if (new Set(rows.map(row => row.id)).size !== rows.length) throw Error('做饭历史无法核对，请重试。');
   const access = await readCookingAccess(fetcher, signal);
-  if (!access || !sameCookingBinding(before, access)) throw Error('本人空间或记录权限已变化，请重新核对。');
+  if (!access) throw new CookingScopeLost(cookingUnavailable);
+  if (!sameCookingBinding(before, access)) throw new CookingScopeLost();
   return { access, rows:sortCookingRows(rows) };
 }
 
@@ -60,6 +62,7 @@ export async function readCookingRecord(
   signal: AbortSignal,
 ) {
   const response = await fetcher(cookingRecordsPath + '/' + expected.id, cookingReadOptions(signal));
+  await assertCookingResponseAccess(response, '这条做饭记录不存在或当前账号无权查看，请重新读取历史。');
   const value: unknown = response.ok ? await response.json() : null;
   if (!isObject(value)) throw Error('做饭记录读取失败，请重试。');
   const row = cookingLogRow(value.entry, binding.spaceId);
@@ -67,6 +70,7 @@ export async function readCookingRecord(
     throw Error('做饭记录无法核对，请重新读取历史。');
   }
   const access = await readCookingAccess(fetcher, signal);
-  if (!access || !sameCookingBinding(binding, access)) throw Error('本人空间或记录权限已变化，请重新核对。');
+  if (!access) throw new CookingScopeLost(cookingUnavailable);
+  if (!sameCookingBinding(binding, access)) throw new CookingScopeLost();
   return { access, row };
 }

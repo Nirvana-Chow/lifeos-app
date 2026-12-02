@@ -1,7 +1,7 @@
 import {operationWireContract,projectMcpBusinessOperations} from './mcp-exposure.ts';
 export {projectMcpBusinessOperations} from './mcp-exposure.ts';
 import {requirementEventOperations,requirementEventTransports} from '../requirement-events/operations.ts';
-import {personalRecordOperations,feedbackOperations,learningOperations} from './personal-operation-registry.ts';
+import {personalRecordOperations,feedbackOperations,learningOperations,recipeSelectionOperations} from './personal-operation-registry.ts';
 import {storageReviewOperations} from '../storage-review/operations.ts';
 import {fileHandoffOperations} from '../file-handoff/operations.ts';
 import type {AgentScope} from './scopes.ts';
@@ -31,9 +31,11 @@ export const agentOperationRegistry = [
 ] as const;
 
 export const agentOperations=agentOperationRegistry.map(operationWireContract);
+/** Dedicated native operations never enter the ordinary Agent/SDK catalog. */
+export const agentRecipeSelectionOperations=recipeSelectionOperations.map(operationWireContract);
 export const businessMcpOperations=projectMcpBusinessOperations(agentOperationRegistry);
 export const oauthBusinessMcpOperations=projectMcpBusinessOperations(agentOperationRegistry,true);
 export const policyOAuthBusinessMcpOperations=projectMcpBusinessOperations(agentOperationRegistry,true,true);
 export const agentEventTransports=requirementEventTransports;
 /** Full server-owned authorization registry; streaming transports never enter the JSON operation list. */
-export const agentCapabilityOperations=[...agentOperations,...agentEventTransports] as const;
+export const agentCapabilityOperations=[...agentOperations,...agentRecipeSelectionOperations,...agentEventTransports] as const;

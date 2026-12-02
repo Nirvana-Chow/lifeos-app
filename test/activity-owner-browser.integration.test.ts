@@ -115,7 +115,7 @@ test('OPT-IN records and development retain date, evidence and owner guards at t
       scope: 'full-current-snapshot', truncated: false, total: 1, items: [topic],
     } });
     assert.ok(path.endsWith('/status'), path);
-    return route.fulfill({ json: { ...journalStatus, allowedTypes: ['journal', 'topic'] } });
+    return route.fulfill({ json: { ...journalStatus, ownerId:'synthetic', scope:'personal-manual-candidate', allowedTypes: ['journal', 'topic'] } });
   });
 
   await page.goto(origin + '/personal/activity', {waitUntil:'domcontentloaded',timeout:90000});
