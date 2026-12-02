@@ -19,6 +19,7 @@ function component(file:string) {
     if (key.endsWith('.module.css')) return {default:{}};
     if (key === './domain') return domain;
     if (key === './presentation') return presentation;
+    if (key === '../ui-review/reui/chart') return component('../ui-review/reui/chart.tsx');
     return nativeRequire(key);
   },module,module.exports);
   return module.exports;
@@ -83,5 +84,6 @@ test('health trends keep empty data empty and expose the actual values without r
   const empty = renderToStaticMarkup(React.createElement(loaded.HealthTrendView,{trend}));
   assert.doesNotMatch(empty,/role="img"/);assert.match(empty,/没有可绘制/);
   const populated = renderToStaticMarkup(React.createElement(loaded.HealthTrendView,{trend:{...trend,series:[{unit:'lb',points:[{id:'actual',revision:2,date:'2026-11-05',value:180}]}]}}));
+  assert.match(populated,/data-slot="chart"/);
   assert.match(populated,/180/);assert.match(populated,/2026-11-05/);assert.match(populated,/lb/);assert.doesNotMatch(populated,/kg/);
 });

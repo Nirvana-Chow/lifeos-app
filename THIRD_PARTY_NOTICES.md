@@ -14,6 +14,7 @@ LifeOS-authored code is MIT licensed. Upstream components and dependencies retai
 
 - `lucide-react` 1.62.0: complete ISC and Feather-derived MIT in `third-party/licenses/lucide-Feather-LICENSE`. Functional icons use the installed Lucide components; the CSS dropdown chevron is attributed to the corresponding Lucide/Feather symbol. The simple geometric L site mark was created for this source release.
 - Historical comparison only: `@visactor/vtable` and `@visactor/vtable-editors` 1.26.8 are no longer installed or imported. Their shared upstream MIT remains at: `third-party/licenses/vtable-LICENSE`, from [the fixed tag](https://github.com/VisActor/VTable/blob/v1.26.8/LICENSE).
+- The record-status chart adapts the free ReUI Radix chart container and donut example at the same fixed MIT commit. See `third-party/reui/provenance.json`. Recharts 3.11.3 and its transitive dependency licenses are recorded in `third-party/dependencies.json`.
 - ECharts 6.1.0: Apache-2.0 LICENSE, NOTICE and bundled d3 license are retained in `third-party/licenses/echarts-LICENSE`, `echarts-NOTICE` and `echarts-LICENSE-d3`.
 
 ## Framework and development tools
