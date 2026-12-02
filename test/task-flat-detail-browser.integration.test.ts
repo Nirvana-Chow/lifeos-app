@@ -399,6 +399,27 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    await expect(oldButton).toBeFocused();
    await filterToggle.click();
    await expect(filters.getByRole('combobox',{name:'状态',exact:true})).toHaveValue(targetState);
+   await filterToggle.click();
+   const views=page.getByRole('group',{name:'待办视图',exact:true});
+   for(const [viewLabel,detailLabel] of [
+    ['列表','查看待办：合成历史待办'],
+    ['看板','查看待办：合成历史待办'],
+    ['甘特','查看待办 合成历史待办'],
+   ] as const){
+    const view=views.getByRole('button',{name:viewLabel,exact:true});
+    await view.click();
+    const item=page.getByRole('button',{name:detailLabel,exact:true});
+    await expect(item).toBeVisible();
+    if(width===1365)await item.press('Enter');else await item.tap();
+    await detail.getByText('关联',{exact:true}).click();
+    await linkedProject.click();
+    await expect(page.getByRole('textbox',{name:'标题',exact:true})).toHaveValue('合成新项目',{timeout:15000});
+    await reopenTasks.click();
+    await expect(page).toHaveURL(origin+'/personal?page=tasks');
+    await expect(search).toHaveValue('合成历史待办');
+    await expect(view).toHaveAttribute('aria-pressed','true');
+    await expect(item).toBeFocused({timeout:2500});
+   }
    assert.deepEqual(documents,[],'opening and returning stay in the mounted workspace without BFCache');
    assert.equal(writes().length,beforeProjectNavigation);
    if(width===1365){
