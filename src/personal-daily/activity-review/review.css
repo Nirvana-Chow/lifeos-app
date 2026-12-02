@@ -118,6 +118,7 @@ h2 { font-size: 17px; font-weight: 680; }
 .period-stages:empty, .coverage-note:empty { display: none; }
 .period-stages .badge { min-inline-size: 0; white-space: nowrap; }
 .source-badge { display: inline-block; min-inline-size: 0; margin-block-end: 3px; }
+a.source-revision { display: inline-flex; align-items: center; min-block-size: 44px; text-decoration: underline; }
 [data-category="records"] { --level-1: #d8ede5; --level-2: #b4dbc9; --level-3: #81bda3; --level-4: #529578; }
 [data-level="partial"] { background: repeating-linear-gradient(135deg, #e5f1ea 0 3px, #85b299 3px 5px); }
 
