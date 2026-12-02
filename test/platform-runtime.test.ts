@@ -1,6 +1,8 @@
 import ts from 'typescript';
 import {createPersonalPlatformHandler} from '../src/personal-candidate/runtime-http.ts';
 import {getRecordableRecipe,listRecipes} from '../src/cooking/catalog.ts';
+import {cookingPlansPath} from '../src/cooking/plan-config.ts';
+import {createCookingPlanHandler} from '../src/cooking/plan-http.ts';
 import type {Transaction} from '../src/platform/contracts.ts';
 import test from'node:test';import assert from'node:assert/strict';import{execFileSync}from'node:child_process';import{readFileSync}from'node:fs';
 test('default-disabled real runtime returns503 without falling back to fixture or a production URL',()=>{
@@ -87,6 +89,7 @@ test('three concurrent owner recipe writes retain identity checks outside the he
   '../personal-candidate/owner-recovery-access.ts':{ownerRecoveryAccess:()=>null},
   '../agent-authority/owner-adapter.ts':{createOwnerAuthority:()=>null},
   '../personal-candidate/runtime-http.ts':{createPersonalPlatformHandler,requirePersonalBusinessWrite:()=>{}},
+  '../cooking/plan-http.ts':{createCookingPlanHandler},
   './auth.ts':{
    createPlatformAuth:(_config:unknown,pool:SyntheticPool,options:{readOnlySessions?:boolean})=>{
     if(options.readOnlySessions){assert.equal(pool.restricted,true);assert.equal(pool.ownerMfa,true);}
@@ -100,6 +103,9 @@ test('three concurrent owner recipe writes retain identity checks outside the he
  const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;
  const runtime={exports:{} as {handlePlatformRequest:(request:Request)=>Promise<Response>}};
  new Function('require','module','exports',code)((path:string)=>mocks[path]??{},runtime,runtime.exports);
+ const closed=await runtime.exports.handlePlatformRequest(new Request(origin+cookingPlansPath,{method:'POST',headers:{host:new URL(origin).host,origin}}));
+ assert.equal(closed.status,404);
+ assert.equal(commandsWritten,0);
  const recipes=listRecipes().filter(recipe=>!!getRecordableRecipe(recipe.id)).slice(0,3);
  assert.equal(recipes.length,3);
  const statuses=await Promise.all(recipes.map(async({id},index)=>{
