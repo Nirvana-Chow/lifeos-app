@@ -25,6 +25,7 @@ export function DeviceSessionGuard({children,capability,mountedOwnerId}:{childre
  const [phase,setPhase]=useState<Phase>('checking');
  const [authenticating,setAuthenticating]=useState(false);
  const [returnTo,setReturnTo]=useState('/personal');
+ const ownedPage=useRef<HTMLDivElement>(null);
  const originalBinding=useRef<{ownerId:string;spaceId:string}|null>(null);
  const recheck=useRef<(reason:CheckReason)=>void>(()=>{});
  const requestVerification=useCallback(()=>recheck.current('requested'),[]);
@@ -80,6 +81,11 @@ export function DeviceSessionGuard({children,capability,mountedOwnerId}:{childre
     else originalBinding.current=owner.binding;
    }
    document.documentElement.style.visibility=outcome==='active'?'':'hidden';
+   if(outcome!=='active'){
+    // A native modal remains in the browser top layer even when its page is hidden.
+    // Close only this page's modals and keep their mounted fields for later reopening.
+    for(const dialog of ownedPage.current?.querySelectorAll<HTMLDialogElement>('dialog:modal')??[])dialog.close();
+   }
    setPhase(outcome);
    if(outcome==='locked')recoveryPending=true;
    if(outcome==='active'){
@@ -120,7 +126,7 @@ export function DeviceSessionGuard({children,capability,mountedOwnerId}:{childre
  },[mountedOwnerId,native,requestVerification]);
 
  return <>
-  <div hidden={phase!=='active'} inert={phase!=='active'}>
+  <div ref={ownedPage} hidden={phase!=='active'} inert={phase!=='active'}>
    <DeviceSessionActive.Provider value={phase==='active'}>
    <OwnerSessionRecheck.Provider value={requestVerification}>
     <OwnerPageVerification.Provider value={phase==='active'}>{children}</OwnerPageVerification.Provider>
