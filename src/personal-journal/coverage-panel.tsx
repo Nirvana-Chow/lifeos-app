@@ -25,14 +25,24 @@ function JournalReferences({rows,onOpen,label='日记'}:{rows:JournalHistoryRow[
  </>;
 }
 
+type JournalCoverageProps={
+ history:JournalHistory;
+ memos:JournalHistory;
+ onOpen:OpenOriginal;
+ period:JournalPeriod;
+ onPeriodChange:(period:JournalPeriod)=>void;
+ date:string;
+ onDateChange:(date:string)=>void;
+};
+
 /** Read-only views of the same complete, owner-verified snapshot as journal history. */
-export function JournalCoveragePanel({history,memos,onOpen,period,onPeriodChange}:{history:JournalHistory;memos:JournalHistory;onOpen:OpenOriginal;period:JournalPeriod;onPeriodChange:(period:JournalPeriod)=>void}){
- const [date,setDate]=useState(history.today),[inputError,setInputError]=useState('');
+export function JournalCoveragePanel({history,memos,onOpen,period,onPeriodChange,date,onDateChange}:JournalCoverageProps){
+ const [inputError,setInputError]=useState('');
  const month=useMemo(()=>journalMonthDays(date,[...history.rows,...memos.rows]),[date,history.rows,memos.rows]);
  const selection=useMemo(()=>projectJournalPeriod(history,date,period),[history,date,period]);
  const memoSelection=useMemo(()=>projectJournalPeriod(memos,date,period),[memos,date,period]);
  const previous=shiftJournalMonth(date,-1),next=shiftJournalMonth(date,1),coverage=history.coverage;
- function select(value:string,grain=period){setDate(value);onPeriodChange(grain);setInputError('');}
+ function select(value:string,grain=period){onDateChange(value);onPeriodChange(grain);setInputError('');}
  function enterDate(value:string){try{validateCalendarDate(value);select(value);}catch{setInputError('请选择有效的参考日期。');}}
  return <section className={s.panel} aria-label="日记日历与周期资料">
   <div className={s.heading}><div><h2>日记日历</h2><p className={s.meta}>北京时间 {history.today}</p></div><Button type="button" variant="outline" onClick={()=>select(history.today,'day')}>回到今天</Button></div>
