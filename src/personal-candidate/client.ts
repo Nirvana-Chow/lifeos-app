@@ -1,5 +1,6 @@
 import {clonePersonalJSON} from './editor.ts';
 import {preserveOmittedPlanning} from './planning.ts';
+import {readTodoClientEnvelope,validateTodoExpression,validateTodoOriginalLine} from './todo-capture.ts';
 import {appleOriginMarker,readAppleOrigin} from './apple-origin.ts';
 import {personalTypes,normalizePersonalFields} from './business.ts';
 import {object,validateId,validateIdempotencyKey,validateRevision,validateTodo,validateInbox} from '../platform/domain.ts';
@@ -16,14 +17,18 @@ const obj=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value
 const canonical=(value:unknown):string=>Array.isArray(value)?'['+value.map(canonical).join(',')+']':value&&typeof value==='object'?'{'+Object.entries(value).sort(([a],[b])=>a.localeCompare(b,'en')).map(([key,item])=>JSON.stringify(key)+':'+canonical(item)).join(',')+'}':JSON.stringify(value);
 const freeze=<T>(value:T):T=>{if(value&&typeof value==='object'){Object.values(value).forEach(freeze);Object.freeze(value);}return value;};
 function checkBinding(binding:PersonalBinding):void{if(!/^[A-Za-z0-9_-]{6,80}$/.test(binding.ownerId)||!/^[A-Za-z0-9_-]{8,80}$/.test(binding.spaceId))throw Error('本人身份或空间无效。');}
-function checked(value:unknown,binding:PersonalBinding):PersonalCommand{
+function checked(value:unknown,binding:PersonalBinding,source:'new'|'stored'='new'):PersonalCommand{
  checkBinding(binding);const raw=object(value,['ownerId','spaceId','type','id','key','method','body']);
  if(raw.ownerId!==binding.ownerId||raw.spaceId!==binding.spaceId||!personalTypes.includes(raw.type as PersonalType)||raw.method!==(raw.id===null?'POST':'PATCH'))throw Error('请求与当前本人身份或空间不符。');
  validateIdempotencyKey(raw.key);if(raw.id!==null)validateId(raw.id);
- const body=object(raw.body,['spaceId','confirmed','fields',...(raw.id!==null?['expectedRevision']:[])]);
+ const historicalTodo=source==='stored'&&raw.type==='todo'&&raw.id===null;
+ const body=object(raw.body,['spaceId','confirmed','fields',...(raw.id!==null?['expectedRevision']:[]),
+  ...(historicalTodo?['originalLine','expression']:[])]);
  if(body.spaceId!==binding.spaceId||body.confirmed!==true)throw Error('请先确认本次本人手动保存。');
  normalizePersonalFields(raw.type as string,body.fields);
  if(raw.id!==null)validateRevision(body.expectedRevision);
+ if(Object.hasOwn(body,'originalLine'))validateTodoOriginalLine(body.originalLine);
+ if(Object.hasOwn(body,'expression'))validateTodoExpression(body.expression);
  return freeze(clonePersonalJSON(raw) as PersonalCommand);
 }
 export function makePersonalCommand(binding:PersonalBinding,type:PersonalType,id:string|null,fields:PersonalFields,key:string,confirmed:boolean,expectedRevision?:number):PersonalCommand{
@@ -32,7 +37,19 @@ export function makePersonalCommand(binding:PersonalBinding,type:PersonalType,id
 function matches(command:PersonalCommand,value:unknown):value is PublicEntry{
  if(!obj(value)||!obj(value.source)||!obj(value.source.original)||!obj(value.draft)||'ownerId'in value)return false;
  const original=value.source.original;if(original.marker!=='personal-manual-v1'&&!(command.id&&command.type==='todo'&&original.marker===appleOriginMarker)||original.spaceId!==command.spaceId||original.type!==command.type||value.kind!==(command.type==='todo'?'todo':'inbox')||value.syncState!=='draft'||value.externalStatus!==null||value.source.externalId!==value.id||value.source.system!=='website'||value.source.version!==1)return false;
- try{if(original.marker===appleOriginMarker)readAppleOrigin(original,command.spaceId);else object(original,['marker','spaceId','type','input']);validateId(value.id);validateId(value.source.id);validateRevision(value.revision);const fields=command.body.fields,normalized=command.type==='todo'?validateTodo(fields):validateInbox({...normalizePersonalFields(command.type,fields),disposition:'reference'});if(canonical(command.id?preserveOmittedPlanning(command.type,fields,value.draft,normalized):normalized)!==canonical(value.draft))return false;return command.id?value.id===command.id&&value.revision===command.body.expectedRevision!+1:value.revision===1&&canonical(original.input)===canonical(command.body);}catch{return false;}
+ try{
+  if(original.marker===appleOriginMarker)readAppleOrigin(original,command.spaceId);
+  else if(command.type==='todo'){
+   const {channel}=readTodoClientEnvelope(original,command.spaceId);
+   if(command.id===null&&channel&&channel!=='owner-web')return false;
+  }else object(original,['marker','spaceId','type','input']);
+  validateId(value.id);validateId(value.source.id);validateRevision(value.revision);
+  const fields=command.body.fields;
+  const normalized=command.type==='todo'?validateTodo(fields):validateInbox({...normalizePersonalFields(command.type,fields),disposition:'reference'});
+  if(canonical(command.id?preserveOmittedPlanning(command.type,fields,value.draft,normalized):normalized)!==canonical(value.draft))return false;
+  return command.id?value.id===command.id&&value.revision===command.body.expectedRevision!+1:
+   value.revision===1&&canonical(original.input)===canonical(command.body);
+ }catch{return false;}
 }
 function observedReadback(command:PersonalCommand,receipt:PublicEntry,value:unknown):value is PublicEntry{
  try{const row=object(value,['id','kind','draft','source','revision','createdAt','updatedAt','syncState','externalStatus']);validateRevision(row.revision);
@@ -56,7 +73,7 @@ export class PersonalMutationSession{
    const saved=this.storage?.getItem(this.storageKey);
    if(saved){
     if(saved.length>150000)throw Error();
-    const pending=checked(JSON.parse(saved),this.binding);
+    const pending=checked(JSON.parse(saved),this.binding,'stored');
     this.uncertain=true;this.state=freeze({phase:'uncertain',pending,saved:null,error:unknown});
     if(this.isTodoCreate(pending))this.loadTodoReceipt(pending);
    }

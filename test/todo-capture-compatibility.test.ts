@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createAgentHandler} from '../src/agent-api/http.ts';
+import {makePersonalCommand,PersonalMutationSession,type PersonalFetch} from '../src/personal-candidate/client.ts';
 import {editorFromEntry} from '../src/personal-candidate/editor.ts';
 import {createPersonalPlatformHandler} from '../src/personal-candidate/runtime-http.ts';
 import {todoCaptureSource} from '../src/personal-candidate/todo-capture.ts';
@@ -12,9 +13,12 @@ import {seedTodoCapture} from './helpers/todo-capture-fixture.ts';
 const ownerId='fixture-capture-review-owner',spaceId='fixture-capture-review-space';
 const config={ownerId,spaceId,ownerEmail:'capture@example.invalid',baseURL:'https://capture.example.invalid',
  databaseName:'fixture',allowedTypes:['todo'],approval:'personal-manual-v1'} as const;
-const fields={title:'Synthetic accepted todo',notes:'Confirmed and edited',dueOn:null,status:'open'};
+const fields={title:'Synthetic accepted todo',notes:'Confirmed and edited',dueOn:null,status:'open'} as const;
 const raw={spaceId,confirmed:true,fields};
 const originalLine='  未发布的合成原始行  ';
+const binding={ownerId,spaceId};
+const pendingKey='lifeos.personal.pending.v1:'+ownerId+':'+spaceId;
+const receiptKey=pendingKey+':todo-create-receipt';
 type Evidence=Parameters<typeof seedTodoCapture>[5];
 const variants:Evidence[]=[
  {},{originalLine},{channel:'owner-web',expression:'written'},{channel:'agent-api'},
@@ -24,18 +28,37 @@ const variants:Evidence[]=[
 function fixture(){
  const repository=new MemoryPort();
  repository.readCurrentSnapshot=async owner=>structuredClone([...repository.rows.values()].filter(row=>row.ownerId===owner));
- function transport(options:{userId?:string;spaceId?:string;anonymous?:boolean}={}){
-  const handler=createPersonalPlatformHandler({config:{...config,spaceId:options.spaceId??spaceId},repository,
+ function handler(options:{userId?:string;spaceId?:string;anonymous?:boolean}={}){
+  return createPersonalPlatformHandler({config:{...config,spaceId:options.spaceId??spaceId},repository,
    storageVerified:true,sessions:{read:async()=>options.anonymous?null:{userId:options.userId??ownerId,email:config.ownerEmail}},
    assertWritable:async()=>{}});
+ }
+ function transport(options:Parameters<typeof handler>[0]={}){
+  const handle=handler(options);
   return async(path:string,method='GET',body?:unknown,key='fixture-capture-default')=>{
-   const response=await handler(new Request(config.baseURL+'/api/platform/personal/'+path,{method,
+   const response=await handle(new Request(config.baseURL+'/api/platform/personal/'+path,{method,
     headers:{host:'capture.example.invalid',origin:config.baseURL,'content-type':'application/json','idempotency-key':key},
     ...(body===undefined?{}:{body:JSON.stringify(body)})}));
    return {status:response.status,body:await response.json(),cache:response.headers.get('cache-control')};
   };
  }
- return {repository,transport};
+ function client(){
+  const handle=handler(),requests:{method:string;path:string;key:string|null;body:unknown}[]=[];
+  const fetcher:PersonalFetch=(input,init)=>{
+   const url=new URL(String(input),config.baseURL),headers=new Headers(init?.headers);
+   headers.set('host',url.host);
+   if(init?.method)headers.set('origin',config.baseURL);
+   requests.push({method:init?.method??'GET',path:url.pathname.slice('/api/platform/personal/'.length),
+    key:headers.get('idempotency-key'),body:init?.body});
+   return handle(new Request(url,{...init,headers}));
+  };
+  const values=new Map<string,string>();
+  const storage={getItem:(key:string)=>values.get(key)??null,setItem:(key:string,value:string)=>void values.set(key,value),
+   removeItem:(key:string)=>void values.delete(key)};
+  const session=()=>new PersonalMutationSession({binding,storage,fetcher,verifyReadback:true});
+  return {values,requests,session};
+ }
+ return {repository,transport,client};
 }
 
 test('owner Todo detail, list, and history read each approved stored format',async()=>{
@@ -156,4 +179,83 @@ test('the existing Todo-only Agent detail and snapshot project confirmed fields 
  const snapshot=await get('snapshot');
  assert.equal(snapshot.status,200);
  assert.deepEqual((await snapshot.json()).items,[expected]);
+});
+
+test('the editor client confirms a real PATCH receipt when the historical source carries a capture envelope',async()=>{
+ for(const evidence of [{channel:'agent-api',expression:'written'},{originalLine,channel:'owner-web',expression:'spoken'}] as const){
+  const {repository,client}=fixture(),{session,requests,values}=client();
+  const row=await seedTodoCapture(repository,ownerId,spaceId,'capture-path-original',fields,evidence);
+  const mutation=session();
+  const key='capture-path-edit',changed={...fields,title:'Edited using the current client'} as const;
+  await mutation.submit(makePersonalCommand(binding,'todo',row.id,changed,key,true,1),true);
+  assert.equal(mutation.getSnapshot().phase,'saved');
+  assert.deepEqual(mutation.getSnapshot().observed?.source,row.source);
+  assert.deepEqual(mutation.getSnapshot().observed?.draft,changed);
+  assert.deepEqual(requests.map(({method,path})=>[method,path]),[['PATCH','todo/'+row.id],['GET','todo/'+row.id],['GET','status']]);
+  assert.equal(values.size,0);
+  assert.equal(repository.events.length,2);
+ }
+});
+
+test('the client can resume a frozen extended Todo POST by exact owner/key, with or without a known receipt',async()=>{
+ for(const cached of [false,true]){
+  const {repository,client}=fixture(),{session,requests,values}=client();
+  const key='capture-history-resume';
+  const row=await seedTodoCapture(repository,ownerId,spaceId,key,fields,
+   {originalLine,channel:'owner-web',expression:'spoken'});
+  const {ownerId:_,...entry}=row;
+  const body=(row.source.original as {input:unknown}).input;
+  const frozen={...binding,type:'todo',id:null,key,method:'POST',body};
+  values.set(pendingKey,JSON.stringify(frozen));
+  if(cached)values.set(receiptKey,JSON.stringify({key,entry}));
+  const restored=session();
+  assert.deepEqual(restored.getSnapshot().pending,frozen);
+  assert.equal(restored.getSnapshot().phase,'uncertain');
+  await restored.retry(true);
+  assert.equal(restored.getSnapshot().phase,'saved');
+  assert.deepEqual(restored.getSnapshot().observed?.source,row.source);
+  const reads=[{method:'GET',path:'todo/'+row.id,key:null,body:undefined},
+   {method:'GET',path:'status',key:null,body:undefined}];
+  assert.deepEqual(requests,cached?reads:[{method:'POST',path:'todo',key,body:JSON.stringify(body)},...reads]);
+  assert.equal(values.size,0);
+  assert.equal(repository.events.length,1);
+ }
+});
+
+test('extended Todo commands are restore-only and a missing historical receipt never creates a record',async()=>{
+ const {repository,client}=fixture(),{session,requests,values}=client();
+ const fresh=makePersonalCommand(binding,'todo',null,{...fields,status:'open'},'capture-restore-only',true);
+ const extended={...fresh,body:{...fresh.body,originalLine,expression:'spoken' as const}};
+ const first=session();
+ await first.submit(extended,true);
+ assert.equal(first.getSnapshot().phase,'rejected');
+ assert.deepEqual(requests,[]);
+ assert.equal(values.size,0);
+ const frozen=JSON.stringify(extended);
+ values.set(pendingKey,frozen);
+ const restored=session();
+ await restored.retry(true);
+ assert.equal(restored.getSnapshot().phase,'uncertain');
+ assert.deepEqual(restored.getSnapshot().pending,extended);
+ assert.deepEqual(requests,[{method:'POST',path:'todo',key:extended.key,body:JSON.stringify(extended.body)}]);
+ assert.equal(values.get(pendingKey),frozen);
+ assert.equal(repository.rows.size,0);
+ assert.equal(repository.receipts.size,0);
+});
+
+test('an Agent-channel receipt cannot settle a stored owner-web command',async()=>{
+ const {repository,client}=fixture(),{session,requests,values}=client();
+ const key='capture-agent-channel-receipt';
+ const row=await seedTodoCapture(repository,ownerId,spaceId,key,fields,{channel:'agent-api',expression:'written'});
+ const {ownerId:_,...entry}=row;
+ const body=(row.source.original as {input:unknown}).input;
+ const frozen={...binding,type:'todo',id:null,key,method:'POST',body};
+ values.set(pendingKey,JSON.stringify(frozen));
+ values.set(receiptKey,JSON.stringify({key,entry}));
+ const restored=session();
+ await restored.retry(true);
+ assert.equal(restored.getSnapshot().phase,'uncertain');
+ assert.deepEqual(restored.getSnapshot().pending,frozen);
+ assert.deepEqual(requests,[{method:'POST',path:'todo',key,body:JSON.stringify(body)}]);
+ assert.equal(repository.events.length,1);
 });
