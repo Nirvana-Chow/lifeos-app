@@ -31,6 +31,13 @@ async function startArticleFixture(t:TestContext,articleEnabled:boolean){
   await writeFile(join(root,relative),routeSource.replace(principalImport,
     "const readPlatformPagePrincipal=async (headers: Pick<Headers,'get'>)=>headers.get('x-fixture-owner')==='confirmed'?{}:null;",
   ));
+  const recordsRoute=join('app','personal','journal','page.tsx');
+  const recordsSource=await readFile(join(source,recordsRoute),'utf8');
+  assert.ok(recordsSource.includes(principalImport));
+  await mkdir(join(root,'app','personal','journal'),{recursive:true});
+  await writeFile(join(root,recordsRoute),recordsSource.replace(principalImport,
+    "const readPlatformPagePrincipal=async (headers: Pick<Headers,'get'>)=>headers.get('x-fixture-owner')==='confirmed'?{}:null;",
+  ));
   if(articleEnabled)await writeFile(join(root,'app','personal','layout.tsx'),
     "export {DeviceSessionGuard as default} from '../../src/session-duration/guard';");
   const server=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],{
@@ -214,6 +221,42 @@ test('OPT-IN native Article route reads, saves, recovers and edits private artic
   await expect(page.getByRole('status').filter({hasText:'文章已保存'})).toBeVisible();
   assert.deepEqual(writes[0],writes[1]);
   assert.equal(repo.rows.size,1);
+
+  await t.test('Records opens the original long note and returns without leaving Records',async()=>{
+    const recordsUrl=origin+'/personal/journal';
+    const denied=await fetch(recordsUrl,{redirect:'manual'});
+    assert.equal(denied.status,307);
+    assert.equal(denied.headers.get('location'),'/login');
+    const records=await browser.newPage({viewport:{width:390,height:860},extraHTTPHeaders:{'x-fixture-owner':'confirmed'}});
+    try{
+      await mount(records,'records');
+      await records.goto(recordsUrl,{waitUntil:'domcontentloaded'});
+      const views=records.getByRole('group',{name:'记录内容'});
+      const notes=views.getByRole('button',{name:'长文笔记',exact:true});
+      const journal=views.getByRole('button',{name:'日记与思考',exact:true});
+      await expect(journal).toHaveAttribute('aria-pressed','true');
+      await notes.press('Enter');
+      await expect(notes).toHaveAttribute('aria-pressed','true');
+      const index=records.getByRole('region',{name:'文章列表'});
+      await index.getByRole('button',{name:'合成文章',exact:true}).press('Enter');
+      const reader=records.getByRole('article',{name:'合成文章',exact:true});
+      await expect(reader).toContainText('合成作者');
+      await expect(reader).toContainText('第二段含 <script>literal</script>');
+      await expect(reader.getByRole('link',{name:'打开原文'})).toHaveAttribute('href','https://source.example.invalid/original');
+      await expect(records).toHaveURL(recordsUrl);
+      await journal.press('Enter');
+      await expect(journal).toHaveAttribute('aria-pressed','true');
+      await expect(index).toHaveCount(0);
+      await expect(records).toHaveURL(recordsUrl);
+      assert.equal(writes.length,2);
+      articleEnabled=false;
+      await records.reload({waitUntil:'domcontentloaded'});
+      await expect(records.getByRole('button',{name:'写日记',exact:true})).toBeVisible();
+      await expect(notes).toHaveCount(0);
+      await expect(index).toHaveCount(0);
+      assert.equal(writes.length,2);
+    }finally{articleEnabled=true;await records.close();}
+  });
 
   await page.getByRole('button',{name:'合成文章',exact:true}).click();
   await expect(page.getByRole('article',{name:'合成文章'})).toContainText('第二段含 <script>literal</script>');
