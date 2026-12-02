@@ -18,15 +18,15 @@ test('date filters start collapsed unless the query already has a date filter',(
   assert.match(render({phase:'idle'},null,range),/<details[^>]*\bopen=""[^>]*>\s*<summary[^>]*>筛选<\/summary>/);
  }
 });
-test('search results expose query, record type, unknown date, prose and stable original destination',()=>{const html=render({phase:'ready',data:{query:'a & b',rows:[row],coverage:{types:['todo'],scanned:1,matched:1},detail:null,detailUnavailable:false}});for(const text of ['Synthetic task','待办','日期未知','Matched body','已搜索 1 条','a &amp; b','来源 ID','22222222-2222-4222-8222-222222222222'])assert.ok(html.includes(text),text);assert.match(html,/href="\/personal\/search\?q=a\+%26\+b&amp;type=todo&amp;id=11111111/);assert.match(html,/<label[^>]*for="personal-search-query"/);});
+test('search results expose query, record type, unknown date, prose and stable original destination',()=>{const html=render({phase:'ready',data:{query:'a & b',rows:[row],coverage:{types:['todo'],scanned:1,matched:1},detail:null,detailUnavailable:false}});for(const text of ['Synthetic task','待办','日期未知','Matched body','已搜索 1 条','a &amp; b','来源 ID','22222222-2222-4222-8222-222222222222'])assert.ok(html.includes(text),text);assert.match(html,/href="\/personal\/search\?q=a\+%26\+b&amp;type=todo&amp;id=11111111/);assert.match(html,/<label[^>]*for="personal-search-query"/);assert.ok(html.includes('id="personal-search-result-'+row.id+'"'));});
 test('empty data, no match, errors and expired session have different truthful states',()=>{const ready=(scanned:number)=>({phase:'ready',data:{query:'none',rows:[],coverage:{types:['todo'],scanned,matched:0},detail:null,detailUnavailable:false}});assert.match(render(ready(0)),/当前授权范围内还没有记录/);assert.match(render(ready(3)),/没有匹配/);assert.match(render({phase:'error',message:'读取失败'}),/读取失败/);const auth=render({phase:'auth',message:'会话已失效'});assert.match(auth,/会话已失效/);assert.match(auth,/href="\/login"/);assert.ok(!auth.includes('Synthetic task'));});
-test('original detail retains query return URL and shows full prose rather than a mutation form',()=>{const html=render({phase:'ready',data:{query:'a & b',rows:[row],coverage:{types:['todo'],scanned:1,matched:1},detail:row,detailUnavailable:false}},{type:'todo',id:row.id});assert.match(html,/Original long body/);assert.match(html,/返回搜索结果/);assert.match(html,/href="\/personal\/search\?q=a\+%26\+b"/);assert.ok(!html.includes('保存'));assert.match(html,/只读/);});
+test('original detail retains query return URL and shows full prose rather than a mutation form',()=>{const html=render({phase:'ready',data:{query:'a & b',rows:[row],coverage:{types:['todo'],scanned:1,matched:1},detail:row,detailUnavailable:false}},{type:'todo',id:row.id});assert.match(html,/Original long body/);assert.match(html,/返回搜索结果/);assert.ok(html.includes('href="/personal/search?q=a+%26+b#personal-search-result-'+row.id+'">返回搜索结果'));assert.match(html,/<h2 tabindex="-1">Synthetic task<\/h2>/);assert.ok(!html.includes('保存'));assert.match(html,/只读/);});
 test('a failed original detail can return to the same search page while authorization errors stay closed',()=>{
  const selection={type:'todo',id:row.id},range={monthDay:'02-29'};
  const failure={phase:'error',message:'读取失败'};
  const html=render(failure,selection,range,2);
  assert.match(html,/重新读取/);
- assert.match(html,/href="\/personal\/search\?q=a\+%26\+b&amp;monthDay=02-29&amp;searchPage=2">返回搜索结果/);
+ assert.ok(html.includes('href="/personal/search?q=a+%26+b&amp;monthDay=02-29&amp;searchPage=2#personal-search-result-'+row.id+'">返回搜索结果'));
  assert.doesNotMatch(render(failure,selection,range),/返回搜索结果/);
  assert.doesNotMatch(render({phase:'auth',message:'会话已失效'},selection,range,2),/返回搜索结果/);
 });
