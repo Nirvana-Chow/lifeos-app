@@ -265,6 +265,79 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
   });
   assert.deepEqual([...repository.rows.values()],initial);
 
+  for(const width of [1365,390])await t.test(`newer calendar detail and close win over delayed responses at ${width}px`,async detailTest=>{
+    const page=await connectedBrowser.newPage({viewport:{width,height:900},hasTouch:width===390,timezoneId:'Asia/Shanghai'});
+    detailTest.after(()=>page.close());
+    const writes:string[]=[],ready=makeHandler('ready',true);
+    const earlierDetail='/api/platform/personal/calendar/'+allDay.id;
+    let delayed:{release:Promise<void>;fail:boolean}|undefined;
+    await page.route('**/*',async route=>{
+      const request=route.request(),url=new URL(request.url());
+      if(url.origin!==origin)return route.abort();
+      if(!url.pathname.startsWith('/api/'))return route.continue();
+      if(request.method()!=='GET'){writes.push(request.method()+' '+url.pathname);return route.abort();}
+      if(url.pathname==='/api/platform/auth/get-session')return route.fulfill({json:{
+        session:{mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+180_000).toISOString()},
+      }});
+      const hold=url.pathname===earlierDetail?delayed:undefined;
+      if(hold){
+        await hold.release;
+        if(hold.fail)return route.fulfill({status:503,json:{error:{message:'合成旧详情读取失败'}}});
+      }
+      const response=await ready(new Request(url,{headers:{host:url.host}}));
+      return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
+    });
+    await page.goto(origin+'/personal/schedule',{waitUntil:'domcontentloaded'});
+    await expect(page.getByRole('table',{name:/月历$/})).toBeVisible();
+    await page.getByLabel('月历月份').fill('2030-11');
+    await page.getByRole('button',{name:'查看 2030-11-01 的日程',exact:true}).click();
+    const agenda=page.getByRole('region',{name:'所选日期日程'});
+    const first=agenda.getByRole('button',{name:allDay.title,exact:true});
+    const second=agenda.getByRole('button',{name:timed.title,exact:true});
+    const open=(button:typeof first)=>width===390?button.tap():button.press('Enter');
+    const editor=page.getByRole('dialog',{name:'编辑日程',exact:true});
+    const name=editor.getByRole('textbox',{name:'名称',exact:true});
+    const body=editor.getByRole('textbox',{name:'正文',exact:true});
+    const close=()=>editor.getByRole('button',{name:'关闭',exact:true}).click();
+    async function releaseOlder(fail:boolean,beforeRelease:()=>Promise<void>){
+      const hold=Promise.withResolvers<void>();
+      delayed={release:hold.promise,fail};
+      try{
+        const started=page.waitForRequest(request=>new URL(request.url()).pathname===earlierDetail);
+        await open(first);
+        await started;
+        await open(second);
+        await expect(name).toHaveValue(timed.title);
+        await expect(name).toBeFocused();
+        await beforeRelease();
+        const received=page.waitForResponse(response=>new URL(response.url()).pathname===earlierDetail);
+        hold.resolve();
+        const response=await received;
+        assert.equal(response.status(),fail?503:200);
+        await response.finished();
+        await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+      }finally{delayed=undefined;hold.resolve();}
+    }
+    await releaseOlder(false,()=>body.fill('合成较新的未保存正文'));
+    await expect(name).toHaveValue(timed.title);
+    await expect(body).toHaveValue('合成较新的未保存正文');
+    await expect(body).toBeFocused();
+    page.once('dialog',dialog=>void dialog.accept());
+    await close();
+    await expect(editor).toHaveCount(0);
+
+    await releaseOlder(true,async()=>{});
+    await expect(name).toHaveValue(timed.title);
+    await expect(page.getByText('合成旧详情读取失败',{exact:true})).toHaveCount(0);
+    await close();
+    await expect(editor).toHaveCount(0);
+
+    await releaseOlder(false,close);
+    await expect(editor).toHaveCount(0);
+    assert.deepEqual(writes,[]);
+  });
+  assert.deepEqual([...repository.rows.values()],initial);
+
   await t.test('schedule releases its modal during owner reauthentication and restores the same draft and request',async modalTest=>{
     const page=await connectedBrowser.newPage({viewport:{width:390,height:844},hasTouch:true});
     modalTest.after(()=>page.close());
