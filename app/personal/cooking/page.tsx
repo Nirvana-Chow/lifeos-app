@@ -11,5 +11,5 @@ export const metadata={title:'LifeOS · 做饭',robots:{index:false,follow:false
 export default async function Page(){
  const principal=await readPlatformPagePrincipal(await headers()).catch(()=>null);
  if(!principal)redirect('/login');
- return <CookingFrame title="做饭"><CookingWorkspace recipes={listRecipes()} categories={categories} recipeSelectionEnabled={await readPlatformRecipeSelectionCapability()}/></CookingFrame>;
+ return <CookingFrame title="做饭" showWorkspaceReturn><CookingWorkspace recipes={listRecipes()} categories={categories} recipeSelectionEnabled={await readPlatformRecipeSelectionCapability()}/></CookingFrame>;
 }

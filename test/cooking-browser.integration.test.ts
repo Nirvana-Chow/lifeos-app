@@ -167,6 +167,7 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
   await page.unroute(origin+'/api/platform/personal/status');
   const posts:{key:string;body:string}[]=[];
   let loseNextResponse=true,loseSelectionRead=false,denySelectionRetry=false;
+  let heldCookingResponse:Promise<void>|undefined;
   const selectionKeys:string[]=[];
   const nativeRequest=async (route:Route)=>{
    const req=route.request(),headers=await req.allHeaders(),body=req.postData();
@@ -181,6 +182,7 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
    }
    if(req.method()==='POST'&&new URL(req.url()).pathname==='/api/platform/personal/cooking'){
     posts.push({key:headers['idempotency-key']??'',body:body??''});
+    await heldCookingResponse;
     if(loseNextResponse&&response.status===201){loseNextResponse=false;await route.abort();return;}
    }
    await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
@@ -190,13 +192,61 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
   await page.getByRole('link',{name:'记录这次',exact:true}).click();
   await expect(page.getByRole('heading',{name:'做饭历史',exact:true})).toBeVisible();
   await expect(page.getByLabel('菜名',{exact:true})).toHaveValue('西红柿炒鸡蛋');
+  const draftNote=page.getByLabel('做饭笔记（选填）');
+  const backToCatalog=page.getByRole('link',{name:'返回菜谱库',exact:true});
+  const recordingUrl=page.url();
+  await draftNote.fill('合成未保存草稿');
+  let leavePrompts=0;
+  const cancelLeave=async(dialog:import('@playwright/test').Dialog)=>{
+   assert.equal(dialog.message(),'放弃尚未保存的做饭记录修改？');
+   leavePrompts++;
+   await dialog.dismiss();
+  };
+  page.on('dialog',cancelLeave);
+  try{
+   await backToCatalog.click();
+   await expect(page).toHaveURL(recordingUrl);
+   await expect(draftNote).toHaveValue('合成未保存草稿');
+   assert.equal(leavePrompts,1);
+   assert.equal(posts.length,0);
+  }finally{page.off('dialog',cancelLeave);}
+  await expect(page.getByRole('main').getByRole('link',{name:'返回工作台',exact:true})).toHaveCount(0);
+  page.once('dialog',dialog=>void dialog.accept());
+  await backToCatalog.click();
+  await expect(page).toHaveURL(origin+'/personal/cooking');
+  await expect(page.getByRole('heading',{name:'菜谱库',exact:true})).toBeVisible();
+  await expect(page.getByRole('main').getByRole('link',{name:'返回工作台',exact:true})).toHaveCount(1);
+  assert.equal(posts.length,0);
+  await page.goto(origin+path);
+  await expect(page.getByRole('main').getByRole('link',{name:'返回工作台',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('link',{name:'返回菜谱',exact:true})).toHaveAttribute('href','/personal/cooking');
+  await page.getByRole('link',{name:'记录这次',exact:true}).click();
   const date=page.getByLabel('做饭日期',{exact:true});
   await expect(date).toHaveValue('');
   await date.fill('2031-05-07');
   await page.getByLabel('做饭笔记（选填）').fill('合成试做：下次少放盐。');
-  await page.getByRole('button',{name:'确认保存',exact:true}).click();
+  const hold=Promise.withResolvers<void>();
+  heldCookingResponse=hold.promise;
+  try{
+   await page.getByRole('button',{name:'确认保存',exact:true}).click();
+   await expect.poll(()=>posts.length).toBe(1);
+   await expect(page.getByText('正在保存并重新读取这次记录…',{exact:true})).toBeVisible();
+   await backToCatalog.click();
+   await expect(page).toHaveURL(recordingUrl);
+  }finally{
+   hold.resolve();
+   heldCookingResponse=undefined;
+  }
   const recover=page.getByRole('button',{name:'继续确认上次保存',exact:true});
   await expect(recover).toBeVisible();
+  const readPending=()=>page.evaluate(key=>window.localStorage.getItem(key),`lifeos.personal.pending.v1:${ownerId}:${spaceId}`);
+  const frozen=await readPending();
+  assert.ok(frozen);
+  await backToCatalog.click();
+  await expect(page).toHaveURL(recordingUrl);
+  await expect(recover).toBeVisible();
+  assert.equal(await readPending(),frozen);
+  assert.equal(posts.length,1);
   assert.equal(repository.rows.size,1);
   page.once('dialog',dialog=>void dialog.accept());
   await page.reload();
@@ -392,6 +442,8 @@ test('OPT-IN mobile owner can pick a dish and follow the original recipe', {
    assert.equal(new Set(selectionKeys).size,1);
    await collection.getByRole('link',{name:'我的收藏'}).click();
    await expect(worldPage).toHaveURL(origin+'/personal/cooking/recipes');
+   await expect(worldPage.getByRole('main').getByRole('link',{name:'返回工作台',exact:true})).toHaveCount(0);
+   await expect(collection.getByRole('link',{name:'浏览菜谱',exact:true})).toHaveAttribute('href','/personal/cooking');
    await worldPage.reload();
    await expect(collection.getByRole('link',{name:'收藏时的原菜谱'})).toHaveAttribute('href',recipe.sourceUrl);
    await collection.getByRole('button',{name:'移出收藏'}).click();

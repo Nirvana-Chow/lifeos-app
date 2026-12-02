@@ -1,17 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {once} from 'node:events';
-import {cp,mkdir,mkdtemp,rm,symlink,writeFile} from 'node:fs/promises';
+import {cp,mkdir,mkdtemp,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect,type Browser,type BrowserServer} from '@playwright/test';
 import {journalFixture,journalStatus,journalWithTopic,topicFixture} from './helpers/journal-history.ts';
+import {cleanupAuthThemeFixture,trackAuthThemeProcess,type FixtureProcess} from './helpers/auth-theme-fixture-lifecycle.ts';
 
 test('OPT-IN journal history route preserves original links, closed semantics, privacy and mobile keyboard access',{
  skip:process.env.RUN_JOURNAL_HISTORY_BROWSER!=='1'&&'Requires isolated synthetic Next fixture and Chromium',timeout:240_000,
 },async t=>{
- const source=resolve(import.meta.dirname,'..'),root=await mkdtemp(join(tmpdir(),'lifeos-journal-history-browser-'));
+ const source=resolve(import.meta.dirname,'..'),root=await mkdtemp(join(tmpdir(),'lifeos-auth-theme-journal-timeline-'));
+ let server:FixtureProcess|undefined,browserProcess:FixtureProcess|undefined,browser:Browser|undefined,browserServer:BrowserServer|undefined;
+ t.after(()=>cleanupAuthThemeFixture({root,server,browserProcess,browser,browserServer}));
  await mkdir(join(root,'app/personal/journal'),{recursive:true});
  await mkdir(join(root,'app/personal/activity'),{recursive:true});
  await Promise.all([
@@ -23,25 +25,43 @@ test('OPT-IN journal history route preserves original links, closed semantics, p
  // Isolated route harness uses the shipped client composition; owner API reads below contain synthetic records only.
  await writeFile(join(root,'app/personal/journal/page.tsx'),`import {JournalRecordPage} from '../../../src/personal-journal/page';export default function Page(){return <JournalRecordPage/>;}`);
  await writeFile(join(root,'src/platform/runtime.ts'),`export async function readPlatformPagePrincipal(){return {userId:'synthetic'};}`);
- const server=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','3007'],{cwd:root,env:{PATH:process.env.PATH,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe']});
- const stopped=once(server,'exit');let log='';server.stderr.on('data',chunk=>{log+=String(chunk);});
- t.after(async()=>{server.kill('SIGTERM');await stopped;await rm(root,{recursive:true,force:true});});
- await new Promise<void>((accept,reject)=>{const timer=setTimeout(()=>reject(Error(log||'Fixture failed to start')),30000);server.once('exit',()=>{clearTimeout(timer);reject(Error(log||'Fixture exited'));});server.stdout.on('data',chunk=>{log+=String(chunk);if(log.includes('http://127.0.0.1:3007')){clearTimeout(timer);accept();}});});
- const origin='http://127.0.0.1:3007',browser=await chromium.launch({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});t.after(()=>browser.close());
- for(const [width,theme] of [[1365,'light'],[390,'dark']] as const){
-  const page=await browser.newPage({viewport:{width,height:900},colorScheme:theme,timezoneId:'America/Los_Angeles'});
-  const original=journalFixture(1,'2025-11-13'),current={...original,revision:2,draft:{...original.draft,text:'Synthetic corrected diary'}};
+ const child=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],{cwd:root,detached:true,env:{PATH:process.env.PATH,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe']});
+ server=trackAuthThemeProcess(child,true);
+ let log='';
+ const origin=await new Promise<string>((accept,reject)=>{
+  const timer=setTimeout(()=>reject(Error(log||'Fixture failed to start')),30000);
+  child.once('exit',()=>{clearTimeout(timer);reject(Error(log||'Fixture exited'));});
+  const collect=(chunk:Buffer)=>{
+   log=(log+String(chunk)).slice(-14000);
+   const address=log.match(/Local:\s+(http:\/\/127\.0\.0\.1:\d+)/)?.[1];
+   if(address&&/Ready in\b/.test(log)){clearTimeout(timer);accept(address);}
+  };
+  child.stdout.on('data',collect);child.stderr.on('data',collect);
+ });
+ browserServer=await chromium.launchServer({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});
+ browserProcess=trackAuthThemeProcess(browserServer.process());
+ const connectedBrowser=await chromium.connect(browserServer.wsEndpoint());
+ browser=connectedBrowser;
+ for(const [width,theme] of [[1365,'light'],[390,'dark']] as const)await t.test(`viewport ${width}`,async viewportTest=>{
+  const page=await connectedBrowser.newPage({viewport:{width,height:900},hasTouch:width===390,colorScheme:theme,timezoneId:'America/Los_Angeles'});
+  viewportTest.after(()=>page.close());
+  const original=journalFixture(1,'2025-11-13'),current={...original,revision:2,updatedAt:'2026-11-13T00:02:00.000Z',draft:{...original.draft,text:'Synthetic corrected diary'}};
   const other=journalFixture(2,'2026-11-13','Synthetic other diary'),topic=topicFixture(4,'思考');
   const memo=journalWithTopic(journalFixture(3,'2026-11-13','Synthetic thought body'),topic);
-  let authorized=true,empty=false;const external:string[]=[],writes:string[]=[],errors:string[]=[];
+  const undated=journalWithTopic(journalFixture(5,null,'Synthetic unknown-date memo'),topic);
+  const unclassified=journalWithTopic(journalFixture(6,'2026-11-12','Synthetic unresolved classification'),topicFixture(7,'随手记'));
+  const future=journalFixture(8,'2026-11-14','Synthetic future diary');
+  const earlier=Array.from({length:20},(_,index)=>journalFixture(100+index,'2024-01-'+String(index+1).padStart(2,'0')));
+  let authorized=true,topicsAllowed=true,empty=false;const external:string[]=[],writes:string[]=[],errors:string[]=[],reads:string[]=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.route('**/*',async route=>{
    const request=route.request(),url=new URL(request.url());if(url.origin!==origin){external.push(url.origin);return route.abort();}
    if(!url.pathname.startsWith('/api/'))return route.continue();if(request.method()!=='GET')writes.push(request.method());
+   reads.push(url.pathname);
    if(!authorized)return route.fulfill({status:401,json:{error:{message:'Synthetic session ended'}}});
-   const items=empty?[]:[current,other,memo];
+   const items=empty?[]:[current,undated,other,unclassified,memo,future,...earlier];
    const values:Record<string,unknown>={
-    '/api/platform/personal/status':{...journalStatus,allowedTypes:['journal','topic'],writable:false},
+    '/api/platform/personal/status':{...journalStatus,allowedTypes:topicsAllowed?['journal','topic']:['journal'],writable:false},
     '/api/platform/personal/journal/snapshot':{scope:'full-current-snapshot',items,total:items.length,truncated:false,observedAt:'2026-11-12T16:00:00.000Z'},
     '/api/platform/personal/topic/snapshot':{scope:'full-current-snapshot',items:[topic],total:1,truncated:false},
     '/api/platform/personal/overview':{items:[]},
@@ -84,6 +104,61 @@ test('OPT-IN journal history route preserves original links, closed semantics, p
   await expect(filtered).toBeFocused();
   await expect(filtered).toBeInViewport();
   await expect(date).toHaveValue('2025-11-13');
+  await expect(calendar.getByLabel('资料周期')).toHaveValue('year');
+
+  const browse=period.getByRole('group',{name:'记录浏览方式'});
+  const timelineButton=browse.getByRole('button',{name:'时间线',exact:true});
+  const calendarButton=browse.getByRole('button',{name:'日历',exact:true});
+  const timeline=period.getByRole('region',{name:'记录时间线',exact:true});
+  await expect(calendarButton).toHaveAttribute('aria-pressed','true');
+  const beforeTimeline=reads.length;
+  if(width===390)await timelineButton.tap();else await timelineButton.press('Enter');
+  await expect(timelineButton).toHaveAttribute('aria-pressed','true');
+  await expect(calendar).toHaveCount(0);
+  const chronological=timeline.getByRole('list',{name:'按日期倒序的记录'});
+  const chronologicalLinks=chronological.getByRole('link');
+  await expect(chronologicalLinks).toHaveCount(20);
+  for(const [index,title,recordDate] of [[0,'Synthetic diary 3','2026-11-13'],[1,'Synthetic diary 2','2026-11-13'],[2,'Synthetic diary 1','2025-11-13']] as const){
+   await expect(chronologicalLinks.nth(index)).toHaveText(title);
+   await expect(chronological.locator('time').nth(index)).toHaveText(recordDate);
+  }
+  await timeline.getByRole('button',{name:'显示更多记录',exact:true}).click();
+  await expect(chronologicalLinks).toHaveCount(23);
+  await expect(chronologicalLinks.last()).toHaveText('Synthetic diary 100');
+  await expect(chronological.getByRole('listitem').first()).toContainText('随手记');
+  await expect(chronological.getByRole('listitem').nth(1)).toContainText('日记');
+  await expect(timeline.getByRole('link',{name:'Synthetic diary 6',exact:true})).toHaveCount(0);
+  await expect(timeline.getByText('部分记录的分类待核对，未列入时间线。',{exact:true})).toBeVisible();
+  const unknown=timeline.getByRole('region',{name:'日期未知的记录'});
+  await expect(unknown.getByRole('link',{name:'Synthetic diary 5',exact:true})).toBeVisible();
+  await expect(unknown.locator('time')).toHaveCount(0);
+  await calendarButton.click();
+  await expect(date).toHaveValue('2025-11-13');
+  await expect(calendar.getByLabel('资料周期')).toHaveValue('year');
+  await timelineButton.click();
+  await expect(chronologicalLinks).toHaveCount(20);
+  assert.equal(reads.length,beforeTimeline,'switching the browse view must stay local');
+
+  const timelineMemo=chronological.getByRole('link',{name:'Synthetic diary 3',exact:true});
+  await expect(timelineMemo).toHaveAttribute('href','/personal/journal?record='+memo.id);
+  await timelineMemo.press('Enter');
+  const timelineOriginal=page.getByRole('article',{name:'随手记原文'});
+  await expect(timelineOriginal.getByRole('heading',{name:'随手记原文',exact:true})).toBeFocused();
+  await expect(timelineOriginal).toContainText('Synthetic thought body');
+  await timelineOriginal.getByRole('button',{name:'关闭原文',exact:true}).press('Enter');
+  await expect(timelineMemo).toBeFocused();
+  await expect(timelineMemo).toBeInViewport();
+  topicsAllowed=false;
+  await timelineMemo.click();
+  await expect(day.getByRole('alert')).toHaveText('关联主题读取权限已变化，请重新读取历史。');
+  await expect(timelineMemo).toHaveCount(0);
+  await expect(timelineOriginal).toHaveCount(0);
+  await expect(chronological.getByRole('link',{name:'Synthetic diary 1',exact:true})).toBeVisible();
+  topicsAllowed=true;
+  await day.getByRole('button',{name:'重新读取历史',exact:true}).click();
+  await expect(timelineMemo).toBeVisible();
+  await calendarButton.click();
+  await expect(timeline).toHaveCount(0);
   await expect(calendar.getByLabel('资料周期')).toHaveValue('year');
 
   await link.click();
@@ -130,8 +205,17 @@ test('OPT-IN journal history route preserves original links, closed semantics, p
   await expect(day.getByText('当前库内没有当天日记。',{exact:true})).toBeVisible();
   await expect(page.getByRole('article',{name:'日记原文'})).toHaveCount(0);
   await page.goto(origin+'/personal/journal');await expect(day.getByText('当前库内没有当天日记。',{exact:true})).toBeVisible();await past.click();await expect(page.getByText('当前记录库没有过去年份同月同日的日记。',{exact:true})).toBeVisible();
-  authorized=false;await page.getByRole('button',{name:'重新读取历史',exact:true}).click();await expect(day.getByText('Synthetic corrected diary',{exact:true})).toHaveCount(0);
-  assert.deepEqual(external,[]);assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);await page.close();
- }
+  empty=false;await day.getByRole('button',{name:'重新读取历史',exact:true}).click();
+  await timelineButton.click();
+  await expect(chronological.getByRole('link',{name:'Synthetic diary 1',exact:true})).toBeVisible();
+  await calendarButton.click();
+  await expect(calendar.getByLabel('资料周期')).toHaveValue('month');
+  await timelineButton.click();
+  authorized=false;await day.getByRole('button',{name:'重新读取历史',exact:true}).click();
+  await expect(day.getByRole('alert')).toHaveText('请登录后重新读取日记。');
+  await expect(timeline).toHaveCount(0);
+  await expect(day.getByText('Synthetic corrected diary',{exact:true})).toHaveCount(0);
+  assert.deepEqual(external,[]);assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+ });
  assert.ok(!/Failed to compile|Module not found/.test(log),log);
 });

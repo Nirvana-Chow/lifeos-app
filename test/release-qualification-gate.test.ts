@@ -138,12 +138,71 @@ for(const [label,unready] of [['missing',withoutRendered],['pending',pendingRend
  test('fails closed after bounded reads while a required producer stays '+label,async()=>{
   const a=attempt('full');
   const snapshot=unready(a);
-  const search=observations(a,snapshot,snapshot,snapshot,snapshot,snapshot,snapshot);
+  const search=observations(a,...Array(8).fill(snapshot));
   await assert.rejects(search.verify(),/REQUIRED_JOB_UNCONFIRMED/);
-  assert.deepEqual(search.waits,[1000,2000,4000,8000]);
-  assert.equal(a.calls.filter(path=>path===attemptUrl(51,1)).length,5);
+  assert.deepEqual(search.waits,[1000,2000,4000,8000,15000,30000,30000]);
+  assert.equal(a.calls.filter(path=>path===attemptUrl(51,1)).length,8);
  });
 }
+const recoveryMfa='Run isolated native MFA PostgreSQL acceptance';
+const recoveryKeys='Verify isolated Agent key management after native MFA provisioning';
+const recoveryLock='Confirm verification preserved the committed lock';
+function partiallyReportedRecovery(a:ReturnType<typeof attempt>){
+ const response=structuredClone(a.response);
+ const recovery=response.jobs.find(job=>job.name===jobSections['recovery-pg'].name)!;
+ assert.equal(recovery.status,'completed');
+ assert.equal(recovery.conclusion,'success');
+ Object.assign(recovery.steps.find(step=>step.name===recoveryMfa)!,{status:'in_progress',conclusion:null});
+ Object.assign(recovery.steps.find(step=>step.name===recoveryKeys)!,{status:'pending',conclusion:null});
+ recovery.steps=recovery.steps.filter(step=>step.name!==recoveryLock);
+ return {response,recovery};
+}
+test('re-observes incomplete named steps for an already successful producer',async()=>{
+ const a=attempt('full',{attempt:2}),{response}=partiallyReportedRecovery(a);
+ const search=observations(a,response);
+ assert.deepEqual(await search.verify(),{sourceSha:sha,runId:51,runAttempt:2,profile:'full',visual:'not-scheduled'});
+ assert.deepEqual(search.waits,[1000]);
+ assert.deepEqual(a.calls,[attemptUrl(51,2),'/actions/artifacts/601',attemptUrl(51,2)]);
+});
+test('named steps that appear 60 seconds later still verify without another run',async()=>{
+ const a=attempt('full'),{response}=partiallyReportedRecovery(a);
+ const search=observations(a,...Array(6).fill(response));
+ assert.deepEqual(await search.verify(),{sourceSha:sha,runId:51,runAttempt:1,profile:'full',visual:'not-scheduled'});
+ assert.deepEqual(search.waits,[1000,2000,4000,8000,15000,30000]);
+ assert.equal(a.calls.filter(path=>path===attemptUrl(51,1)).length,7);
+ assert.equal(a.calls.filter(path=>path==='/actions/artifacts/601').length,1);
+});
+test('an already successful producer never qualifies with persistently incomplete named steps',async()=>{
+ const a=attempt('full'),{response}=partiallyReportedRecovery(a);
+ const search=observations(a,...Array(8).fill(response));
+ await assert.rejects(search.verify(),/NAMED_STEP_EVIDENCE_UNCONFIRMED/);
+ assert.deepEqual(search.waits,[1000,2000,4000,8000,15000,30000,30000]);
+ assert.equal(a.calls.filter(path=>path===attemptUrl(51,1)).length,8);
+});
+test('an incomplete step cannot conceal contradictory, duplicate or malformed exact step evidence',async()=>{
+ for(const contradiction of ['failed','unexpected-skip','duplicate','malformed'] as const){
+  const a=attempt('full'),{response,recovery}=partiallyReportedRecovery(a);
+  const step=recovery.steps.find(row=>row.name===recoveryKeys)!;
+  if(contradiction==='duplicate')recovery.steps.push({...step});
+  else if(contradiction==='malformed')Object.assign(step,{conclusion:undefined});
+  else Object.assign(step,{status:'completed',conclusion:contradiction==='failed'?'failure':'skipped'});
+  const search=observations(a,response);
+  await assert.rejects(search.verify(),/NAMED_STEP_EVIDENCE_UNCONFIRMED/,contradiction);
+  assert.deepEqual(search.waits,[],contradiction);
+ }
+});
+test('an authorization error on the second observation ends the check',async()=>{
+ const a=attempt('full'),{response}=partiallyReportedRecovery(a),waits:number[]=[];
+ let count=0;
+ const read=async(path:string)=>{
+  if(path!==attemptUrl(51,1))return a.api(path);
+  if(++count===1)return response;
+  throw Error('GITHUB_EVIDENCE_UNAVAILABLE');
+ };
+ await assert.rejects(gate.verifyAttempt(a.identity,a.needs,read,async ms=>{waits.push(ms);}),/GITHUB_EVIDENCE_UNAVAILABLE/);
+ assert.equal(count,2);
+ assert.deepEqual(waits,[1000]);
+});
 test('a pending producer with an explicit wrong named step refuses immediately',async()=>{
  const a=attempt('full'),response=pendingRendered(a);
  const step={...a.rendered.steps.find(step=>step.name==='Build the exact public source image and read back its source proof')!,conclusion:'failure'};
@@ -163,7 +222,10 @@ test('fails immediately on joined contradictions despite another pending produce
  const failures=[
   ['wrong source','ATTEMPT_JOBS_UNCONFIRMED',(a:ReturnType<typeof attempt>)=>{a.jobs[0].head_sha='b'.repeat(40);}],
   ['terminal job failure','REQUIRED_JOB_UNCONFIRMED',(a:ReturnType<typeof attempt>)=>{a.jobs.find(job=>job.name===jobSections.platform.name)!.conclusion='failure';}],
-  ['contradictory steps','NAMED_STEP_EVIDENCE_UNCONFIRMED',(a:ReturnType<typeof attempt>)=>{a.jobs[0].steps=[];}],
+  ['contradictory steps','NAMED_STEP_EVIDENCE_UNCONFIRMED',(a:ReturnType<typeof attempt>)=>{
+   const policy=a.jobs.find(job=>job.name===jobSections.policy.name)!;
+   policy.steps.find(step=>step.name==='Confirm exact source identity')!.conclusion='failure';
+  }],
   ['bad artifact evidence','NAMED_ARTIFACT_UNCONFIRMED',(a:ReturnType<typeof attempt>)=>{a.compiled.expired=true;}],
   ['duplicate job','ATTEMPT_JOBS_UNCONFIRMED',(a:ReturnType<typeof attempt>)=>{a.jobs[0].name=a.jobs[1].name;}],
   ['unexpected job','ATTEMPT_JOBS_UNCONFIRMED',(a:ReturnType<typeof attempt>)=>{a.jobs[0].name='Synthetic stranger';}],

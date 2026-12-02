@@ -169,8 +169,25 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
     assert.deepEqual(writes,[],'Keyboard focus moving into search must also preserve the task draft');
    }
   }
-  await page.goto(origin+'/personal/search?q=needle',{waitUntil:'domcontentloaded'});const original=page.getByRole('link',{name:'Synthetic search diary 查看原记录',exact:true});try{await expect(original).toBeVisible();}catch(error){t.diagnostic(log);t.diagnostic(JSON.stringify(errors));throw error;}await expect(page.getByText('日记 · 记录日期：日期未知',{exact:true})).toBeVisible();await original.focus();await page.keyboard.press('Enter');await expect(page.getByRole('region',{name:'原业务记录只读详情'})).toBeVisible();await expect(page.getByText('Original needle diary body',{exact:true})).toBeVisible();assert.ok(reads.includes('/api/platform/personal/journal/'+entry.id));assert.ok(page.url().includes('q=needle'));
-  const back=page.getByRole('link',{name:'返回搜索结果',exact:true});await back.focus();await page.keyboard.press('Enter');await expect(original).toBeVisible();await original.click();await expect(page.getByRole('region',{name:'原业务记录只读详情'})).toBeVisible();await page.goBack();await expect(original).toBeVisible();await expect(page.getByLabel('搜索标题与正文',{exact:true})).toHaveValue('needle');
+  await page.goto(origin+'/personal/search?q=needle',{waitUntil:'domcontentloaded'});
+  const original=page.getByRole('link',{name:'Synthetic search diary 查看原记录',exact:true});
+  try{await expect(original).toBeVisible();}catch(error){t.diagnostic(log);t.diagnostic(JSON.stringify(errors));throw error;}
+  await expect(page.getByText('日记 · 记录日期：日期未知',{exact:true})).toBeVisible();
+  await original.press('Enter');
+  const standaloneDetail=page.getByRole('region',{name:'原业务记录只读详情'});
+  await expect(standaloneDetail.getByRole('heading',{name:'Synthetic search diary',exact:true})).toBeFocused();
+  await expect(standaloneDetail.getByText('Original needle diary body',{exact:true})).toBeVisible();
+  assert.ok(reads.includes('/api/platform/personal/journal/'+entry.id));
+  assert.ok(page.url().includes('q=needle'));
+  const back=standaloneDetail.getByRole('link',{name:'返回搜索结果',exact:true});
+  await back.press('Enter');
+  await expect(original).toBeFocused();
+  await expect(original).toBeInViewport();
+  await original.click();
+  await expect(standaloneDetail).toBeVisible();
+  await page.goBack();
+  await expect(original).toBeVisible();
+  await expect(page.getByLabel('搜索标题与正文',{exact:true})).toHaveValue('needle');
   await page.getByLabel('搜索标题与正文',{exact:true}).fill('unmatched');await page.getByLabel('搜索标题与正文',{exact:true}).press('Enter');await expect(page.getByText('没有匹配“unmatched”的记录。试试其他关键词。',{exact:true})).toBeVisible();assert.ok(page.url().includes('q=unmatched'));
   await page.goto(origin+'/personal/search?q=needle');const calendarLink=page.getByRole('link',{name:'Synthetic calendar 查看原记录',exact:true});await expect(calendarLink).toBeVisible();await calendarLink.focus();await page.keyboard.press('Enter');await expect(page.getByRole('heading',{name:'Synthetic calendar',exact:true})).toBeVisible();await expect(page.getByText('Calendar needle body',{exact:true})).toBeVisible();assert.ok(reads.includes('/api/platform/personal/calendar/'+calendar.id));await expect(page.getByText('来源 ID：'+calendar.source.id,{exact:true})).toBeVisible();await page.getByRole('link',{name:'返回搜索结果',exact:true}).click();await expect(calendarLink).toBeVisible();
   const keyword=page.getByLabel('搜索标题与正文',{exact:true}),start=page.getByLabel('开始日期',{exact:true}),end=page.getByLabel('结束日期',{exact:true});
@@ -220,11 +237,11 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
   assert.equal(new URL(page.url()).searchParams.get('searchPage'),'2');
   await oldest.focus();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('heading',{name:'Synthetic earliest leap diary',exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Synthetic earliest leap diary',exact:true})).toBeFocused();
   assert.ok(reads.includes('/api/platform/personal/journal/'+archiveIds[0]));
   assert.equal(new URL(page.url()).searchParams.get('searchPage'),'2');
-  await page.getByRole('link',{name:'返回搜索结果',exact:true}).click();
-  await expect(oldest).toBeVisible();
+  await page.getByRole('link',{name:'返回搜索结果',exact:true}).press('Enter');
+  await expect(oldest).toBeFocused();
   await expect(monthDay).toHaveValue('02-29');
   await expect(start).toHaveValue('2000-01-01');
   await expect(end).toHaveValue('2024-12-31');
@@ -240,13 +257,27 @@ test('OPT-IN owner search uses stable original reads and retains query/back/keyb
    const standaloneError=page.getByRole('region',{name:'本人记录搜索'}).getByRole('alert');
    await expect(standaloneError).toContainText('无法核对完整搜索结果');
    await standaloneError.getByRole('link',{name:'返回搜索结果',exact:true}).press('Enter');
-   await expect(oldest).toBeVisible();
+   await expect(oldest).toBeFocused();
    await expect(keyword).toHaveValue('Archive month-day');
    await expect(monthDay).toHaveValue('02-29');
    await expect(start).toHaveValue('2000-01-01');
    await expect(end).toHaveValue('2024-12-31');
    await expect(pagination).toContainText('第 2 页，共 2 页');
    brokenOriginal=false;
+
+   await oldest.press('Enter');
+   await expect(page.getByRole('heading',{name:'Synthetic earliest leap diary',exact:true})).toBeFocused();
+   journalRevoked=true;
+   await page.getByRole('link',{name:'返回搜索结果',exact:true}).press('Enter');
+   await expect(keyword).toBeFocused();
+   await expect(oldest).toHaveCount(0);
+   await expect(page.getByText('Archive month-day prose',{exact:true})).toHaveCount(0);
+   await expect(keyword).toHaveValue('Archive month-day');
+   await expect(start).toHaveValue('2000-01-01');
+   await expect(end).toHaveValue('2024-12-31');
+   await expect(monthDay).toHaveValue('02-29');
+   assert.equal(new URL(page.url()).searchParams.get('searchPage'),'2');
+   journalRevoked=false;
 
    await page.locator('header').getByRole('button',{name:'搜索本人记录',exact:true}).click();
    const dialog=page.getByRole('dialog',{name:'搜索本人记录',exact:true});
