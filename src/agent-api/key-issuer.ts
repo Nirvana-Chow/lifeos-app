@@ -6,7 +6,10 @@ import {verifyFilePermissionPool} from '../file-handoff/readiness.ts';
 import {createHmac, timingSafeEqual} from 'node:crypto';
 import {isHTTPSOrigin} from '../platform/config.ts';
 import {PlatformError} from '../platform/domain.ts';
+import type {SqlPool} from '../platform/postgres.ts';
 import {agentScopes, normalizeAgentScopes, encodeAgentPermissions, decodeAgentPermissions, type AgentScope} from './scopes.ts';
+import {createNamedTopicApprovalManagement,namedTopicApprovalReadSchema,namedTopicApprovalChangeSchema,namedTodoTopicManagementVersion,verifiedNamedTopicApprovalResult,
+ type NamedTopicApprovalManagement} from './named-todo-topic-management.ts';
 
 const role = 'lifeos_agent_key_manager';
 const maxExpirySeconds = 365 * 86400;
@@ -24,7 +27,7 @@ export type KeySummary = Readonly<{
   expiresAt: string | null;
   status: 'active' | 'expired' | 'revoked';
 }>;
-export type KeyOperation = 'list'|'create'|'revoke'|'setScopes'|'setFileHandoff';
+export type KeyOperation = 'list'|'create'|'revoke'|'setScopes'|'setFileHandoff'|'readNamedTodoTopicApproval'|'setNamedTodoTopicApproval';
 export type SetScopesInput = {id:string;expectedGrantDigest:string;scopes:readonly AgentScope[];businessDataPolicy?:BusinessDataPolicy|null};
 type IssueInput = {name: string; scopes: AgentScope[]; expiresIn: number;businessDataPolicy?:BusinessDataPolicy};
 type Issued = {grant: KeySummary; key: string};
@@ -33,6 +36,7 @@ const cursorPattern = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z)~([A-Za-z0-
 type Dependencies = {
   fileHandoffAvailable?:()=>Promise<boolean>;
   setFileHandoff?:(input:FilePermissionChange,cookie:string)=>Promise<KeySummary>;
+  namedTodoTopics?:NamedTopicApprovalManagement;
   businessPolicyAvailable?:()=>Promise<boolean>;
   authenticate: (cookie: string) => Promise<boolean>;
   list: (cursor?: string) => Promise<KeyPage>;
@@ -58,6 +62,17 @@ export function createKeyIssuer(deps: Dependencies, clock = Date.now, businessSc
     const fail = (status:number,error:string): Result => ({status,body:{error}});
     try {
       if (!cookie || Buffer.byteLength(cookie) > 8192 || !await deps.authenticate(cookie)) return fail(401,'AUTH_REQUIRED');
+      if(operation==='readNamedTodoTopicApproval'||operation==='setNamedTodoTopicApproval'){
+        if(!deps.namedTodoTopics||!await deps.namedTodoTopics.ready())return fail(503,'KEY_MANAGEMENT_UNAVAILABLE');
+        if(operation==='readNamedTodoTopicApproval'){
+          const input=namedTopicApprovalReadSchema.safeParse(body);
+          if(!input.success)return fail(400,'INVALID_REQUEST');
+          return {status:200,body:verifiedNamedTopicApprovalResult(input.data,await deps.namedTodoTopics.read(input.data,cookie))};
+        }
+        const input=namedTopicApprovalChangeSchema.safeParse(body);
+        if(!input.success)return fail(400,'INVALID_REQUEST');
+        return {status:200,body:verifiedNamedTopicApprovalResult(input.data,await deps.namedTodoTopics.change(input.data,cookie))};
+      }
       const policyAvailable=await deps.businessPolicyAvailable?.()===true;
       const filesAvailable=await deps.fileHandoffAvailable?.()===true;
       if(operation==='setFileHandoff'){
@@ -71,7 +86,10 @@ export function createKeyIssuer(deps: Dependencies, clock = Date.now, businessSc
         if (!fields(body, []) && (typeof cursor !== 'string' || !cursorPattern.test(cursor) || !Number.isFinite(Date.parse(cursor.split('~')[0]))))
           return fail(400, 'INVALID_REQUEST');
         const page = await deps.list(typeof cursor === 'string' ? cursor : undefined);
-        return {status: 200, body: {keys: page.keys.map(safeSummary),...(filesAvailable?{availableFileHandoff:'file-handoff-v1'}:{}), ...(policyAvailable?{availablePolicies:[allPersonalBusinessPolicy]}:{}), ...(businessScopes?{availableScopes:issuerScopes(businessScopes)}:{}), ...(page.nextCursor ? {nextCursor: page.nextCursor} : {})}};
+        const namedAvailable=await deps.namedTodoTopics?.ready().catch(()=>false)===true;
+        return {status: 200, body: {keys: page.keys.map(safeSummary),...(filesAvailable?{availableFileHandoff:'file-handoff-v1'}:{}),
+          ...(namedAvailable?{availableNamedTodoTopics:namedTodoTopicManagementVersion}:{}),
+          ...(policyAvailable?{availablePolicies:[allPersonalBusinessPolicy]}:{}), ...(businessScopes?{availableScopes:issuerScopes(businessScopes)}:{}), ...(page.nextCursor ? {nextCursor: page.nextCursor} : {})}};
       }
       if (operation === 'revoke') {
         const input = fields(body,['id']);
@@ -141,6 +159,7 @@ export function readSignedOwnerSession(header: string, secret: string): string |
 
 export type KeyIssuerConfig = Readonly<{
   fileHandoff?:'file-handoff-v1';
+  namedTodoTopics?:typeof namedTodoTopicManagementVersion;
   businessScopes?:'organization-v1'|'requirements-v1';
   businessDataPolicy?:BusinessDataPolicy;
   socketPath:string; baseURL:string; databaseURL:string; databaseName:string;
@@ -149,9 +168,13 @@ export type KeyIssuerConfig = Readonly<{
 
 export function readKeyIssuerConfig(raw: unknown): KeyIssuerConfig {
   let files=false;
-  if(raw&&typeof raw==='object'&&!Array.isArray(raw)&&Object.hasOwn(raw,'fileHandoff')){
-    const value=raw as Record<string,unknown>;if(value.fileHandoff!=='file-handoff-v1')throw Error('Invalid issuer configuration');
-    const{fileHandoff:_,...base}=value;raw=base;files=true;
+  let namedTodoTopics=false;
+  if(raw&&typeof raw==='object'&&!Array.isArray(raw)){
+    const value=raw as Record<string,unknown>;
+    const{fileHandoff,namedTodoTopics:named,...base}=value;
+    if(Object.hasOwn(value,'fileHandoff')&&fileHandoff!=='file-handoff-v1'||
+      Object.hasOwn(value,'namedTodoTopics')&&named!==namedTodoTopicManagementVersion)throw Error('Invalid issuer configuration');
+    raw=base;files=fileHandoff==='file-handoff-v1';namedTodoTopics=named===namedTodoTopicManagementVersion;
   }
   const keys=['socketPath','baseURL','databaseURL','ownerId','ownerEmail','spaceId','sessionSecret','agentSecret'] as const;
   const values=fields(raw,keys)??fields(raw,[...keys,'businessScopes'])??fields(raw,[...keys,'businessScopes','businessDataPolicy']);
@@ -171,7 +194,9 @@ export function readKeyIssuerConfig(raw: unknown): KeyIssuerConfig {
       [config.sessionSecret,config.agentSecret].some(secret=>Buffer.byteLength(secret)<32||Buffer.byteLength(secret)>512)||
       config.sessionSecret===config.agentSecret) throw Error('Invalid issuer configuration');
   if(files&&config.businessScopes!=='requirements-v1')throw Error('Invalid issuer configuration');
-  return Object.freeze({...config,databaseName:database.pathname.slice(1),...(files?{fileHandoff:'file-handoff-v1' as const}:{})});
+  if(namedTodoTopics&&config.businessDataPolicy!==allPersonalBusinessPolicy)throw Error('Invalid issuer configuration');
+  return Object.freeze({...config,databaseName:database.pathname.slice(1),...(files?{fileHandoff:'file-handoff-v1' as const}:{}),
+    ...(namedTodoTopics?{namedTodoTopics:namedTodoTopicManagementVersion}:{})});
 }
 
 type GrantRow = {id:string;name:string|null;createdAt:Date;expiresAt:Date|null;enabled:boolean|null;permissions:unknown;cursorTime?:string;grantDigest?:string;metadata?:unknown;fileHandoff?:unknown};
@@ -225,6 +250,8 @@ export async function createPostgresKeyIssuer(config: KeyIssuerConfig) {
     const grantDigestSql=config.fileHandoff?"CASE WHEN metadata::jsonb ? 'businessDataPolicy' THEN lifeos_agent.current_managed_grant_digest(id) ELSE lifeos_agent.managed_grant_digest(id) END":digestFunction+'(id)';
     const fileSummarySql=config.fileHandoff?',lifeos_agent.read_file_handoff_permission(id,"referenceId",metadata::jsonb->>\'spaceId\') AS "fileHandoff"':'';
     const handle=createKeyIssuer({
+      ...(config.namedTodoTopics?{namedTodoTopics:createNamedTopicApprovalManagement(pool as SqlPool,config,
+        cookie=>readSignedOwnerSession(cookie,config.sessionSecret))}:{}),
       ...(config.fileHandoff?{
         fileHandoffAvailable:async()=>{await verifyFilePermissionPool(pool,'lifeos_agent_key_manager');return true;},
         setFileHandoff:async(input:FilePermissionChange,cookie:string)=>{

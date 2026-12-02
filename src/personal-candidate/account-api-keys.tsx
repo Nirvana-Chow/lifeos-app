@@ -3,6 +3,8 @@
 import {useCallback,useEffect,useLayoutEffect, useRef, useState, type FormEvent} from 'react';
 import {FilePermissionPanel} from '../file-handoff/permission-panel';
 import {filePermissionStateSchema,type FilePermission} from '../file-handoff/permission-contracts';
+import {namedTodoTopicManagementVersion} from '../agent-api/named-todo-topic-management-contract';
+import {NamedTodoTopicPermissions} from './named-todo-topic-permissions';
 import {flushSync} from 'react-dom';
 import {Badge} from '../ui-review/ui/badge';
 import {Button} from '../ui-review/ui/button';
@@ -46,7 +48,7 @@ const listErrors = {
   rateLimited: '读取请求过于频繁。请稍后重试。',
   invalidResponse: '密钥列表返回格式有误。请重试。',
 };
-type ReadyList = {kind: 'ready'; grants: Grant[]; nextCursor?: string; availableScopes?: readonly AgentScope[];availablePolicies?:readonly BusinessDataPolicy[];availableFileHandoff?:'file-handoff-v1'};
+type ReadyList = {kind: 'ready'; grants: Grant[]; nextCursor?: string; availableScopes?: readonly AgentScope[];availablePolicies?:readonly BusinessDataPolicy[];availableFileHandoff?:'file-handoff-v1';availableNamedTodoTopics?:typeof namedTodoTopicManagementVersion};
 type List = {kind: 'loading' | 'disabled' | 'reauthenticate' | 'denied'}
   | {kind: 'error'; reason: keyof typeof listErrors; previous?: ReadyList}
   | ReadyList;
@@ -56,21 +58,24 @@ function hasCurrentGrant(list: ReadyList | null, expected: Grant) {
 }
 const requestOptions = {cache: 'no-store', credentials: 'same-origin'} as const;
 async function readGrantPage(response: Response) {
-  const data: {keys: Grant[]; nextCursor?: string; availableScopes?: readonly AgentScope[];availablePolicies?:readonly BusinessDataPolicy[];availableFileHandoff?:'file-handoff-v1'} = await response.json();
-  if (!Array.isArray(data.keys) ||
-      (data.nextCursor !== undefined && (typeof data.nextCursor !== 'string' || !data.nextCursor))) throw Error();
-  for (const grant of data.keys) {
+  const {keys, ...capabilities}: Omit<ReadyList,'kind'|'grants'>&{keys:Grant[]} = await response.json();
+  if (!Array.isArray(keys) ||
+      (capabilities.nextCursor !== undefined && (typeof capabilities.nextCursor !== 'string' || !capabilities.nextCursor))) throw Error();
+  for (const grant of keys) {
     if (!grant || typeof grant.id !== 'string' || !grant.id || typeof grant.name !== 'string' ||
         !Object.hasOwn(statuses, grant.status) ||
         typeof grant.createdAt !== 'string' || !Number.isFinite(Date.parse(grant.createdAt)) ||
         (grant.expiresAt !== null && (typeof grant.expiresAt !== 'string' || !Number.isFinite(Date.parse(grant.expiresAt))))) throw Error();
     normalizeAgentScopes(grant.scopes);
   }
-  if(data.availablePolicies!==undefined&&(!Array.isArray(data.availablePolicies)||data.availablePolicies.some(policy=>policy!==allPersonalBusinessPolicy)))throw Error();
-  if(data.keys.some(grant=>grant.businessDataPolicy!==undefined&&grant.businessDataPolicy!==allPersonalBusinessPolicy))throw Error();
-  if(data.availableFileHandoff!==undefined&&data.availableFileHandoff!=='file-handoff-v1')throw Error();
-  for(const grant of data.keys)if(grant.fileHandoff)filePermissionStateSchema.parse(grant.fileHandoff);
-  return {availableFileHandoff:data.availableFileHandoff,availablePolicies:data.availablePolicies,grants: data.keys, nextCursor: data.nextCursor, availableScopes: data.availableScopes === undefined ? undefined : normalizeAgentScopes(data.availableScopes)};
+  if(capabilities.availablePolicies!==undefined&&(!Array.isArray(capabilities.availablePolicies)||capabilities.availablePolicies.some(policy=>policy!==allPersonalBusinessPolicy)))throw Error();
+  if(keys.some(grant=>grant.businessDataPolicy!==undefined&&grant.businessDataPolicy!==allPersonalBusinessPolicy))throw Error();
+  if(capabilities.availableFileHandoff!==undefined&&capabilities.availableFileHandoff!=='file-handoff-v1')throw Error();
+  for(const grant of keys)if(grant.fileHandoff)filePermissionStateSchema.parse(grant.fileHandoff);
+  const {availableFileHandoff,availablePolicies,availableScopes,availableNamedTodoTopics,nextCursor}=capabilities;
+  return {availableFileHandoff,availablePolicies,grants:keys,nextCursor,
+    availableScopes:availableScopes===undefined?undefined:normalizeAgentScopes(availableScopes),
+    availableNamedTodoTopics:availableNamedTodoTopics===namedTodoTopicManagementVersion?availableNamedTodoTopics:undefined};
 }
 
 const scopeModules = [{id: 'todo', label: '待办'}, {id: 'organization', label: '项目、领域和主题'}, {id:'requirements',label:'需求'}] as const;
@@ -587,7 +592,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
         {displayList.grants.length === 0 ? (writableList && <p>还没有签发密钥。</p>) : <ul className={styles.list}>
           {displayList.grants.map(grant => <li key={grant.id} className={styles.grant}>
             <div>
-              <div className={styles.grantHeading}><strong>{grant.name}</strong><Badge variant={grant.status === 'active' ? 'default' : 'secondary'}>{statuses[grant.status]}</Badge></div>
+              <div className={styles.grantHeading}><strong data-grant-name tabIndex={-1}>{grant.name}</strong><Badge variant={grant.status === 'active' ? 'default' : 'secondary'}>{statuses[grant.status]}</Badge></div>
               <p>{describePolicy(grant.businessDataPolicy,grant.scopes)}</p>
               {grant.fileHandoff&&<p>文件交接：{grant.fileHandoff.scopes.length?grant.fileHandoff.scopes.includes('file-handoff:write')?'读取与保存':'仅读取':'未授权'}{grant.fileHandoff.consumer==='codex'?'；已授权 Codex 领取端':''}</p>}
               <dl className={styles.details}>
@@ -596,12 +601,15 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
                 <div><dt>到期</dt><dd>{grant.expiresAt ? <time dateTime={grant.expiresAt}>{formatDate(grant.expiresAt)}</time> : '未设置'}</dd></div>
               </dl>
             </div>
-            {readyList && grant.status === 'active' && <div className={styles.actions}>
+            {readyList && (grant.status === 'active' || readyList.availableNamedTodoTopics && grant.grantDigest) && <div className={styles.actions}>
+              {readyList.availableNamedTodoTopics&&grant.grantDigest&&<NamedTodoTopicPermissions grant={grant} disabled={rowActionsDisabled} onLock={lockFile}/>}
+              {grant.status === 'active' && <>
               {readyList.availableFileHandoff&&grant.grantDigest&&<FilePermissionPanel grant={grant} disabled={rowActionsDisabled} onLock={lockFile} onSaved={updateVerifiedGrant}/>}
               {readyList.availableScopes && grant.grantDigest && <Button type="button" variant="outline" disabled={rowActionsDisabled}
                 aria-label={'修改权限 ' + grant.name} onClick={event => {if(!canActOnGrant(grant))return;scopeTrigger.current=event.currentTarget; setScopeMessage(''); updateScopeEdit({current:grant,proposed:grant.scopes,...(readyList.availablePolicies||grant.businessDataPolicy?{proposedPolicy:grant.businessDataPolicy??null}:{}),phase:'editing'});}}>修改权限</Button>}
               <Button ref={node=>{if (node) replacementButtons.current.set(grant.id,node); else replacementButtons.current.delete(grant.id);}} type="button" variant="outline" disabled={rowActionsDisabled} aria-label={'替换 ' + grant.name} onClick={event => prepareCreate(event.currentTarget, grant)}>替换</Button>
               <Button type="button" variant="ghost" disabled={rowActionsDisabled} aria-label={'撤销 ' + grant.name} onClick={event => {if(!canActOnGrant(grant))return; revoker.current = event.currentTarget; setRevoking(grant);}}>撤销</Button>
+              </>}
             </div>}
           </li>)}
         </ul>}

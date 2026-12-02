@@ -11,6 +11,7 @@ import {readBusinessPolicyCatalog} from '../src/agent-api/business-policy-postgr
 import {readCurrentAgentGrant} from '../src/agent-api/runtime.ts';
 import {agentOperations} from '../src/agent-api/capabilities.ts';
 import {createPostgresKeyIssuer,readKeyIssuerConfig} from '../src/agent-api/key-issuer.ts';
+import {createKeyManagementHandler} from '../src/agent-api/key-web.ts';
 import {createAgentHandler} from '../src/agent-api/http.ts';
 import {createNamedTodoTopicApprovalReader} from '../src/agent-api/named-todo-topics-postgres.ts';
 import {namedTodoTopicDependencies,namedTodoTopicScopes,type NamedTodoTopicApproval,type NamedTodoTopicOperation} from '../src/agent-api/named-todo-topics.ts';
@@ -147,7 +148,9 @@ test('OPT-IN fresh synthetic PostgreSQL all-business-policy qualification',{
    await admin.query('UPDATE lifeos_agent.apikey SET enabled=false WHERE id=$1',[all]);assert.equal(await fence(all,policy),false);await admin.query('UPDATE lifeos_agent.apikey SET enabled=true,"expiresAt"=clock_timestamp()-interval \'1 second\' WHERE id=$1',[all]);assert.equal(await fence(all,policy),false);
    const scopedPermissions={todo:['read','write'],organization:['read','write']};
    const grant=await seed();await cas(grant,await digest(grant),policy,session,scopedPermissions);
-   await verifyNamedTodoTopicApproval({admin,manager,verifier,runtime,owner,space,grant,legacyDigest:()=>digest(legacy)});
+   const todoOnly=await seed();await cas(todoOnly,await digest(todoOnly),policy);
+   await verifyNamedTodoTopicApproval({admin,manager,verifier,runtime,owner,space,grant,todoOnly,session,legacyDigest:()=>digest(legacy),
+    managerURL:ci?.managerURL??'postgresql://lifeos_agent_key_manager:synthetic-unused@127.0.0.1:55449/lifeos_platform_test_local'});
   });
   for(const leader of ['fence','revoke','remove-policy'] as const)await t.test(`authorization row serializes ${leader} against a pending write fence`,async()=>{
    const id=await seed();await cas(id,await digest(id),policy);
@@ -287,8 +290,8 @@ test('OPT-IN fresh synthetic PostgreSQL all-business-policy qualification',{
 });
 
 // Run within the existing restricted-policy leaf to preserve the fixed CI case count.
-async function verifyNamedTodoTopicApproval({admin,manager,verifier,runtime,owner,space,grant,legacyDigest}:{
- admin:Pool;manager:Pool;verifier:Pool;runtime:Pool;owner:string;space:string;grant:string;legacyDigest:()=>Promise<string>;
+async function verifyNamedTodoTopicApproval({admin,manager,verifier,runtime,owner,space,grant,todoOnly,session,managerURL,legacyDigest}:{
+ admin:Pool;manager:Pool;verifier:Pool;runtime:Pool;owner:string;space:string;grant:string;todoOnly:string;session:string;managerURL:string;legacyDigest:()=>Promise<string>;
 }){
  const modules={organization:true,classification:false,businessDataPolicy:true};
  const create='createTodoWithTopicNames',update='updateTodoWithTopicNames';
@@ -308,6 +311,7 @@ async function verifyNamedTodoTopicApproval({admin,manager,verifier,runtime,owne
  assert.deepEqual(await readBusinessPolicyCatalog(verifier),catalog,'the old reader recognizes the unchanged operation catalog');
  assert.equal(await legacyDigest(),oldDigest);
  assert.equal(await reader.readApproval(claims(create)),null,'the migration creates no approval');
+ await verifyNamedTodoTopicManagement({admin,manager,verifier,runtime,owner,space,grant,todoOnly,session,managerURL});
  const approve=(operationId:NamedTodoTopicOperation)=>admin.query(`INSERT INTO lifeos_agent.named_todo_topic_approval
    (grant_id,owner_id,space_id,operation_id,revision,approved) VALUES($1,$2,$3,$4,1,true)
    ON CONFLICT(grant_id,owner_id,space_id,operation_id)
@@ -449,4 +453,96 @@ async function verifyNamedTodoTopicApproval({admin,manager,verifier,runtime,owne
  assert.equal((await manager.query('DELETE FROM lifeos_agent.apikey WHERE id=$1',[grant])).rowCount,1);
  assert.equal((await admin.query('SELECT count(*)::int AS n FROM lifeos_agent.named_todo_topic_approval')).rows[0].n,0);
  assert.deepEqual(await readBusinessPolicyCatalog(verifier),catalog);
+}
+
+async function verifyNamedTodoTopicManagement({admin,manager,verifier,runtime,owner,space,grant,todoOnly,session,managerURL}:{
+ admin:Pool;manager:Pool;verifier:Pool;runtime:Pool;owner:string;space:string;grant:string;todoOnly:string;session:string;managerURL:string;
+}){
+ const migrate=await admin.connect();
+ try{
+  await migrate.query(`SELECT set_config('lifeos.agent_expected_database','lifeos_platform_test_local',false),
+   set_config('lifeos.agent_expected_owner',$1,false),set_config('lifeos.agent_expected_space',$2,false),
+   set_config('lifeos.named_todo_topic_management_migration','named-todo-topic-approval-v1',false)`,[owner,space]);
+  await migrate.query(await readFile('db/0031_named_todo_topic_approval_management.proposed.sql','utf8'));
+ }finally{migrate.release(true);}
+ const origin='https://policy.example.test',ownerEmail='policy@example.test',operation='createTodoWithTopicNames';
+ const config=readKeyIssuerConfig({baseURL:origin,databaseURL:managerURL,socketPath:'/private/tmp/fixture/issuer.sock',
+  ownerId:owner,spaceId:space,ownerEmail,sessionSecret:'synthetic-named-session-secret-00000000',agentSecret:'synthetic-named-agent-secret-00000000',
+  businessScopes:'requirements-v1',businessDataPolicy:'all-personal-business-v1',namedTodoTopics:'named-todo-topic-approval-v1'});
+ const issuer=await createPostgresKeyIssuer(config);
+ const signature=createHmac('sha256',config.sessionSecret).update(session).digest('base64');
+ const cookie='__Secure-lifeos-platform-candidate.session_token='+encodeURIComponent(session+'.'+signature);
+ let drop=false;
+ const named=createKeyManagementHandler(origin,async (operation,seenCookie,body)=>{
+  const result=await issuer.handle(operation,seenCookie,body);
+  if(drop&&operation==='setNamedTodoTopicApproval'&&result.status===200){drop=false;throw Error('Synthetic issuer response interrupted');}
+  return Response.json(result.body,{status:result.status});
+ });
+ const endpoint='/api/platform/account/api-keys/'+grant+'/named-todo-topics/'+operation;
+ const send=(method:string,path=endpoint,body?:unknown)=>named(new Request(origin+path,{method,
+  headers:{host:'policy.example.test',cookie,origin,...(body?{'content-type':'application/json'}:{})},
+  ...(body?{body:JSON.stringify(body)}:{})}));
+ const keyState=async()=>(await admin.query('SELECT permissions,metadata,enabled,"expiresAt" FROM lifeos_agent.apikey WHERE id=$1',[grant])).rows[0];
+ const before=await keyState();
+ try{
+  for(const pool of [manager,verifier,runtime])await assert.rejects(pool.query('SELECT * FROM lifeos_agent.named_todo_topic_approval_command'),{code:'42501'});
+  await assert.rejects(verifier.query('SELECT lifeos_agent.read_managed_named_todo_topic_approval($1,$2,$3,$4,$5,$6,NULL)',
+   [session,grant,owner,ownerEmail,space,operation]),{code:'42501'});
+  const first=await send('GET');assert.equal(first.status,200);
+  const {approval}=await first.json();assert.deepEqual(approval,{id:grant,operationId:operation,grantDigest:approval.grantDigest,approved:false,revision:0});
+  const body={commandId:randomUUID(),confirmed:true,approved:true,expectedGrantDigest:approval.grantDigest,expectedApprovalRevision:0};
+  const narrowPath=endpoint.replace(grant,todoOnly);
+  const narrow=await send('GET',narrowPath);assert.equal(narrow.status,200);
+  const narrowChange=await send('PATCH',narrowPath,{...body,commandId:randomUUID(),expectedGrantDigest:(await narrow.json()).approval.grantDigest});
+  assert.equal(narrowChange.status,403,'A full-policy key with only actual Todo read cannot approve named organization writes');
+
+  drop=true;
+  assert.equal((await send('PATCH',endpoint,body)).status,503);
+  const recovered=await send('GET',endpoint+'?commandId='+body.commandId);
+  assert.equal(recovered.status,200);
+  const result=await recovered.json();
+  assert.equal(result.approval.revision,1);
+  assert.deepEqual(result.receipt,{id:grant,operationId:operation,commandId:body.commandId,revision:1,approved:true,
+   expectedGrantDigest:approval.grantDigest,expectedApprovalRevision:0});
+  assert.equal((await send('PATCH',endpoint,{...body,commandId:randomUUID()})).status,409);
+  const other=await send('GET',endpoint.replace(operation,'updateTodoWithTopicNames')+'?commandId='+body.commandId);
+  assert.equal(other.status,200);assert.equal((await other.json()).receipt,null);
+  const foreign=await send('GET',endpoint.replace(grant,randomUUID())+'?commandId='+body.commandId);
+  assert.equal(foreign.status,404);assert.deepEqual(await foreign.json(),{error:'NOT_FOUND'});
+  const changed=await send('PATCH',endpoint,{...body,commandId:randomUUID(),approved:false,expectedApprovalRevision:1});
+  assert.equal(changed.status,200);assert.equal((await changed.json()).approval.revision,2);
+  const replay=await send('PATCH',endpoint,body);assert.equal(replay.status,200);
+  const replayed=await replay.json();assert.deepEqual(replayed.receipt,result.receipt);assert.equal(replayed.approval.revision,2);
+  assert.equal((await admin.query('SELECT count(*)::int AS n FROM lifeos_agent.named_todo_topic_approval_command')).rows[0].n,2);
+  assert.deepEqual(await keyState(),before,'Named operation management does not change the grant or policy');
+  await admin.query('UPDATE lifeos_platform.platform_session SET "mfaVerified"=false WHERE token=$1',[session]);
+  try{assert.equal((await send('GET',endpoint+'?commandId='+body.commandId)).status,401);}
+  finally{await admin.query('UPDATE lifeos_platform.platform_session SET "mfaVerified"=true WHERE token=$1',[session]);}
+  const holder=await admin.connect();
+  let pending:Promise<Response>|undefined;
+  try{
+   await holder.query('BEGIN');
+   await holder.query('SELECT id FROM lifeos_agent.apikey WHERE id=$1 FOR UPDATE',[grant]);
+   const holderPid=(await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+   pending=send('PATCH',endpoint,{...body,commandId:randomUUID(),expectedApprovalRevision:2});
+   void pending.catch(()=>undefined);
+   let waiting=false;
+   const deadline=Date.now()+1400;
+   do{
+    const wait=await admin.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+      AND query LIKE 'SELECT lifeos_agent.set_managed_named_todo_topic_approval(%' AND $1::int=ANY(pg_blocking_pids(pid))) AS waiting`,[holderPid]);
+    waiting=wait.rows[0]?.waiting===true;
+    if(!waiting)await new Promise(resolve=>setTimeout(resolve,5));
+   }while(!waiting&&Date.now()<deadline);
+   assert.equal(waiting,true,'The authorized approval request must reach the original grant lock before MFA changes');
+   await admin.query('UPDATE lifeos_platform.platform_session SET "mfaVerified"=false WHERE token=$1',[session]);
+   await holder.query('COMMIT');
+   assert.equal((await pending).status,401);
+   assert.equal((await admin.query('SELECT count(*)::int AS n FROM lifeos_agent.named_todo_topic_approval_command')).rows[0].n,2);
+  }finally{
+   await holder.query('ROLLBACK');holder.release();
+   await pending?.catch(()=>undefined);
+   await admin.query('UPDATE lifeos_platform.platform_session SET "mfaVerified"=true WHERE token=$1',[session]);
+  }
+ }finally{await issuer.close();}
 }
