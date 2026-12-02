@@ -7,7 +7,7 @@ import {Dialog,DialogContent,DialogTitle,DialogDescription} from '../ui-review/u
 import {Button} from '../ui-review/ui/button';
 import {dateInCalendarZone,shiftCalendarDate,calendarDayNumber,calendarWeekStart,validateCalendarWindow,type CalendarRecord} from './personal-projection';
 import {normalizeCalendarPersonalFields,type CalendarPersonalFields,type CalendarPersonal,type CalendarReference} from './personal-domain';
-import {validateCalendarZone} from './domain';
+import {validateCalendarZone,type CalendarSchedule} from './domain';
 import {readPersonalCalendarReferences,readPersonalCalendarStatus,readPersonalCalendarSnapshot,readPersonalCalendarRecord,readPersonalCalendarCommand,freezePersonalCalendarCommand,keepPersonalCalendarCommand,clearPersonalCalendarCommand,sendPersonalCalendarCommand,PersonalCalendarClientError,type PersonalCalendarStatus,type CalendarSnapshot,type PersonalCalendarCommand,type CalendarBinding} from './personal-client';
 import {PersonalCalendarGrid} from './personal-calendar-grid';
 import layout from './personal-calendar-grid.module.css';
@@ -15,6 +15,14 @@ import s from './personal-workbench.module.css';
 import {AppleCalendarPreview} from './apple-preview-panel';
 type View='table'|'calendar'|'life-stages';type Kind=CalendarPersonal['calendarKind'];
 type Editor={scope:string;record:CalendarRecord|null;fields:CalendarPersonalFields;initial:string};
+type CalendarComposer = {
+ binding: CalendarBinding;
+ fields: {title:string;body:string;schedule:CalendarSchedule|null};
+ key: string;
+ active: boolean;
+ onDismiss: () => void;
+ onSaved: () => void;
+};
 export type CalendarReferenceOptions={projects:{title:string;pin:CalendarReference}[];domains:{title:string;pin:CalendarReference}[];people:{title:string;pin:CalendarReference}[]};
 const emptyOptions:CalendarReferenceOptions={projects:[],domains:[],people:[]};
 const labels:Record<Kind,string>={event:'日程',anniversary:'生日 / 纪念日',countdown:'倒计时','life-stage':'人生阶段'};
@@ -31,7 +39,7 @@ function dateLabel(record:CalendarRecord){const p=record.fields.personal;if(p.ca
 function shiftMonth(month:string, offset:number) {
  const next=new Date(month+'-01T00:00:00Z');next.setUTCMonth(next.getUTCMonth()+offset);return next.toISOString().slice(0,10);
 }
-export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:providedReferences=emptyOptions}:{navigationGuard?:{current:(()=>boolean)|null};referenceOptions?:CalendarReferenceOptions}){
+export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:providedReferences=emptyOptions,compose}:{compose?:CalendarComposer;navigationGuard?:{current:(()=>boolean)|null};referenceOptions?:CalendarReferenceOptions}){
  const [rowEstimate,setRowEstimate]=useState(52);
  useEffect(()=>{if(typeof window.matchMedia!=='function')return;const media=window.matchMedia('(min-width:1024px) and (pointer:fine)');const update=()=>setRowEstimate(media.matches?40:52);update();media.addEventListener('change',update);return()=>media.removeEventListener('change',update);},[]);
  const [status,setStatus]=useState<PersonalCalendarStatus|null>(null),[snapshot,setSnapshot]=useState<{scope:string;requestKey:string;value:CalendarSnapshot}|null>(null),[view,setView]=useState<View|'week'>('calendar');
@@ -46,19 +54,51 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  function navigatePeriod(offset:number){
   try{const selected=weekly?shiftCalendarDate(day,offset*7):shiftMonth(month,offset);if(/^\d{4}-\d{2}-\d{2}$/.test(selected))setDay(selected);}catch{}
  }
- const owner=status?.configured?{ownerId:status.ownerId,spaceId:status.spaceId}:null,scope=owner?scopeOf(owner):null;
+ const owner=status?.configured&&compose?.active!==false?{ownerId:status.ownerId,spaceId:status.spaceId}:null,scope=owner?scopeOf(owner):null;
  const referenceOptions=providedReferences!==emptyOptions?providedReferences:loadedReferences?.scope===scope?loadedReferences.value:emptyOptions;
  const shown=snapshot?.scope===scope&&snapshot.requestKey===requestKey?snapshot.value:null,shownEditor=editor?.scope===scope?editor:null,shownPending=pending&&scopeOf(pending.binding)===scope?pending:null;
  const dirty=!!shownEditor&&JSON.stringify(shownEditor.fields)!==shownEditor.initial,blocked=busy||!!shownPending,writable=status?.configured===true&&status.writable;
  const canLeave=()=>!saving.current&&!pending&&(!editorRef.current||JSON.stringify(editorRef.current.fields)===editorRef.current.initial||window.confirm('放弃尚未保存的日程修改？'));
  useEffect(()=>{if(!navigationGuard)return;navigationGuard.current=canLeave;return()=>{navigationGuard.current=null;};});
  useEffect(()=>{const listener=(event:BeforeUnloadEvent)=>{if(dirty||busy||shownPending){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',listener);return()=>window.removeEventListener('beforeunload',listener);},[dirty,busy,shownPending]);
- async function refresh(){const token=++generation.current;let verifiedStatus=false;setError('');try{const next=await readPersonalCalendarStatus(fetch);verifiedStatus=true;if(token!==generation.current)return;setStatus(next);if(!next.configured){setSnapshot(null);setPending(null);return;}const binding={ownerId:next.ownerId,spaceId:next.spaceId},nextScope=scopeOf(binding);if(statusRef.current?.configured&&scopeOf(statusRef.current)!==nextScope||editorRef.current&&editorRef.current.scope!==nextScope){setSnapshot(null);setEditor(null);setPending(null);}const recovery=readPersonalCalendarCommand(sessionStorage,binding);if(token!==generation.current)return;setPending(recovery);if(recovery&&!editorRef.current)setEditor({scope:nextScope,record:null,fields:structuredClone(recovery.body.fields),initial:''});const window=validateCalendarWindow({from:periodStart,to:weekly?shiftCalendarDate(periodStart,7):shiftMonth(month,1),timeZone:zone,search,calendarKind:kind,limit:100});const data=await readPersonalCalendarSnapshot(fetch,binding,window);if(token===generation.current)setSnapshot({scope:nextScope,requestKey,value:data});}catch(cause){if(token===generation.current){setError(errorText(cause));setSnapshot(null);if(!verifiedStatus||cause instanceof PersonalCalendarClientError&&(cause.status===401||cause.status===403)){setStatus({scope:'personal-calendar-v1',configured:false,writable:false,reason:cause instanceof PersonalCalendarClientError&&(cause.status===401||cause.status===403)?'请重新登录并核对当前私人空间。':'日程服务尚未开放或暂时无法读取。'});setPending(null);}}}}
- useEffect(()=>{void refresh();return()=>{generation.current++;};},[requestKey]);
- function close(){if(canLeave())setEditor(null);}
+ async function refresh(){const token=++generation.current;let verifiedStatus=false;setError('');try{if(compose){await refreshComposer(token,compose);return;}const next=await readPersonalCalendarStatus(fetch);verifiedStatus=true;if(token!==generation.current)return;setStatus(next);if(!next.configured){setSnapshot(null);setPending(null);return;}const binding={ownerId:next.ownerId,spaceId:next.spaceId},nextScope=scopeOf(binding);if(statusRef.current?.configured&&scopeOf(statusRef.current)!==nextScope||editorRef.current&&editorRef.current.scope!==nextScope){setSnapshot(null);setEditor(null);setPending(null);}const recovery=readPersonalCalendarCommand(sessionStorage,binding);if(token!==generation.current)return;setPending(recovery);if(recovery&&!editorRef.current)setEditor({scope:nextScope,record:null,fields:structuredClone(recovery.body.fields),initial:''});const window=validateCalendarWindow({from:periodStart,to:weekly?shiftCalendarDate(periodStart,7):shiftMonth(month,1),timeZone:zone,search,calendarKind:kind,limit:100});const data=await readPersonalCalendarSnapshot(fetch,binding,window);if(token===generation.current)setSnapshot({scope:nextScope,requestKey,value:data});}catch(cause){if(token===generation.current){setError(errorText(cause));setSnapshot(null);if(!verifiedStatus||cause instanceof PersonalCalendarClientError&&(cause.status===401||cause.status===403)){setStatus({scope:'personal-calendar-v1',configured:false,writable:false,reason:cause instanceof PersonalCalendarClientError&&(cause.status===401||cause.status===403)?'请重新登录并核对当前私人空间。':'日程服务尚未开放或暂时无法读取。'});setPending(null);}}}}
+ async function refreshComposer(token:number,composer:CalendarComposer){
+  setStatus(null);
+  const next=await readPersonalCalendarStatus(fetch);
+  if(token!==generation.current)return;
+  if(!next.configured||!next.writable||scopeOf(next)!==scopeOf(composer.binding)){
+   setEditor(null);setPending(null);
+   throw new PersonalCalendarClientError('当前无法核对日程编辑权限，助手建议已保留。');
+  }
+  const recovery=readPersonalCalendarCommand(sessionStorage,composer.binding);
+  if(recovery&&recovery.key!==composer.key){
+   throw new PersonalCalendarClientError('另有待确认的日程保存，请在日程页面核对。');
+  }
+  const nextScope=scopeOf(next);
+  const base=fresh('event',zone);
+  const fields:CalendarPersonalFields=recovery?.body.fields??{...base,title:composer.fields.title,text:composer.fields.body,
+   personal:{...base.personal,calendarKind:'event',schedule:composer.fields.schedule}};
+  setStatus(next);setPending(recovery);
+  setEditor(previous=>!recovery&&previous?.scope===nextScope?previous:{scope:nextScope,record:null,fields,initial:JSON.stringify(fields)});
+  void readPersonalCalendarReferences(fetch,next).then(value=>{
+   if(token===generation.current){setLoadedReferences({scope:nextScope,value});setReferenceNotice(null);}
+  }).catch(()=>{
+   if(token===generation.current)setReferenceNotice({scope:nextScope,text:'关联选项读取失败，已有引用仍保留。'});
+  });
+ }
+ useEffect(()=>{
+  if(compose?.active!==false)void refresh();
+  else setStatus(null);
+  return()=>{generation.current++;};
+ },[requestKey,compose?.active]);
+ function close(){
+  if(!canLeave())return;
+  setEditor(null);
+  compose?.onDismiss();
+ }
  async function open(record:CalendarRecord|null){if(!owner||blocked||!canLeave())return;setError('');setMessage('');const referenceToken=generation.current;if(providedReferences===emptyOptions)void readPersonalCalendarReferences(fetch,owner).then(value=>{if(referenceToken===generation.current){setLoadedReferences({scope:scope!,value});setReferenceNotice(null);}}).catch(()=>{if(referenceToken===generation.current)setReferenceNotice({scope:scope!,text:'关联选项读取失败，已有引用仍保留。'});});if(!record){const fields=fresh('event',zone);setEditor({scope:scope!,record:null,fields,initial:JSON.stringify(fields)});return;}const token=generation.current;try{const current=await readPersonalCalendarRecord(fetch,owner,record.id);if(token!==generation.current)return;setEditor({scope:scope!,record:current,fields:structuredClone(current.fields),initial:JSON.stringify(current.fields)});}catch(cause){setError(errorText(cause));}}
- async function send(command:PersonalCalendarCommand){if(saving.current||!writable||!owner||scopeOf(command.binding)!==scope)return;const token=generation.current;saving.current=true;setBusy(true);setError('');setConflict(false);try{try{keepPersonalCalendarCommand(sessionStorage,command);}catch{throw new PersonalCalendarClientError('浏览器不能保留待确认请求，保存尚未发送。');}setPending(command);const result=await sendPersonalCalendarCommand(fetch,sessionStorage,command);if(token!==generation.current)return;setPending(null);setEditor(null);setMessage(result.current.revision===result.receipt.revision?'已保存并读回日程。':'保存已确认；这条日程随后还有新版本。');await refresh();}catch(cause){if(token===generation.current){setError(errorText(cause));setConflict(cause instanceof PersonalCalendarClientError&&cause.status===409&&!cause.uncertain);}}finally{saving.current=false;setBusy(false);}}
- async function save(){if(!shownEditor||!owner)return;try{await send(shownPending??freezePersonalCalendarCommand(owner,shownEditor.fields,shownEditor.record,crypto.randomUUID()));}catch(cause){setError(errorText(cause));}}
+ async function send(command:PersonalCalendarCommand){if(saving.current||!writable||!owner||scopeOf(command.binding)!==scope)return;const token=generation.current;saving.current=true;setBusy(true);setError('');setConflict(false);try{try{keepPersonalCalendarCommand(sessionStorage,command);}catch{throw new PersonalCalendarClientError('浏览器不能保留待确认请求，保存尚未发送。');}setPending(command);const result=await sendPersonalCalendarCommand(fetch,sessionStorage,command);if(compose){compose.onSaved();return;}if(token!==generation.current)return;setPending(null);setEditor(null);setMessage(result.current.revision===result.receipt.revision?'已保存并读回日程。':'保存已确认；这条日程随后还有新版本。');await refresh();}catch(cause){if(token===generation.current){setError(errorText(cause));setConflict(cause instanceof PersonalCalendarClientError&&cause.status===409&&!cause.uncertain);}}finally{saving.current=false;setBusy(false);}}
+ async function save(){if(!shownEditor||!owner)return;try{await send(shownPending??freezePersonalCalendarCommand(owner,shownEditor.fields,shownEditor.record,compose?.key??crypto.randomUUID()));}catch(cause){setError(errorText(cause));}}
  async function rebase(){if(!shownPending?.path||!owner||!conflict||busy)return;setBusy(true);try{const current=await readPersonalCalendarRecord(fetch,owner,shownPending.path.slice(1));clearPersonalCalendarCommand(sessionStorage,shownPending);setEditor({scope:scope!,record:current,fields:structuredClone(shownPending.body.fields),initial:JSON.stringify(current.fields)});setPending(null);setConflict(false);setError('');setMessage('已读取最新版本，原草稿保留，请核对后保存。');}catch(cause){setError(errorText(cause));}finally{setBusy(false);}}
  const columns=useMemo<ColumnDef<typeof dataGridFeatures,CalendarRecord>[]>(()=>[
  {id:'title',header:'名称',size:250,minSize:180,accessorFn:record=>record.fields.title,cell:({row})=><button className={s.title} onClick={()=>void open(row.original)} aria-label={`查看日程：${row.original.fields.title}`}>{row.original.fields.title}</button>},
@@ -73,7 +113,8 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  const editPersonal=(patch:Record<string,unknown>)=>{if(p)editFields({personal:{...p,...patch} as CalendarPersonal});};
  const stageRows=shown?.entries.filter(record=>record.fields.personal.calendarKind==='life-stage')??[];
  const datedStages=stageRows.flatMap(record=>{const stage=record.fields.personal as Extract<CalendarPersonal,{calendarKind:'life-stage'}>;return stage.startOn&&stage.endOn?[stage]:[];}),stageStart=datedStages.length?Math.min(...datedStages.map(stage=>calendarDayNumber(stage.startOn!))):0,stageEnd=datedStages.length?Math.max(...datedStages.map(stage=>calendarDayNumber(stage.endOn!)))+1:1;
- return <section className={s.page+' '+layout.workbench} aria-label="个人日程">
+ return <section className={compose?undefined:s.page+' '+layout.workbench} aria-label={compose?undefined:'个人日程'}>
+  {!compose&&<>
   <div className={s.toolbar}>{weekly?<label>所在周日期<input type="date" value={day} disabled={blocked} onChange={event=>{if(/^\d{4}-\d{2}-\d{2}$/.test(event.target.value))setDay(event.target.value);}}/></label>:<label>月历月份<input type="month" value={month} disabled={blocked} onChange={event=>{if(/^\d{4}-\d{2}$/.test(event.target.value))setDay(event.target.value+'-01');}}/></label>}<Button type="button" variant="outline" disabled={blocked} onClick={()=>navigatePeriod(-1)}>{weekly?'上周':'上月'}</Button><Button type="button" variant="outline" disabled={blocked||!today} onClick={()=>{if(today)setDay(today);}}>今天</Button><Button type="button" variant="outline" disabled={blocked} onClick={()=>navigatePeriod(1)}>{weekly?'下周':'下月'}</Button><label>查看时区<input aria-label="查看时区" value={zone} disabled={blocked} onChange={event=>setZone(event.target.value)}/></label><label className={s.search}>搜索<input type="search" value={search} disabled={blocked} onChange={event=>setSearch(event.target.value)} placeholder="名称或正文"/></label><label>类别<select aria-label="日程类别筛选" value={kind} disabled={blocked} onChange={event=>setKind(event.target.value)}><option value="all">全部类别</option>{Object.entries(labels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label><Button variant="outline" disabled={busy} onClick={()=>void refresh()}>重新读取</Button><Button disabled={!writable||blocked} onClick={()=>void open(null)}>新建日程</Button></div>
   {error&&<p role="alert" className={s.error}>{error}</p>}{message&&<p role="status">{message}</p>}
   <AppleCalendarPreview key={JSON.stringify([month,zone,scope])} month={month} timeZone={zone}/>
@@ -87,8 +128,11 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
    {!!shown?.projection.countdowns.length&&<section className={s.countdowns} aria-label="倒计时"><h3>倒计时</h3>{shown.projection.countdowns.map(item=><p key={item.recordId}>{shown.entries.find(record=>record.id===item.recordId)?.fields.title}：{item.daysRemaining===null?'日期未设置':item.daysRemaining===0?'今天':item.daysRemaining>0?`还有 ${item.daysRemaining} 天`:`已过去 ${-item.daysRemaining} 天`}<small>（按记录时区，截至 {item.asOfDate}）</small></p>)}</section>}
    {!!shown?.projection.unscheduled.length&&<p className={s.meta}>另有 {shown.projection.unscheduled.length} 条日期未完整设置，保留在表格中。</p>}
   </>}
-  <Dialog open={!!shownEditor} onOpenChange={open=>{if(!open)close();}}><DialogContent className={s.editor} showCloseButton={false} onEscapeKeyDown={event=>{if(blocked)event.preventDefault();}} onPointerDownOutside={event=>{event.preventDefault();close();}} aria-describedby="calendar-editor-description">
-   <header><div><DialogTitle>{shownPending?'待确认日程':shownEditor?.record?'编辑日程':'新建日程'}</DialogTitle><DialogDescription id="calendar-editor-description">日期与关联由你明确填写；保存后重新读取同一记录。</DialogDescription></div><Button variant="ghost" disabled={blocked} onClick={close}>关闭</Button></header>
+  </>}
+  <Dialog open={!!shownEditor||compose?.active===true} onOpenChange={open=>{if(!open)close();}}><DialogContent className={s.editor} showCloseButton={false} onCloseAutoFocus={event=>{if(compose)event.preventDefault();}} onEscapeKeyDown={event=>{if(blocked)event.preventDefault();}} onPointerDownOutside={event=>{event.preventDefault();close();}} aria-describedby="calendar-editor-description">
+   <header><div><DialogTitle>{!shownEditor?'核对日程权限':shownPending?'待确认日程':shownEditor.record?'编辑日程':'新建日程'}</DialogTitle>
+    <DialogDescription id="calendar-editor-description">{shownEditor?'日期与关联由你明确填写；保存后重新读取同一记录。':error||'正在核对日程编辑权限…'}</DialogDescription></div>
+    <Button variant="ghost" disabled={blocked} onClick={close}>{shownEditor?'关闭':'关闭日程编辑'}</Button></header>
    {shownEditor&&p&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!writable}><label>名称<input autoFocus required maxLength={240} value={shownEditor.fields.title} onChange={event=>editFields({title:event.target.value})}/></label><div className={s.formRow}><label>记录类别<select aria-label="记录类别" value={p.calendarKind} onChange={event=>{const fields=fresh(event.target.value as Kind,zone);editFields({personal:{...fields.personal,links:p.links}});}}>{Object.entries(labels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label></div>
     {p.calendarKind==='event'&&<><label>时间类型<select aria-label="时间类型" value={p.schedule?.kind??'unscheduled'} onChange={event=>editPersonal({schedule:event.target.value==='unscheduled'?null:event.target.value==='all-day'?{kind:'all-day',startDate:'',endDate:''}:{kind:'timed',startAt:'',endAt:'',timeZone:zone}})}><option value="unscheduled">未排期</option><option value="all-day">全天</option><option value="timed">明确时刻</option></select></label>{p.schedule?.kind==='all-day'&&<div className={s.formRow}><label>开始日期<input type="date" required value={p.schedule.startDate} onChange={event=>editPersonal({schedule:{...p.schedule,startDate:event.target.value}})}/></label><label>结束日期（不含）<input type="date" required value={p.schedule.endDate} onChange={event=>editPersonal({schedule:{...p.schedule,endDate:event.target.value}})}/></label></div>}{p.schedule?.kind==='timed'&&<><label>开始时刻（含偏移）<input required value={p.schedule.startAt} placeholder="2030-11-05T09:00:00+08:00" onChange={event=>editPersonal({schedule:{...p.schedule,startAt:event.target.value}})}/></label><label>结束时刻（含偏移）<input required value={p.schedule.endAt} placeholder="2030-11-05T10:00:00+08:00" onChange={event=>editPersonal({schedule:{...p.schedule,endAt:event.target.value}})}/></label><label>事件时区<input required value={p.schedule.timeZone} onChange={event=>editPersonal({schedule:{...p.schedule,timeZone:event.target.value}})}/></label><p className={s.meta}>时刻需带 Z 或明确偏移。夏令时重复时刻请明确选择偏移。</p></>}</>}
     {p.calendarKind==='anniversary'&&<><div className={s.formRow}><label>纪念类别<select aria-label="纪念类别" value={p.occasion} onChange={event=>editPersonal({occasion:event.target.value})}><option value="anniversary">纪念日</option><option value="birthday">生日</option></select></label><label>日期精度<select aria-label="日期精度" value={p.originOn!==null?'full':p.monthDay!==null?'month-day':'unknown'} onChange={event=>editPersonal(event.target.value==='full'?{originOn:'',monthDay:null}:event.target.value==='month-day'?{originOn:null,monthDay:'',repeat:'yearly'}:{originOn:null,monthDay:null})}><option value="unknown">未知，暂不排期</option><option value="full">完整日期</option><option value="month-day">仅知道月日</option></select></label></div>{p.originOn!==null&&<label>原始日期<input type="date" required value={p.originOn} onChange={event=>editPersonal({originOn:event.target.value})}/></label>}{p.monthDay!==null&&<label>月日（MM-DD，年份未知）<input required placeholder="02-29" pattern="[0-9]{2}-[0-9]{2}" value={p.monthDay} onChange={event=>editPersonal({monthDay:event.target.value})}/></label>}<label>重复<select value={p.repeat} onChange={event=>editPersonal({repeat:event.target.value})}><option value="yearly">每年</option><option value="none" disabled={p.monthDay!==null}>不重复</option></select></label><label>记录时区<input required value={p.timeZone} onChange={event=>editPersonal({timeZone:event.target.value})}/></label><p className={s.meta}>当前支持公历。闰日不自动移动到其他日期。</p></>}

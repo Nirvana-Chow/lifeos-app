@@ -17,11 +17,9 @@
 
 .heading { text-align: start; }
 .field { display: grid; gap: 0.5rem; font-size: 0.875rem; }
+.field input,
 .field textarea {
   inline-size: 100%;
-  min-block-size: 5.5rem;
-  max-block-size: 46vh;
-  resize: vertical;
   border: 1px solid var(--input);
   border-radius: var(--radius-md);
   background: var(--background);
@@ -30,9 +28,21 @@
   font: inherit;
   font-size: 1rem;
 }
-.field textarea:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.field textarea { max-block-size: 46vh; resize: vertical; }
+.field input:focus-visible, .field textarea:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .preview { display: grid; gap: 0.25rem; overflow-wrap: anywhere; }
 .preview p { white-space: pre-wrap; }
+.proposals { display: grid; gap: 0.75rem; }
+.proposal {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.proposal p { overflow-wrap: anywhere; }
+.proposal h3 { font-size: 1rem; font-weight: 600; }
+.proposal button { justify-self: start; }
 .actions { display: flex; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap; }
 
 :global(html[data-lifeos-workspace-layout='mobile']) .header:global([data-slot='button']) { display: none; }

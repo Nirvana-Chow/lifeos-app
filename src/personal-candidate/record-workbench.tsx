@@ -91,10 +91,12 @@ async function readThoughtTopicSnapshot(spaceId:string,read=json):Promise<Public
  if(new Set(topics.map((entry:PublicEntry)=>entry.id)).size!==topics.length)throw Error();
  return topics;
 }
-export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDuringRefresh=false,linkedPersonId,careerSection,writeJournal,journalDay,onJournalSaved,composeThought=false,onThoughtLaunch,thoughtPopup}:{type:RecordModule;allowNavigationDuringRefresh?:boolean;linkedPersonId?:string;careerSection?:CareerSection;writeJournal?:boolean;journalDay?:string;onJournalSaved?:()=>void;composeThought?:boolean;onThoughtLaunch?:()=>void;thoughtPopup?:{scope:string;onDismiss:()=>void};navigationGuard?:{current:(()=>boolean)|null}}){
+export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDuringRefresh=false,linkedPersonId,careerSection,writeJournal,journalDay,onJournalSaved,composeThought=false,onThoughtLaunch,thoughtPopup}:{type:RecordModule;allowNavigationDuringRefresh?:boolean;linkedPersonId?:string;careerSection?:CareerSection;writeJournal?:boolean;journalDay?:string;onJournalSaved?:()=>void;composeThought?:boolean;onThoughtLaunch?:()=>void;thoughtPopup?:{scope:string;onDismiss:()=>void;assistant?:{active:boolean;fields:{title:string;body:string;date:string|null};key:string}};navigationGuard?:{current:(()=>boolean)|null}}){
  const title=labels[careerSection??type];
  const awaitingJournalDay=writeJournal===true&&!journalDay;
- const verified=useOwnerPageVerification(),hasPrivacyBoundary=verified!==null;
+ const pageVerified=useOwnerPageVerification();
+ const assistant=thoughtPopup?.assistant;
+ const verified=assistant?.active===false?false:pageVerified,hasPrivacyBoundary=pageVerified!==null;
  const [status,setStatus]=useState<Status|null>(null),[entries,setEntries]=useState<PublicEntry[]>([]),[options,setOptions]=useState<Record<string,PublicEntry[]>>(emptyOptions),[search,setSearch]=useState(''),[view,setView]=useState<RecordView>(()=>initialRecordView(type,careerSection)),[resumeId,setResumeId]=useState('');
  const [relatedJournals,setRelatedJournals]=useState<RelatedJournals|null>(null),[linkedProfile,setLinkedProfile]=useState(linkedPersonId);
  const [mediaKind,setMediaKind]=useState<MediaBrowseFilter>('all');
@@ -171,15 +173,15 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
  const thoughtSaveReady=thoughtAllowed&&!editor?.thoughtNeedsReview&&thoughtTopics.some(item=>thoughtTopicKey(item.pin)===thoughtSelection);
  useEffect(()=>{
   if(!thoughtRequested){thoughtLaunched.current=false;return;}
-  if(thoughtLaunched.current||blocked||verified===false||!journalDay||!thoughtAllowed||editorRef.current)return;
+  if(thoughtLaunched.current||blocked||verified===false||(!assistant&&!journalDay)||!thoughtAllowed||editorRef.current)return;
   thoughtLaunched.current=true;
-  const fields:RecordFields={title:'',text:'',occurredOn:journalDay,personal:{type:'journal',
+  const fields:RecordFields={title:assistant?.fields.title??'',text:assistant?.fields.body??'',occurredOn:assistant?.fields.date??journalDay??null,personal:{type:'journal',
    links:{...emptyLinks(),topics:initialThoughtTopic?[initialThoughtTopic.pin]:[]}}};
   setEditor({entry:null,fields,initial:JSON.stringify(fields),thought:true});
   setHistory([]);
   setNotice('');
   onThoughtLaunch?.();
- },[thoughtRequested,blocked,verified,journalDay,thoughtAllowed,initialThoughtTopic,onThoughtLaunch]);
+ },[thoughtRequested,blocked,verified,journalDay,thoughtAllowed,initialThoughtTopic,onThoughtLaunch,assistant?.fields]);
  useLayoutEffect(()=>{
   const selection=journalSelection.current;
   if(!selection||blocked)return;
@@ -531,7 +533,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    const fields=normalizePersonalFields(type,editor.fields);
    const routine=type==='journal'?readJournalRoutine(editor.fields.text):null;
    if(routine&&!Object.values(routine).some(Boolean))throw Error('请至少填写一段日记内容。');
-   const command=makePersonalCommand({ownerId:status.ownerId,spaceId:status.spaceId},type,editor.entry?.id??null,fields,(thoughtPopup?'thought-':'record-')+crypto.randomUUID(),true,editor.entry?.revision);
+   const command=makePersonalCommand({ownerId:status.ownerId,spaceId:status.spaceId},type,editor.entry?.id??null,fields,(thoughtPopup?'thought-':'record-')+(assistant?.key??crypto.randomUUID()),true,editor.entry?.revision);
    await active.submit(command,type==='journal');
    if(active!==session.current||(!autosave&&token!==generation.current))return;
    const result=active.getSnapshot();
@@ -621,7 +623,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   if(!thoughtPopup)await refresh();
  }
  function popupOwnsRequest(pending:NonNullable<PersonalState['pending']>){
-  return pending.type==='journal'&&pending.id===null&&pending.key.startsWith('thought-');
+  return pending.type==='journal'&&pending.id===null&&(assistant?pending.key==='thought-'+assistant.key:pending.key.startsWith('thought-'));
  }
  function mayRetry(pending:NonNullable<PersonalState['pending']>){
   if(thoughtPopup&&(!popupOwnsRequest(pending)||!thoughtAllowed))return false;
@@ -806,6 +808,7 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     trigger.focus({preventScroll:true});
     return;
    }
+   if(thoughtPopup?.assistant){event.preventDefault();return;}
    if(type!=='health')return;
    const id=healthTrigger.current,trigger=editorTrigger.current;
    if(!id&&!trigger)return;
