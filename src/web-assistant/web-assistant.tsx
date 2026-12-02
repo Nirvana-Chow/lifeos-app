@@ -48,8 +48,13 @@ const MemoEditor = dynamic(() => import('../personal-candidate/record-workbench'
 const labels: Record<AssistantProposalKind, string> = {todo: '待办', calendar: '日程', memo: '随手记'};
 
 type Draft = {spaceId: string; text: string};
-type ProposalDraft = {id: number; fields: AssistantProposal};
-type Prepared = {draft: Draft; fields: AssistantPreview; proposals?: never} | {draft: Draft; fields?: never; proposals: ProposalDraft[]};
+type ProposalDraft = {id: number; fields: AssistantProposal; initial: AssistantProposal};
+type ManualEdit = {kind: AssistantProposalKind; title?: string; body?: string; date?: string | null};
+type Prepared = {draft: Draft; retainedEdits: ManualEdit[]} & (
+  | {policy: string; fields: AssistantPreview; proposals?: never}
+  | {policy: string; fields?: never; proposals: ProposalDraft[]}
+  | {policy: null; fields?: never; proposals?: never}
+);
 type NativeReview = {
   fields: Exclude<AssistantProposal, {kind: 'todo'}>;
   binding: PersonalBinding;
@@ -58,6 +63,24 @@ type NativeReview = {
 };
 type Lookup = {kind: 'loading' | 'unavailable'} | {kind: 'ready'; value: AssistantStatus};
 const empty = {kind: 'loading'} as const;
+
+function previewPolicy(status: AssistantStatus) {
+  const {ownerId, spaceId} = status.binding;
+  return status.mode ? JSON.stringify([ownerId, spaceId, status.mode, status.canDraftTodo, status.proposalKinds]) : null;
+}
+
+function retainManualEdits(prepared: Prepared, policy: string | null): Prepared | null {
+  if (prepared.policy === null || prepared.policy === policy) return prepared;
+  const retainedEdits = [...prepared.retainedEdits];
+  for (const {initial, fields} of prepared.proposals ?? []) {
+    const edit: ManualEdit = {kind: fields.kind};
+    if (fields.title !== initial.title) edit.title = fields.title;
+    if (fields.body !== initial.body) edit.body = fields.body;
+    if (fields.kind !== 'calendar' && initial.kind !== 'calendar' && fields.date !== initial.date) edit.date = fields.date;
+    if (edit.title !== undefined || edit.body !== undefined || edit.date !== undefined) retainedEdits.push(edit);
+  }
+  return retainedEdits.length ? {draft: prepared.draft, policy: null, retainedEdits} : null;
+}
 
 export function WebAssistant({ownerId, children}: {ownerId: string; children: ReactNode}) {
   const path = usePathname();
@@ -80,8 +103,12 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   const shown = allowedPath && sessionActive && requested && !hidden;
   const current = status.kind === 'ready' ? status.value : null;
   const text = current && draft?.spaceId === current.binding.spaceId ? draft.text : '';
-  const preview = current?.canDraftTodo && text && prepared?.draft === draft ? prepared.fields : null;
-  const proposals = text && prepared?.draft === draft ? prepared.proposals : null;
+  const policy = current ? previewPolicy(current) : null;
+  const matchingDraft = text && prepared?.draft === draft ? prepared : null;
+  const activePreview = policy && matchingDraft?.policy === policy ? matchingDraft : null;
+  const preview = current?.canDraftTodo ? activePreview?.fields : null;
+  const proposals = activePreview?.proposals;
+  const retainedEdits = matchingDraft?.retainedEdits ?? [];
   const proposalKinds = current?.proposalKinds;
   const canPrepare = !!current?.mode && (proposalKinds ? proposalKinds.length > 0 : current.canDraftTodo);
   const nativeActive = allowedPath && sessionActive && !hidden;
@@ -141,8 +168,10 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
     void getAssistantStatus(ownerId, signal).then(result => {
       if (controller.signal.aborted) return;
       if (result) {
+        const nextPolicy = previewPolicy(result);
         setDraft(previous => previous?.spaceId === result.binding.spaceId ? previous : null);
-        setPrepared(previous => previous?.draft.spaceId === result.binding.spaceId ? previous : null);
+        setPrepared(previous => previous?.draft.spaceId === result.binding.spaceId
+          ? retainManualEdits(previous, nextPolicy) : null);
         setStatus({kind: 'ready', value: result});
       } else setStatus({kind: 'unavailable'});
     }).catch(() => {
@@ -161,12 +190,11 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   }
 
   async function prepare() {
-    if (!current || !canPrepare || !draft || !text.trim() || previewCall.current) return;
+    if (!current || !policy || !canPrepare || !draft || !text.trim() || previewCall.current) return;
     const controller = new AbortController();
     previewCall.current = controller;
     setWorking(true);
     setError('');
-    setPrepared(null);
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]);
       const binding = current.binding;
@@ -175,8 +203,12 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
         : await previewAssistantTodo(text, binding, signal);
       if (signal.aborted) return;
       if (!result) setError('暂时无法生成草稿。原文已保留。');
-      else if (Array.isArray(result)) setPrepared({draft, proposals: result.map((fields, id) => ({id, fields}))});
-      else setPrepared({draft, fields: result});
+      else setPrepared(previous => {
+        const retainedEdits = previous?.draft === draft ? previous.retainedEdits : [];
+        return Array.isArray(result)
+          ? {draft, policy, retainedEdits, proposals: result.map((fields, id) => ({id, fields, initial: fields}))}
+          : {draft, policy, retainedEdits, fields: result};
+      });
     } catch {
       if (!controller.signal.aborted) setError('暂时无法生成草稿。原文已保留。');
     } finally {
@@ -189,14 +221,14 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
 
   function updateProposal(id: number, fields: AssistantProposal) {
     setPrepared(previous => previous?.proposals && previous.draft === draft
-      ? {...previous, proposals: previous.proposals.map(value => value.id === id ? {id, fields} : value)}
+      ? {...previous, proposals: previous.proposals.map(value => value.id === id ? {...value, fields} : value)}
       : previous);
   }
 
   function review(item?: ProposalDraft) {
     if (!current || !text.trim() || working) return;
     const proposal = item?.fields;
-    if (proposal && !proposalKinds?.includes(proposal.kind)) return;
+    if (item && (!proposals?.includes(item) || !proposalKinds?.includes(item.fields.kind))) return;
     const from = draft;
     function saved() {
       if (item) {
@@ -282,6 +314,18 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
           <strong>{preview.title}</strong>
           {preview.body && <p>{preview.body}</p>}
           {preview.date && <time dateTime={preview.date}>{preview.date}</time>}
+        </section>}
+        {retainedEdits.length > 0 && <section className={styles.preview} aria-label="已保留的人工编辑">
+          <p>先前建议已失效，已保留人工编辑的内容。</p>
+          <details>
+            <summary>查看保留的人工编辑</summary>
+            {retainedEdits.map((edit, index) => <div key={index} role="group" aria-label={labels[edit.kind]}>
+              <strong>{labels[edit.kind]}</strong>
+              {edit.title !== undefined && <label className={styles.field}>标题<input value={edit.title} readOnly/></label>}
+              {edit.body !== undefined && <label className={styles.field}>正文<textarea rows={2} value={edit.body} readOnly/></label>}
+              {edit.date !== undefined && <label className={styles.field}>日期<input value={edit.date ?? '已清空'} readOnly/></label>}
+            </div>)}
+          </details>
         </section>}
         {proposals && <section className={styles.proposals} aria-label="记录建议">
           {proposals.length === 0 && <p role="status">当前没有待核对的建议。原文仍可编辑。</p>}
