@@ -32,7 +32,9 @@ function groupLines(lines: string[]) {
   return groups.filter(group => group.entries.length > 0);
 }
 
-export function CookingRecipe({ recipe, categoryLabel, recipeSelectionEnabled }: {recipe: Recipe; categoryLabel: string; recipeSelectionEnabled?:boolean}) {
+export function CookingRecipe({ recipe, categoryLabel, recipeSelectionEnabled, cookingPlanEnabled }: {
+  recipe:Recipe;categoryLabel:string;recipeSelectionEnabled?:boolean;cookingPlanEnabled?:boolean;
+}) {
   const recordable = !!getRecordableRecipe(recipe.id);
   const sections = recipe.sections.flatMap(section => {
     const label = sectionNames[section.title as keyof typeof sectionNames];
@@ -55,6 +57,7 @@ export function CookingRecipe({ recipe, categoryLabel, recipeSelectionEnabled }:
         </nav>
         <div className={styles.footer}>
           {recordable && <CookingRecordAction recipeId={recipe.id} />}
+          {recordable && cookingPlanEnabled && <Link href={'/personal/schedule?'+new URLSearchParams({recipe:recipe.id,source:recipe.sourceUrl})}>安排日程</Link>}
           <span>来源：{recipe.attribution?.label ?? 'HowToCook 1.6.0'}</span>
           <a href={recipe.sourceUrl} target="_blank" rel="noreferrer">
             查看原菜谱<ExternalLink aria-hidden="true" size={14} />

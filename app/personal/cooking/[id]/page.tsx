@@ -3,6 +3,7 @@ import {notFound,redirect} from 'next/navigation';
 import {categories,getRecipe} from '../../../../src/cooking/catalog';
 import {CookingRecipe} from '../../../../src/cooking/detail';
 import {CookingFrame} from '../../../../src/cooking/frame';
+import {cookingPlansPageEnabled} from '../../../../src/cooking/plan-config';
 import {readPlatformPagePrincipal,readPlatformRecipeSelectionCapability} from '../../../../src/platform/runtime';
 
 export const dynamic='force-dynamic';
@@ -15,5 +16,7 @@ export default async function Page({params}:{params:Promise<{id:string}>}){
  if(!recipe)notFound();
  const category=categories.find(entry=>entry.id===recipe.category);
  if(!category)notFound();
- return <CookingFrame title={recipe.name}><CookingRecipe recipe={recipe} categoryLabel={category.label} recipeSelectionEnabled={await readPlatformRecipeSelectionCapability()}/></CookingFrame>;
+ return <CookingFrame title={recipe.name}><CookingRecipe recipe={recipe} categoryLabel={category.label}
+  recipeSelectionEnabled={await readPlatformRecipeSelectionCapability()}
+  cookingPlanEnabled={cookingPlansPageEnabled(process.env)}/></CookingFrame>;
 }

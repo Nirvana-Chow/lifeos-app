@@ -37,6 +37,29 @@ The older durable stdio adapter can expose a third recovery tool, `lifeos_retry`
 Rediscover at task start and when the reviewed contract or authorization changes; a cached schema is not authorization. Do not run the entire connection/discovery/list/readiness probe before every business call. Avoiding redundant catalogs can reduce repeated transfers, but model-context loading, token use and billing depend on the actual host; MCP alone guarantees no savings. An immediately stale tool catalog must not be treated as a fresh authorization cache, even when the host retains its schema for validation.
 
 
+## Cooking plans through the direct Agent API
+
+Use this owner-planning workflow only when fresh direct REST `GET /api/platform/agent/v2/capabilities` for your approved API key advertises the exact operation IDs, methods, paths and scopes below. The host must separately approve that one original calendar grant for the bound owner and space. A legacy credential, general business policy alone, OAuth, MCP or the older v1 catalog does not authorize these companion operations. Missing authorization is an unavailable capability. Preserve the user's request and report the limitation.
+
+| Operation | Method | Path under `/api/platform/agent` | Current calendar scopes |
+| --- | --- | --- | --- |
+| `getCookingPlan` | GET | `/v1/cooking-plans/{id}` | `calendar:read` |
+| `createCookingPlan` | POST | `/v1/cooking-plans` | `calendar:read`, `calendar:write` |
+
+Before creating an arrangement, verify that both operations are advertised and have the user confirm the exact public fixed recipe and the schedule. The server checks both original Calendar permissions in the same transaction before creation or receipt replay. Copy only a verified catalog recipe ID and its exact fixed source URL. Never infer a recipe ID or upgrade the source to a newer version on behalf of the user.
+
+The confirmed POST body is `{confirmed:true,intentId,recipeId,expectedSourceUrl,schedule}`. Use a new UUID as `intentId` for each distinct confirmed arrangement and a fresh `Idempotency-Key` for its command. The server binds the current grant, owner and space. Do not set these identities in the body.
+
+- Use `schedule:null` when the date is unknown. The arrangement remains unscheduled, with no occurrence added to the date grid.
+- An all-day schedule is `{kind:"all-day",startDate,endDate}` with a real civil start date and exclusive end date.
+- A timed schedule is `{kind:"timed",startAt,endAt,timeZone}` with explicit offsets or UTC instants, plus the selected time zone. Preserve the native calendar rules for daylight-saving transitions and ambiguous local times.
+
+The operation creates a calendar plan. Actual cooking records, nutrition/intake and Apple Calendar synchronization belong to separate workflows.
+
+On success, independently call the advertised `getCookingPlan` for the receipt's `plan.id`. Compare the plan ID, source ID, intent ID, pinned recipe ID and URL, and the saved schedule and revision. A later calendar edit can advance the revision. Preserve the original receipt and report the current revision separately.
+
+When a response is lost or inconclusive, keep the exact original key and complete body. Retry only through the same authorized direct Agent operation and original grant. A known result can remain recoverable after the catalog changes or a recipe is retired. A changed or retired source blocks a fresh write. A plain 404, permission loss or network failure leaves the outcome unresolved. Treat a rejection as proven only if the API returns a matching `rejected.state:"not-created"` for the exact key, intent, recipe, fixed URL and schedule, under the current authorization. A newly confirmed source requires a new intent and command.
+
 ## On-demand documentation updates
 
 A separately reviewed POSIX local host adapter (owner/mode checks, same-filesystem symlink rename and directory fsync) may run before every Skill use:
