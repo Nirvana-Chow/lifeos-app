@@ -68,7 +68,7 @@ import {CollapseSidebarIcon,ExpandSidebarIcon,OpenNavigationIcon,SearchNavigatio
 import {useOwnerModules,OwnerModuleLinks} from './owner-module-navigation';
 import {PersonalSearchDialogTrigger} from '../personal-search/dialog';
 import {OwnerReleaseNotice} from './owner-release-notice';
-import {LogoutButton} from '../personal-candidate/privacy';
+import {LogoutButton,useOwnerPageVerification} from '../personal-candidate/privacy';
 import {RequirementsPage} from "./requirements-page";
 import {DailyOverview} from './daily-overview';
 import taskEditorStyles from "../personal-candidate/task-editor.module.css";
@@ -158,6 +158,7 @@ function DataState({
 type RouteFocus={control:HTMLElement|null;link:{region:'header.lo-header'|'aside.lo-sidebar';href:string}|null};
 
 export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
+  const ownerConcealed=useOwnerPageVerification()===false;
   const { access, onRefresh, unavailablePage, contentPage } = props;
   const state = visibleWorkspaceState(props.state, access);
   const ownerModules=useOwnerModules(access.authenticated===true,props.viewPreferenceScope??null);
@@ -216,6 +217,8 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
   const [storedTopicQuery,setTopicQuery]=useState('');
   const [filterScope,setFilterScope]=useState<string|null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
+  // A hidden Radix dialog still holds focus and pointer events until it closes.
+  if(ownerConcealed&&mobileOpen)setMobileOpen(false);
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(
     null,
   );
@@ -1259,7 +1262,7 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
           showCloseButton={false}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            menuButton.current?.focus();
+            if(!ownerConcealed)menuButton.current?.focus();
           }}
         >
           <DialogTitle>LifeOS</DialogTitle>
