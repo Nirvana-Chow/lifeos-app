@@ -41,6 +41,28 @@ function submit(h:Harness,props:any){find(h.render(props),node=>node.type==='for
 function start(h:Harness,props:any){change(h,props,'窗口合成评审确认',true);submit(h,props);}
 const pages=(f:ReturnType<typeof fixture>)=>f.calls.filter(path=>path.includes('/page?'));
 
+test('timeline labels a cancelled record without labelling an open record as cancelled',async()=>{
+ const f=fixture(),h=harness();
+ const client=new clientModule.RecordWindowClient(async(input,init)=>{
+  if(!String(input).includes('/timeline/page?'))return f.transport(input,init);
+  const value=payload(String(input));
+  const cancelledId='33333333-3333-4333-8333-333333333333';
+  value.items.push({...row,id:cancelledId,eventKey:'recorded:todo:'+cancelledId,title:'Synthetic cancelled record',status:'cancelled'});
+  value.page.returned=2;
+  return Response.json(value);
+ });
+ const props={mode:'timeline' as const,client};
+ h.render(props);change(h,props,'窗口时间依据','recorded');start(h,props);await flush();
+ const view=h.render(props);
+ const open=find(view,node=>node.type==='button'&&text(node).includes(hit.title));
+ const cancelled=find(view,node=>node.type==='button'&&text(node).includes('Synthetic cancelled record'));
+ assert.ok(open);assert.ok(cancelled);
+ assert.doesNotMatch(text(open),/已取消/);
+ assert.match(text(cancelled),/已取消/);
+ assert.match(text(cancelled),/录入时间/);
+ h.dispose();
+});
+
 test('explicit submit is required; StrictMode replay and focus cannot perform initial reads',async()=>{
  const f=fixture(),h=harness();h.render(f.props);h.strictReplay();h.fire('focus');await flush();assert.equal(f.calls.length,0);assert.equal(button(h,f.props,'开始查询')!.props.disabled,true);change(h,f.props,'窗口合成评审确认',true);assert.equal(f.calls.length,0);submit(h,f.props);await flush();const view=text(h.render(f.props));assert.match(view,/Synthetic first page sentinel/);assert.match(view,/本页扫描 30 条，返回 1 条/);assert.match(view,/总量未知/);assert.match(view,/回填较早创建时间的插入可能遗漏/);assert.doesNotMatch(view,/共 1 条/);assert.equal(pages(f).length,1);assert.ok(!find(h.render(f.props),node=>node.type==='option'&&node.props.value==='calendar'));h.dispose();
 });
