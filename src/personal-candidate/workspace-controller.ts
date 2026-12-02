@@ -7,8 +7,8 @@ import{workspaceData,type WorkspaceData,type WorkspaceTask}from'./workspace-data
 import type{PublicEntry}from'../platform/contracts.ts';
 import{validateId}from'../platform/domain.ts';
 import {taskWorkspaceOwnerRechecked} from './task-read-recovery.ts';
-import {batchStatusCommandMatches,isTaskStatusBatchCommand,taskStatusBatchCommandKey,taskStatusBatchStatus,
- type BatchStatusOutcome,type BatchStatusTarget} from './task-status-batch.ts';
+import {batchStatusCommandMatches,defaultTaskStatusBatchStatus,isTaskStatusBatchCommand,taskStatusBatchCommandKey,
+ type BatchStatus,type BatchStatusOutcome,type BatchStatusTarget} from './task-status-batch.ts';
 export type WorkspaceState={status:'unknown'|'loading';message?:string}|{status:'error'|'forbidden';message:string}|{status:'ready';data:WorkspaceData};
 export type WorkspaceAccess={authenticated:boolean|null;writable:boolean|null;loginAllowed:boolean|null;allowedTypes?:readonly PersonalType[];displayName?:string|null;message?:string|null};
 export type ControllerSnapshot={singleTask?:{entry:PublicEntry;spaceId:string};state:WorkspaceState;access:WorkspaceAccess;pendingTaskIds:readonly string[];mutationError:string|null;uncertain:boolean;saving:boolean;undoDeadline:number|null};
@@ -249,33 +249,33 @@ export class PersonalWorkspaceController{
   if(!('title'in fields)||!('notes'in fields))return null;
   return this.save(null,{title:fields.title,text:fields.notes,date:'',status:'open'},undefined,command);
  }
- describeBatchStatus(task:Pick<WorkspaceTask,'id'|'revision'>):BatchStatusTarget|null{
+ describeBatchStatus(task:Pick<WorkspaceTask,'id'|'revision'>,status:BatchStatus=defaultTaskStatusBatchStatus):BatchStatusTarget|null{
   const entry=this.getTaskEntry(task);
-  if(!entry||!this.value.access.writable||!('status'in entry.draft)||entry.draft.status===taskStatusBatchStatus)return null;
+  if(!entry||!this.value.access.writable||!('status'in entry.draft)||entry.draft.status===status)return null;
   return {id:entry.id,sourceId:entry.source.id,revision:entry.revision,title:entry.draft.title};
  }
- prepareBatchStatus(target:BatchStatusTarget):PersonalCommand|null{
+ prepareBatchStatus(target:BatchStatusTarget,status:BatchStatus=defaultTaskStatusBatchStatus):PersonalCommand|null{
   const entry=this.getTaskEntry(target),binding=this.binding;
-  if(!entry||!binding||entry.source.id!==target.sourceId||!this.describeBatchStatus(target))return null;
-  return this.batchStatusCommand(entry,binding,taskStatusBatchCommandKey(this.options.key()));
+  if(!entry||!binding||entry.source.id!==target.sourceId||!this.describeBatchStatus(target,status))return null;
+  return this.batchStatusCommand(entry,binding,taskStatusBatchCommandKey(this.options.key()),status);
  }
- private batchStatusCommand(entry:PublicEntry,binding:PersonalBinding,key:string){
+ private batchStatusCommand(entry:PublicEntry,binding:PersonalBinding,key:string,status:BatchStatus){
   const fields=editorFromEntry(entry,binding.spaceId).fields;
-  return makePersonalCommand(binding,'todo',entry.id,todoDraftFromEditor({...fields,status:taskStatusBatchStatus}),key,true,entry.revision);
+  return makePersonalCommand(binding,'todo',entry.id,todoDraftFromEditor({...fields,status}),key,true,entry.revision);
  }
  hasPendingBatchStatus():boolean{
   const pending=this.session?.getSnapshot().pending;
   return !!pending&&isTaskStatusBatchCommand(pending);
  }
- async saveBatchStatus(target:BatchStatusTarget,command:PersonalCommand,recovery:boolean):Promise<BatchStatusOutcome>{
+ async saveBatchStatus(target:BatchStatusTarget,command:PersonalCommand,recovery:boolean,status:BatchStatus=defaultTaskStatusBatchStatus):Promise<BatchStatusOutcome>{
   const binding=this.binding,session=this.session;
   if(!binding||!session||!this.options.storage||this.busy||this.planningReadbackRequired||this.value.state.status!=='ready'||
-   !this.value.access.writable||!this.value.access.allowedTypes?.includes('todo')||!batchStatusCommandMatches(command,target,binding))return 'unknown';
+   !this.value.access.writable||!this.value.access.allowedTypes?.includes('todo')||!batchStatusCommandMatches(command,target,binding,status))return 'unknown';
   const {pending,phase}=session.getSnapshot();
   if(phase==='saving'||(phase==='uncertain'&&(!recovery||!pending||canonical(pending)!==canonical(command))))return 'unknown';
   const entry=this.entries.find(entry=>entry.id===target.id&&entry.kind==='todo');
   if(!entry||entry.source.id!==target.sourceId||entry.revision<target.revision||(!recovery&&entry.revision!==target.revision)||
-   (entry.revision===target.revision&&canonical(this.batchStatusCommand(entry,binding,command.key))!==canonical(command)))
+   (entry.revision===target.revision&&canonical(this.batchStatusCommand(entry,binding,command.key,status))!==canonical(command)))
    return phase==='uncertain'?'unknown':'conflict';
   this.busy=true;this.clearUndo();this.emit({saving:true,pendingTaskIds:[target.id],mutationError:null});
   const token=this.generation,preflight=new AbortController();this.preflight=preflight;

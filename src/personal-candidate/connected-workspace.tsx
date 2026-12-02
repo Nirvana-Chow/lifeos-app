@@ -147,8 +147,8 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
  };
  const statusBatchAccess=ownerVerified===true&&verifiedBinding&&commandStorage.current?{
   binding:verifiedBinding,
-  describe:(task:TaskIdentity)=>boundController()?.describeBatchStatus(task)??null,
-  prepare:(target:Parameters<PersonalWorkspaceController['prepareBatchStatus']>[0])=>boundController()?.prepareBatchStatus(target)??null,
+  describe:(...input:Parameters<PersonalWorkspaceController['describeBatchStatus']>)=>boundController()?.describeBatchStatus(...input)??null,
+  prepare:(...input:Parameters<PersonalWorkspaceController['prepareBatchStatus']>)=>boundController()?.prepareBatchStatus(...input)??null,
   submit:(...input:Parameters<PersonalWorkspaceController['saveBatchStatus']>)=>boundController()?.saveBatchStatus(...input)??Promise.resolve('unknown' as const),
   ownsPending:(command:Parameters<PersonalWorkspaceController['saveBatchStatus']>[1])=>{
    const host=boundController();return !!host&&host.hasPendingBatchStatus()&&host.matchesPendingBatchCommand(command);

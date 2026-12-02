@@ -6,6 +6,26 @@ function fixture(allowedTypes:unknown=['todo'],now=()=>0){let entry:any={created
 test('controller reads full real endpoint and patches expected revision preserving fields',async()=>{const f=fixture();await f.controller.refresh();assert.equal(f.controller.getSnapshot().state.status,'ready');await f.controller.setTaskStatus({id,revision:3},'done');assert.equal(f.writes.length,1);assert.deepEqual(f.writes[0].body,{spaceId:'fixture-space',confirmed:true,expectedRevision:3,fields:{title:'Fixture',notes:'Preserved',dueOn:null,status:'done'}});const s=f.controller.getSnapshot();assert.equal(s.state.status==='ready'&&s.state.data.tasks[0].revision,4);});
 test('expired session, disabled writes, stale row and incomplete snapshot never submit',async()=>{for(const mode of['auth','write','stale','truncate']){const f=fixture();await f.controller.refresh();if(mode==='auth')f.setAuth(false);if(mode==='write')f.setWritable(false);if(mode==='truncate'){f.setTruncated();await f.controller.refresh();}await f.controller.setTaskStatus({id,revision:mode==='stale'?2:3},'done');assert.equal(f.writes.length,0);}});
 test('lost response keeps exact command/key; retry recovers receipt rather than fresh mutation',async()=>{const f=fixture();await f.controller.refresh();f.lose();await f.controller.setTaskStatus({id,revision:3},'done');assert.equal(f.controller.getSnapshot().uncertain,true);await f.controller.setTaskStatus({id,revision:3},'open');assert.equal(f.writes.length,1);await f.controller.retry();assert.equal(f.writes.length,2);assert.deepEqual(f.writes[0],f.writes[1]);assert.equal(f.storage.size,0);assert.equal(f.controller.getSnapshot().state.status,'ready');});
+test('batch status verifies the selected target and preserves the existing Todo fields',async()=>{
+ const f=fixture(),{controller}=f;
+ await controller.refresh();
+ assert.equal(controller.describeBatchStatus({id,revision:3},'open'),null);
+ const target=controller.describeBatchStatus({id,revision:3},'done')!;
+ const command=controller.prepareBatchStatus(target,'done')!;
+ assert.equal(await controller.saveBatchStatus(target,command,false,'cancelled'),'unknown');
+ assert.equal(f.writes.length,0);
+ assert.equal(await controller.saveBatchStatus(target,command,false,'done'),'verified');
+ assert.deepEqual(f.writes[0],{key:command.key,body:command.body});
+ const written=validateTodo(f.writes[0].body.fields);
+ assert.equal(written.notes,'Preserved');
+ assert.equal(written.status,'done');
+ assert.equal(controller.describeBatchStatus({id,revision:3},'open'),null);
+ const reopened=controller.describeBatchStatus({id,revision:4},'open')!;
+ const reopenCommand=controller.prepareBatchStatus(reopened,'open')!;
+ assert.equal(await controller.saveBatchStatus(reopened,reopenCommand,false,'open'),'verified');
+ assert.equal(f.writes[1].body.expectedRevision,4);
+ assert.equal(f.writes[1].body.fields.status,'open');
+});
 test('batch status rechecks owner, space and write access after confirmation, and normal retry cannot send it',async()=>{
  for(const deny of ['owner','space','write'] as const){
   const f=fixture();await f.controller.refresh();
