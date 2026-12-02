@@ -55,8 +55,8 @@ export class PersonalMutationSession{
    if(saved){
     if(saved.length>150000)throw Error();
     const pending=checked(JSON.parse(saved),this.binding);
-    if(this.isTodoCreate(pending))this.loadTodoReceipt(pending);
     this.uncertain=true;this.state=freeze({phase:'uncertain',pending,saved:null,error:unknown});
+    if(this.isTodoCreate(pending))this.loadTodoReceipt(pending);
    }
   }catch{this.uncertain=true;this.state=freeze({phase:'uncertain',pending:null,saved:null,error:'保留的请求无法核对，请保留当前页面。'});}
  }
@@ -66,21 +66,18 @@ export class PersonalMutationSession{
  private active(){return !this.invalidated&&this.assertBinding();}
  private isTodoCreate(command:PersonalCommand){return command.type==='todo'&&command.id===null;}
  private loadTodoReceipt(command:PersonalCommand){
-  const saved=this.storage?.getItem(this.receiptKey);
-  if(!saved)return;
-  if(saved.length>350000)throw Error();
-  const receipt=object(JSON.parse(saved),['key','entry']);
-  // An older build can settle the v1 command without touching the sidecar.
-  if(receipt.key!==command.key)return;
-  if(!matches(command,receipt.entry))throw Error();
-  this.knownTodoReceipt=freeze(receipt.entry);
+  try{
+   const saved=this.storage?.getItem(this.receiptKey);
+   if(!saved||saved.length>350000)return;
+   const receipt=object(JSON.parse(saved),['key','entry']);
+   // An older build can settle the v1 command without touching the sidecar.
+   if(receipt.key===command.key&&matches(command,receipt.entry))this.knownTodoReceipt=freeze(receipt.entry);
+  }catch{/* The valid frozen command remains recoverable if its optional cache cannot be read. */}
  }
  private keepTodoReceipt(command:PersonalCommand,entry:PublicEntry){
   this.knownTodoReceipt=freeze(entry);
-  if(!this.storage)return;
-  const serialized=JSON.stringify({key:command.key,entry});
-  this.storage.setItem(this.receiptKey,serialized);
-  if(this.storage.getItem(this.receiptKey)!==serialized)throw Error();
+  try{this.storage?.setItem(this.receiptKey,JSON.stringify({key:command.key,entry}));}
+  catch{/* Keep the verified receipt in memory and continue independent readback. */}
  }
 
  private keep(command:PersonalCommand){if(!this.storage)return;const serialized=JSON.stringify(command),prior=this.storage.getItem(this.storageKey);if(prior&&prior!==serialized)throw Error('当前本人空间另有未确认请求。');this.storage.setItem(this.storageKey,serialized);if(this.storage.getItem(this.storageKey)!==serialized)throw Error('无法保留本次请求，尚未发送。');}

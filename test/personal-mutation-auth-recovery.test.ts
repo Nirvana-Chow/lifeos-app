@@ -198,3 +198,73 @@ test('a lost todo POST response replays the original bytes and key before GET of
  assert.equal(repository.events.length,1);
  assert.equal(storage.values.size,0);
 });
+
+const todoReceiptKey=storageKey+':todo-create-receipt';
+
+function todoReceiptStorageFixture(){
+ const repository=new MemoryPort(),storage=store();
+ const handler=createPersonalPlatformHandler({repository,config,storageVerified:true,
+  sessions:{read:async()=>owner},assertWritable:async()=>{}});
+ const command=makePersonalCommand(binding,'todo',null,{title:'Synthetic optional receipt',notes:'Original request',dueOn:null,status:'open'},'synthetic-receipt-storage',true);
+ const requests:{method:string;path:string;key:string|null;body:string|undefined}[]=[];
+ const fetcher:PersonalFetch=async(input,init)=>{
+  const url=new URL(String(input),baseURL),headers=new Headers(init?.headers);
+  headers.set('host',url.host);headers.set('origin',baseURL);
+  requests.push({method:init?.method??'GET',path:url.pathname.split('/').at(-1)!,key:headers.get('idempotency-key'),body:init?.body?.toString()});
+  return handler(new Request(url,{...init,headers}));
+ };
+ const resume=(port=storage.port)=>new PersonalMutationSession({binding,storage:port,fetcher,verifyReadback:true});
+ return {repository,storage,command,requests,resume,handler};
+}
+
+test('an unavailable optional receipt cache never interrupts scoped immediate readback',async t=>{
+ for(const fault of ['write throws','write drops','read throws'] as const)await t.test(fault,async()=>{
+  const f=todoReceiptStorageFixture();
+  const port={...f.storage.port,
+   getItem:(key:string)=>{if(key===todoReceiptKey&&fault==='read throws')throw Error('Synthetic optional cache read failure');return f.storage.port.getItem(key);},
+   setItem:(key:string,value:string)=>{
+    if(key===todoReceiptKey&&fault==='write throws')throw Error('Synthetic optional cache write failure');
+    if(key===todoReceiptKey&&fault==='write drops')return;
+    f.storage.port.setItem(key,value);
+   }};
+  const session=f.resume(port);await session.submit(f.command);
+  const [id]=f.repository.rows.keys();assert.ok(id);
+  assert.deepEqual(f.requests.map(request=>request.method+' '+request.path),['POST todo','GET '+id,'GET status']);
+  assert.equal(session.getSnapshot().phase,'saved');
+  assert.equal(session.getSnapshot().observed?.id,id);
+  assert.equal(f.repository.events.length,1);
+  assert.equal(f.storage.values.size,0);
+ });
+});
+
+test('an invalid optional receipt cache leaves the original v1 command recoverable',async t=>{
+ for(const fault of ['corrupt JSON','wrong record','storage read throws'] as const)await t.test(fault,async()=>{
+  const f=todoReceiptStorageFixture();
+  // Independently seed the original committed command, as if its response were lost.
+  const response=await f.handler(new Request(baseURL+'/api/platform/personal/todo',{
+    method:'POST',headers:{host:new URL(baseURL).host,origin:baseURL,'content-type':'application/json','idempotency-key':f.command.key},
+    body:JSON.stringify(f.command.body),
+   }));
+  assert.equal(response.status,201);
+  const {entry}=await response.json();
+  f.storage.values.set(storageKey,JSON.stringify(f.command));
+  f.storage.values.set(todoReceiptKey,fault==='corrupt JSON'?'{broken':JSON.stringify({key:f.command.key,entry:{...entry,revision:2}}));
+  const session=f.resume({...f.storage.port,getItem:(key:string)=>{
+   if(key===todoReceiptKey&&fault==='storage read throws')throw Error('Synthetic optional cache read failure');
+   return f.storage.port.getItem(key);
+  }});
+  assert.equal(session.getSnapshot().phase,'uncertain');
+  assert.deepEqual(session.getSnapshot().pending,f.command);
+  assert.deepEqual(f.requests,[],'reload never submits automatically');
+  await session.retry();
+  assert.deepEqual(f.requests,[
+   {method:'POST',path:'todo',key:f.command.key,body:JSON.stringify(f.command.body)},
+   {method:'GET',path:entry.id,key:null,body:undefined},
+   {method:'GET',path:'status',key:null,body:undefined},
+  ]);
+  assert.equal(session.getSnapshot().phase,'saved');
+  assert.equal(session.getSnapshot().observed?.id,entry.id);
+  assert.equal(f.repository.events.length,1);
+  assert.equal(f.storage.values.size,0);
+ });
+});
