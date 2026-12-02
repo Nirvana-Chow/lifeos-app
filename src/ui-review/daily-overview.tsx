@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import {useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
+import {useCallback, useEffect, useRef, useState, type ReactNode, type Ref} from 'react';
 import {readPersonalCalendarSnapshot, readPersonalCalendarStatus} from '../calendar-candidate/personal-client.ts';
 import {dateInCalendarZone, shiftCalendarDate} from '../calendar-candidate/personal-projection.ts';
 import {loadRecentMemos} from '../personal-journal/recent-memos.ts';
@@ -34,12 +34,12 @@ async function upcoming(fetcher: typeof fetch, scope: string) {
   const rows = snapshot.projection.occurrences.flatMap(row=>{
     const entry = entries.get(row.recordId), day = row.days.find(date=>date>=observedDay);
     const fields = entry?.fields;
-    if (!fields || !day || fields.personal.calendarKind !== 'event' || !fields.personal.schedule) return [];
+    if (!entry || !fields || !day || fields.personal.calendarKind !== 'event' || !fields.personal.schedule) return [];
     const schedule = fields.personal.schedule;
-    if (schedule.kind === 'all-day') return [{id:row.occurrenceId,title:fields.title,day, label:'全天', sortTime:''}];
+    if (schedule.kind === 'all-day') return [{id:row.occurrenceId,recordId:entry.id,title:fields.title,day, label:'全天', sortTime:''}];
     if (Date.parse(schedule.endAt)<=Date.parse(snapshot.observedAt)) return [];
     const started = Date.parse(schedule.startAt)<=Date.parse(snapshot.observedAt);
-    return [{id:row.occurrenceId,title:fields.title,day, label:started?'进行中':clock.format(new Date(schedule.startAt)),sortTime:schedule.startAt}];
+    return [{id:row.occurrenceId,recordId:entry.id,title:fields.title,day, label:started?'进行中':clock.format(new Date(schedule.startAt)),sortTime:schedule.startAt}];
   }).sort((a,b)=>a.day.localeCompare(b.day)||a.sortTime.localeCompare(b.sortTime));
   return {rows:rows.slice(0,5), appleMissing:!snapshot.sources.some(source=>source.id==='apple-calendar'&&source.connected)};
 }
@@ -88,8 +88,8 @@ function useSource<T>(scope:string|null, read:(fetcher:typeof fetch,scope:string
   return [visible,refreshAfterSave] as const;
 }
 
-function OverviewPanel({title,action,children}: {title:string;action?:ReactNode;children:ReactNode}) {
-  return <section className={`lo-panel ${s.panel}`} aria-label={title}>
+function OverviewPanel({title,action,children,panelRef}: {title:string;action?:ReactNode;children:ReactNode;panelRef?:Ref<HTMLElement>}) {
+  return <section ref={panelRef} className={`lo-panel ${s.panel}`} aria-label={title}>
     <div className={`lo-panel-heading ${s.heading}`}><h2>{title}</h2>{action}</div>
     {children}
   </section>;
@@ -102,6 +102,19 @@ export function DailyOverview({state,scope,showTasks,scheduleHref,journalHref,on
   const [calendar] = useSource(scope && scheduleHref ? scope : null,upcoming);
   const [memos,refreshMemos] = useSource(scope && journalHref ? scope : null,loadRecentMemos);
   const [thoughtWrite] = useSource(scope && journalHref ? scope : null,canAddThought);
+  const calendarPanel = useRef<HTMLElement>(null);
+  const returnedCalendar = useRef('');
+  useEffect(()=>{
+    const hash=window.location.hash.slice(1);
+    if(!hash.startsWith('overview-calendar-')||returnedCalendar.current===hash||
+      !scope||!scheduleHref||calendar.state==='loading')return;
+    const target=Array.from(calendarPanel.current?.querySelectorAll<HTMLAnchorElement>('a')??[])
+      .find(link=>link.id===hash)??calendarPanel.current?.querySelector<HTMLAnchorElement>('a[href]');
+    if(target){
+      returnedCalendar.current=hash;
+      target.focus();
+    }
+  },[calendar,scheduleHref,scope]);
   const [thought,setThought] = useState<{scope:string;date:string}|null>(null);
   const thoughtTrigger = useRef<HTMLButtonElement>(null);
   const restoreThoughtFocus = useRef(false);
@@ -136,9 +149,10 @@ export function DailyOverview({state,scope,showTasks,scheduleHref,journalHref,on
           : <p className="lo-empty-compact">{!tasks || partial ? '未完待办暂不可用' : '暂无未完待办'}</p>}
         {partial && tasks?.length ? <p className={s.note}>仅显示已读取的待办</p> : null}
       </OverviewPanel>
-      <OverviewPanel title="近期日程" action={scheduleHref && <Button variant="ghost" asChild><a href={scheduleHref}>查看日程</a></Button>}>
+      <OverviewPanel panelRef={calendarPanel} title="近期日程" action={scheduleHref && <Button variant="ghost" asChild><a href={scheduleHref}>查看日程</a></Button>}>
         {calendar.state === 'ready' ? <>
-          {calendar.value.rows.length ? <ul className={s.rows}>{calendar.value.rows.map(row=><li key={row.id}><span>{row.title}</span><time dateTime={row.day}>{row.day} · {row.label}</time></li>)}</ul>
+          {calendar.value.rows.length ? <ul className={s.rows}>{calendar.value.rows.map(row=><li key={row.id}><a id={'overview-calendar-'+row.recordId}
+            href={scheduleHref+'?'+new URLSearchParams({record:row.recordId,from:'overview'})}>{row.title}</a><time dateTime={row.day}>{row.day} · {row.label}</time></li>)}</ul>
             : <p className="lo-empty-compact">未来 7 天暂无已读取的日程</p>}
           {calendar.value.appleMissing && <p className={s.note}>Apple 日历尚未连接</p>}
         </> : <p className="lo-empty-compact" role="status">{calendar.state === 'loading'?'正在读取日程…':'近期日程暂不可用'}</p>}

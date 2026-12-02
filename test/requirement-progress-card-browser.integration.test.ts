@@ -1,26 +1,35 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {once} from 'node:events';
-import {cp,mkdir,mkdtemp,rm,symlink,writeFile} from 'node:fs/promises';
+import {cp,mkdir,mkdtemp,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import test from 'node:test';
-import {chromium,expect} from '@playwright/test';
+import test,{type TestContext} from 'node:test';
+import {chromium,expect,type Browser,type BrowserServer} from '@playwright/test';
 import {requirements,type Requirement} from '../src/platform/requirements.ts';
 import {dateInCalendarZone,shiftCalendarDate} from '../src/calendar-candidate/personal-projection.ts';
 import {createPersonalPlatformHandler} from '../src/personal-candidate/runtime-http.ts';
 import {readJournalHistory} from '../src/personal-journal/history.ts';
 import {MemoryPort} from './helpers/platform.ts';
+import {cleanupAuthThemeFixture,trackAuthThemeProcess,type FixtureProcess} from './helpers/auth-theme-fixture-lifecycle.ts';
 
 test('owner overview shows daily snippets without loading requirements, and Settings opens the authorized requirements pool',{
  skip:process.env.RUN_REQUIREMENT_PROGRESS_CARD_BROWSER_TESTS!=='1'&&'Requires isolated Next and Chromium',timeout:180000,
-},async t=>{
- const source=resolve(import.meta.dirname,'..'),root=await mkdtemp(join(tmpdir(),'lifeos-requirement-overview-'));
- await mkdir(join(root,'app','personal','journal'),{recursive:true});
+},t=>verifyOverview(t,false));
+test('overview calendar titles open exact authorized originals and return focus',{
+ skip:process.env.RUN_REQUIREMENT_PROGRESS_CARD_BROWSER_TESTS!=='1'&&'Requires isolated Next and Chromium',timeout:180000,
+},t=>verifyOverview(t,true));
+
+async function verifyOverview(t:TestContext,calendarOnly:boolean){
+ const source=resolve(import.meta.dirname,'..'),root=await mkdtemp(join(tmpdir(),'lifeos-auth-theme-overview-schedule-'));
+ let server:FixtureProcess|undefined,browserProcess:FixtureProcess|undefined,browser:Browser|undefined,browserServer:BrowserServer|undefined;
+ t.diagnostic('Synthetic fixture '+root);
+ t.after(()=>cleanupAuthThemeFixture({root,server,browserProcess,browser,browserServer},{browserMs:8000,termMs:8000,killMs:4000}));
+ await Promise.all(['journal','schedule'].map(route=>mkdir(join(root,'app','personal',route),{recursive:true})));
  await Promise.all([cp(join(source,'src'),join(root,'src'),{recursive:true}),
-  ...['layout.tsx','globals.css','theme.css'].map(name=>cp(join(source,'app',name),join(root,'app',name))),
+  ...['layout.tsx','globals.css','theme.css','personal/schedule/page.tsx'].map(name=>cp(join(source,'app',name),join(root,'app',name))),
   cp(join(source,'postcss.config.mjs'),join(root,'postcss.config.mjs')),
   symlink(join(source,'node_modules'),join(root,'node_modules')),symlink(join(source,'components'),join(root,'components'))]);
+ await writeFile(join(root,'src','platform','runtime.ts'),`export const readPlatformPagePrincipal=async()=>({userId:'overview-owner'});`);
  await writeFile(join(root,'app','personal','journal','page.tsx'),`import {JournalRecordPage} from '../../../src/personal-journal/page';
  export const dynamic='force-dynamic';
  export default function Page(){return <JournalRecordPage/>;}`);
@@ -32,10 +41,10 @@ test('owner overview shows daily snippets without loading requirements, and Sett
   access={{authenticated:owner,writable:false,loginAllowed:true}} viewPreferenceScope={owner?JSON.stringify(['overview-owner','overview-space']):null}/>;
  }`);
  const child=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],{
-  cwd:root,env:{PATH:process.env.PATH,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe'],
+  cwd:root,detached:true,env:{PATH:process.env.PATH,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe'],
  });
- const stopped=once(child,'exit');
- t.after(async()=>{child.kill('SIGTERM');await stopped;await rm(root,{recursive:true,force:true});});
+ server=trackAuthThemeProcess(child,true);
+ t.diagnostic('Synthetic Next PID '+child.pid);
  let output='';const collect=(chunk:Buffer)=>{output=(output+String(chunk)).slice(-4000);};
  child.stdout.on('data',collect);child.stderr.on('data',collect);
  const origin=await new Promise<string>((accept,reject)=>{
@@ -46,8 +55,12 @@ test('owner overview shows daily snippets without loading requirements, and Sett
    if(match){clearTimeout(timer);accept(match[0]);}
   });
  });
- const browser=await chromium.launch({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});
- t.after(()=>browser.close());
+ t.diagnostic('Synthetic Next origin '+origin);
+ browserServer=await chromium.launchServer({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH,host:'127.0.0.1',
+  args:['--disable-background-networking','--no-proxy-server']});
+ browserProcess=trackAuthThemeProcess(browserServer.process());
+ t.diagnostic('Synthetic Chromium PID '+browserServer.process().pid);
+ browser=await chromium.connect(browserServer.wsEndpoint());
  const page=await browser.newPage({viewport:{width:1440,height:900}});
  const baseline=requirements(), sha='a'.repeat(40), commit='https://github.com/Nirvana-Chow/lifeos-app/commit/'+sha;
  const merged={scope:'delivery-merged',ref:commit,at:'2026-11-22T00:00:00Z'};
@@ -113,8 +126,10 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  const duplicateId=await seed('journal',{title:'合成标题与原文相同',text:'合成标题与原文相同',occurredOn:day,personal:{type:'journal',links:{project:null,domain:null,people:[],topics:[{id:topic.id,sourceId:topic.source.id,revision:topic.revision}]}}},'overview-memo-duplicate');
  const duplicate=[...repo.rows.values()].find(row=>row.id===duplicateId)!;
  duplicate.createdAt=stamp(-60);duplicate.updatedAt=duplicate.createdAt;
- await seed('calendar',{title:'合成明日日程',text:'',occurredOn:null,personal:{type:'calendar',schemaVersion:1,calendarKind:'event',
+ const upcomingFirst=await seed('calendar',{title:'合成明日日程',text:'日期相同的第一份原件',occurredOn:null,personal:{type:'calendar',schemaVersion:1,calendarKind:'event',
   links:{project:null,domain:null,people:[]},schedule:{kind:'all-day',startDate:tomorrow,endDate:shiftCalendarDate(tomorrow,1)}}},'overview-calendar');
+ const upcomingSecond=await seed('calendar',{title:'合成同日日程二',text:'日期相同的第二份原件',occurredOn:null,personal:{type:'calendar',schemaVersion:1,calendarKind:'event',
+  links:{project:null,domain:null,people:[]},schedule:{kind:'all-day',startDate:tomorrow,endDate:shiftCalendarDate(tomorrow,1)}}},'overview-calendar-same-day');
  await seed('calendar',{title:'合成已过期日程',text:'',occurredOn:null,personal:{type:'calendar',schemaVersion:1,calendarKind:'event',
   links:{project:null,domain:null,people:[]},schedule:{kind:'all-day',startDate:shiftCalendarDate(day,-1),endDate:day}}},'overview-past');
  writable=false;
@@ -124,6 +139,10 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  let recentMemosGate:Promise<void>|undefined;
  const thoughtCommands:{key:string;body:string|null}[]=[];
  const journalReads:string[]=[];
+ const calendarDetails:string[]=[];
+ let detailDenial:401|403|404|undefined, swappedCalendarDetail=false;
+ let detailGate:Promise<void>|undefined,readOnlyAfterDetail=false,forceReadOnly=false;
+ let switchCalendarSpace=false,wrongSpaceAfterDetail=false;
  await page.route('**/api/platform/**',async route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
   if(path.includes('/journal/')||path.endsWith('/topic/snapshot'))journalReads.push(path);
@@ -136,6 +155,18 @@ test('owner overview shows daily snippets without loading requirements, and Sett
   if(path.endsWith('/topic/snapshot')){
    topicReads++;
    if(denyThoughtTopic)return route.fulfill({status:403,json:{}});
+  }
+  const detailId=/\/personal\/calendar\/([0-9a-f-]{36})$/.exec(path)?.[1];
+  if(detailId){
+   calendarDetails.push(detailId);
+   if(detailGate){
+    const gate=detailGate;
+    detailGate=undefined;
+    await gate;
+    return route.abort().catch(()=>{});
+   }
+   if(detailDenial)return route.fulfill({status:detailDenial,json:{error:{message:'这条日程目前无法读取。'}}});
+   if(swappedCalendarDetail)url.pathname='/api/platform/personal/calendar/'+upcomingSecond;
   }
   const apiRequest=()=>new Request(url,{method:request.method(),headers:{...request.headers(),host:url.host},body:request.postData()??undefined});
   if(path.endsWith('/requirements/snapshot')){
@@ -170,6 +201,21 @@ test('owner overview shows daily snippets without loading requirements, and Sett
   }
   if(mode==='wrong-space'&&(path.endsWith('/personal/status')||path.endsWith('/journal/recent-memos')))result.spaceId='another-space';
   if(mode==='disabled'&&path.endsWith('/personal/status'))result.requirementsEnabled=false;
+  if(readOnlyAfterDetail&&detailId){
+   readOnlyAfterDetail=false;
+   forceReadOnly=true;
+  }else if(forceReadOnly&&path.endsWith('/calendar/status')){
+   forceReadOnly=false;
+   result.writable=false;
+  }
+  if(switchCalendarSpace&&detailId){
+   switchCalendarSpace=false;
+   wrongSpaceAfterDetail=true;
+  }else if(wrongSpaceAfterDetail&&path.endsWith('/calendar/status')){
+   wrongSpaceAfterDetail=false;
+   result.spaceId='another-space';
+  }
+
   if(emptySources&&path.endsWith('/journal/recent-memos')){result.rows=[];result.classificationPending=false;}
   if(emptySources&&path.endsWith('/personal/calendar')){result.entries=[];result.total=0;}
   return route.fulfill({status:response.status,json:result});
@@ -236,6 +282,105 @@ test('owner overview shows daily snippets without loading requirements, and Sett
   await expect(excerpt).toBeVisible();
  }
  assert.equal(reads,0,'the overview and foreground refresh never read requirements');
+
+
+ if(calendarOnly){
+  const rowsBeforeOrigination=structuredClone(repo.rows);
+  const calendarSurface=page.getByRole('region',{name:'个人日程',exact:true});
+  const scheduleEditor=page.getByRole('dialog',{name:'编辑日程',exact:true});
+  const landing=(id:string)=>origin+'/personal/schedule?record='+id+'&from=overview';
+  for(const [width,id,title,body] of [
+   [1365,upcomingFirst,'合成明日日程','日期相同的第一份原件'],
+   [390,upcomingSecond,'合成同日日程二','日期相同的第二份原件'],
+  ] as const){
+   await page.setViewportSize({width,height:900});
+   const event=schedule.getByRole('link',{name:title,exact:true});
+   await expect(event).toBeVisible();
+   const beforeDetails=calendarDetails.length;
+   await event.press('Enter');
+   await expect(page).toHaveURL(landing(id));
+   await expect(scheduleEditor.getByRole('textbox',{name:'名称',exact:true})).toHaveValue(title);
+   await expect(scheduleEditor.getByRole('textbox',{name:'正文',exact:true})).toHaveValue(body);
+   assert.deepEqual(calendarDetails.slice(beforeDetails),[id]);
+   await scheduleEditor.getByRole('link',{name:'返回总览',exact:true}).click();
+   await expect(page).toHaveURL(origin+'/personal#overview-calendar-'+id);
+   await expect(event).toBeFocused();
+  }
+  writable=true;
+  await page.goto(landing(upcomingFirst));
+  const originalTitle=scheduleEditor.getByRole('textbox',{name:'名称',exact:true});
+  await originalTitle.fill('不应丢失的合成草稿');
+  let discardPrompts=0;
+  page.once('dialog',dialog=>{discardPrompts++;return dialog.dismiss();});
+  await scheduleEditor.getByRole('link',{name:'返回总览',exact:true}).click();
+  await expect(originalTitle).toHaveValue('不应丢失的合成草稿');
+  assert.equal(discardPrompts,1);
+  await originalTitle.fill('合成明日日程');
+  await scheduleEditor.getByRole('link',{name:'返回总览',exact:true}).click();
+  await expect(schedule.getByRole('link',{name:'合成明日日程',exact:true})).toBeFocused();
+  readOnlyAfterDetail=true;
+  await page.goto(landing(upcomingFirst));
+  await expect(originalTitle).toHaveValue('合成明日日程');
+  await expect(originalTitle).toBeDisabled();
+  await expect(scheduleEditor.getByRole('button',{name:'保存日程',exact:true})).toBeDisabled();
+  assert.ok(!(await page.evaluate(()=>Object.keys(sessionStorage))).some(key=>key.startsWith('lifeos.personal.calendar.pending.v1:')));
+  await scheduleEditor.getByRole('link',{name:'返回总览',exact:true}).click();
+  await expect(schedule.getByRole('link',{name:'合成明日日程',exact:true})).toBeFocused();
+
+  writable=false;
+  for(const status of [401,403,404] as const){
+   detailDenial=status;
+   await page.goto(landing(upcomingFirst));
+   await expect(calendarSurface.getByRole('alert')).toContainText('这条日程目前无法读取。');
+   await expect(scheduleEditor).toHaveCount(0);
+   if(status!==404){
+    await expect(calendarSurface.getByRole('heading',{name:status===401?'请登录后查看日程':'当前账号无法查看日程',exact:true})).toBeVisible();
+    await expect(calendarSurface.getByRole('group',{name:'日程视图'})).toHaveCount(0);
+   }else await expect(calendarSurface.getByRole('group',{name:'日程视图'})).toBeVisible();
+   await page.getByRole('link',{name:'返回总览',exact:true}).last().click();
+   await expect(schedule.getByRole('link',{name:'合成明日日程',exact:true})).toBeFocused();
+  }
+  detailDenial=undefined;
+
+  const delayed=Promise.withResolvers<void>();
+  detailGate=delayed.promise;
+  const aborted=page.waitForEvent('requestfailed',request=>request.url().endsWith('/calendar/'+upcomingFirst));
+  try{
+   await page.goto(landing(upcomingFirst),{waitUntil:'domcontentloaded'});
+   await expect(calendarSurface.getByRole('alert')).toContainText('读取日程原件超时，可以重新读取。',{timeout:12000});
+   await aborted;
+   await expect(scheduleEditor).toHaveCount(0);
+  }finally{delayed.resolve();}
+  await calendarSurface.getByRole('button',{name:'重新读取',exact:true}).click();
+  await expect(originalTitle).toHaveValue('合成明日日程');
+  await scheduleEditor.getByRole('link',{name:'返回总览',exact:true}).click();
+  await expect(schedule.getByRole('link',{name:'合成明日日程',exact:true})).toBeFocused();
+  swappedCalendarDetail=true;
+  await page.goto(landing(upcomingFirst));
+  await expect(calendarSurface.getByRole('alert')).toContainText('日程原件与链接不一致');
+  await expect(scheduleEditor).toHaveCount(0);
+  swappedCalendarDetail=false;
+  const removedCalendar=repo.rows.get(upcomingFirst)!;
+  assert.ok(repo.rows.delete(upcomingFirst));
+  try{
+   await page.goto(landing(upcomingFirst));
+   await expect(calendarSurface.getByRole('alert')).toBeVisible();
+   await expect(scheduleEditor).toHaveCount(0);
+   await calendarSurface.getByRole('link',{name:'返回总览',exact:true}).click();
+   await expect(schedule.getByRole('link',{name:'查看日程',exact:true})).toBeFocused();
+  }finally{repo.rows.set(upcomingFirst,removedCalendar);}
+  switchCalendarSpace=true;
+  await page.goto(landing(upcomingFirst));
+  await expect(calendarSurface.getByRole('alert')).toContainText('本人空间已变化，无法打开日程原件');
+  await expect(scheduleEditor).toHaveCount(0);
+  await page.goto(origin+'/personal/schedule?record='+upcomingSecond+'&from=https%3A%2F%2Fexample.invalid');
+  await expect(scheduleEditor.getByRole('textbox',{name:'名称',exact:true})).toHaveValue('合成同日日程二');
+  await expect(calendarSurface.getByRole('link',{name:'返回总览',exact:true})).toHaveCount(0);
+  await page.goto(origin+'/personal',{waitUntil:'domcontentloaded'});
+  await page.setViewportSize({width:1440,height:900});
+  assert.deepEqual(repo.rows,rowsBeforeOrigination,'opening and returning from overview calendar originals never writes');
+  return;
+ }
 
  const pool=page.getByRole('region',{name:'需求池',exact:true});
  const counts=pool.getByRole('group',{name:'需求统计'});
@@ -404,6 +549,10 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  const bodyInput=thoughtEditor.getByLabel('正文',{exact:true});
  const tagInput=thoughtEditor.getByRole('combobox',{name:'思考标签',exact:true});
  const saveThought=thoughtEditor.getByRole('button',{name:'保存',exact:true});
+ const composerKey='lifeos.personal.composer-drafts.v1:'+JSON.stringify([config.ownerId,config.spaceId]);
+ const browserDrafts=()=>page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)??'[]') as {
+  id:string;revision:number;fields:{title:string;text:string};
+ }[],composerKey);
  for(const width of [1365,390]){
   await page.setViewportSize({width,height:900});
   await page.goto(origin+'/personal',{waitUntil:'domcontentloaded'});
@@ -428,10 +577,19 @@ test('owner overview shows daily snippets without loading requirements, and Sett
   await expect(tagLink).toHaveAttribute('href','/personal/edit?type=topic');
   await expect(tagLink).toHaveAttribute('target','_blank');
   assert.equal(thoughtWrites,0);
+  const deniedDiscard:{kind:string;text:string}[]=[];
+  page.once('dialog',dialog=>{
+   deniedDiscard.push({kind:dialog.type(),text:dialog.message()});
+   return dialog.dismiss();
+  });
+  await bodyInput.press('Escape');
+  assert.deepEqual(deniedDiscard,[{kind:'confirm',text:'放弃尚未保存的修改？'}]);
+  await expect(thoughtEditor).toBeVisible();
+  await expect(titleInput).toHaveValue('Synthetic thought '+width);
+  await expect(bodyInput).toHaveValue('Synthetic draft from the overview');
+  assert.ok((await browserDrafts()).some(draft=>draft.fields.title==='Synthetic thought '+width&&draft.fields.text==='Synthetic draft from the overview'));
+  assert.equal(thoughtWrites,0);
   if(width===1365){
-   page.once('dialog', dialog=>dialog.dismiss());
-   await page.keyboard.press('Escape');
-   await expect(bodyInput).toHaveValue('Synthetic draft from the overview');
    mode='wrong-space';
    const beforeTopic=topicReads;
    await thoughtEditor.getByRole('button',{name:'重新核对标签'}).click();
@@ -488,6 +646,40 @@ test('owner overview shows daily snippets without loading requirements, and Sett
 
  await addThought.click();
  await expect(thoughtEditor).toBeVisible();
+ await bodyInput.fill('只在明确确认后才丢弃的合成草稿');
+ const beforeDiscard=await browserDrafts();
+ const discarded=beforeDiscard.find(draft=>draft.fields.text==='只在明确确认后才丢弃的合成草稿');
+ assert.ok(discarded);
+ const acceptedDiscard:{kind:string;text:string}[]=[];
+ page.once('dialog',dialog=>{
+  acceptedDiscard.push({kind:dialog.type(),text:dialog.message()});
+  return dialog.accept();
+ });
+ await bodyInput.press('Escape');
+ assert.deepEqual(acceptedDiscard,[{kind:'confirm',text:'放弃尚未保存的修改？'}]);
+ await expect(thoughtEditor).toHaveCount(0);
+ await expect(addThought).toBeFocused();
+ assert.deepEqual(await browserDrafts(),beforeDiscard.filter(draft=>draft.id!==discarded.id));
+ assert.equal(thoughtWrites,3);
+ await addThought.click();
+ await expect(bodyInput).toHaveValue('');
+
+ await bodyInput.fill('将被较新版本取代的草稿');
+ const updated=await page.evaluate(key=>{
+  const drafts=JSON.parse(sessionStorage.getItem(key)!) as {id:string;revision:number;fields:{text:string}}[];
+  const original=drafts.find(draft=>draft.fields.text==='将被较新版本取代的草稿')!;
+  original.revision++;
+  original.fields.text='另一方保留的较新草稿';
+  sessionStorage.setItem(key,JSON.stringify(drafts));
+  return original;
+ },composerKey);
+ page.once('dialog',dialog=>dialog.accept());
+ await bodyInput.press('Escape');
+ await expect(thoughtEditor).toHaveCount(0);
+ assert.deepEqual((await browserDrafts()).find(draft=>draft.id===updated.id),updated);
+ assert.equal(thoughtWrites,3);
+ await addThought.click();
+ await expect(bodyInput).toHaveValue('');
  const recentMemosRecheck=Promise.withResolvers<void>();
  recentMemosGate=recentMemosRecheck.promise;
  try{
@@ -505,4 +697,4 @@ test('owner overview shows daily snippets without loading requirements, and Sett
  await page.reload({waitUntil:'domcontentloaded'});
  await expect(thoughts.getByRole('link',{name:'Synthetic thought 390',exact:true})).toBeVisible();
  await expect(addThought).toHaveCount(0);
-});
+}

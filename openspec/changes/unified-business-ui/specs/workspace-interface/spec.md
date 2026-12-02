@@ -63,6 +63,19 @@ The system SHALL keep the primary Todo views focused on tasks, provide separate 
 - **AND** the project preview and count include only projects whose stage is active
 - **AND** partial or unknown coverage does not claim complete totals
 
+#### Scenario: Open a schedule original from Overview
+
+- **WHEN** the owner activates an upcoming schedule title in Overview
+- **THEN** the authorized calendar editor opens the exact record, including when another record is scheduled for the same date
+- **AND** the calendar uses current permissions, clears private content when access is lost, and offers an in-place retry for a temporary detail failure
+- **AND** returning from the editor preserves the existing draft and pending-save guards, and restores focus to the original item or the schedule link if the item is gone
+
+#### Scenario: Keep a thought while closing its Overview editor
+
+- **WHEN** the owner closes the Overview thought popup with unsaved edits
+- **THEN** declining to discard keeps the editor and draft open
+- **AND** explicitly discarding removes only that local draft revision for the same owner and space, while newer drafts and unresolved save commands remain recoverable
+
 ### Requirement: Header appearance control
 The system SHALL expose one keyboard-operable and touch-accessible icon button in the shared Header that switches between light and dark. It SHALL reflect the effective appearance and identify its next action. The initial preference SHALL follow the operating system.
 

@@ -49,7 +49,7 @@ import type {PersonalType} from './config';
 import {journalRoutineTemplate,readJournalRoutine} from '../personal-journal/routine';
 import {memoTopicNames} from '../personal-journal/memo-topics';
 import {forgetConfirmedJournalDraft,isJournalDraftCommandKey,journalDraftCommandKey,listJournalDrafts,retainJournalDraft,
- type JournalComposerDraft} from '../personal-journal/composer-drafts';
+ forgetJournalDraft,type JournalComposerDraft} from '../personal-journal/composer-drafts';
 const recordLabels={todo:'待办',journal:'日记',project:'项目',domain:'领域',topic:'主题',calendar:'日程',health:'健康',person:'人物',media:'书影音',career:'职业记录',portfolio:'账户资产投资',cooking:'做饭',article:'文章'};
 const zone=()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';}catch{return'UTC';}};
 const emptyLinks=()=>({project:null,domain:null,topics:[],people:[]});
@@ -241,11 +241,12 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   setHistory([]);
   setNotice('');
  }
- function leave(allowRefresh=false){
+ function leave(allowRefresh=false,discard=false){
   const draft=currentDraft();
   const allowed=(!busyRef.current||allowRefresh&&refreshing.current)&&!['saving','uncertain'].includes(session.current?.getSnapshot().phase??'')&&
-   (!draft||JSON.stringify(draft.fields)===draft.initial||!!(draft.localDraftRevision&&!draft.localDraftRetentionFailed)||
-    !!(draft.localDraftId&&retainLocalDraft(draft))||window.confirm('放弃尚未保存的修改？'));
+   (!draft||JSON.stringify(draft.fields)===draft.initial||
+    !discard&&(!!(draft.localDraftRevision&&!draft.localDraftRetentionFailed)||!!(draft.localDraftId&&retainLocalDraft(draft)))||
+    window.confirm('放弃尚未保存的修改？'));
   if(allowed&&type==='journal')resetJournalAutosave();
   return allowed;
  }
@@ -467,9 +468,17 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
     if(healthDetail.current?.bodySection)editorRef.current=null;
     return;
    }
-  }else if(!leave())return;
+  }else if(!leave(false,!!thoughtPopup))return;
   if(type==='health')editorRef.current=null;
-  if(thoughtPopup){discardJournalDraft();thoughtPopup.onDismiss();return;}
+  if(thoughtPopup){
+   const draft=currentDraft(),binding=current.current;
+   if(draft?.localDraftId&&draft.localDraftRevision&&binding&&keyOf(binding)===thoughtPopup.scope&&
+     JSON.stringify(draft.fields)!==draft.initial){
+    try{forgetJournalDraft(window.sessionStorage,binding,{id:draft.localDraftId,revision:draft.localDraftRevision});}
+    catch{setLocalDraftError('暂时无法丢弃草稿。请保留本页再试。');return;}
+   }
+   discardJournalDraft();thoughtPopup.onDismiss();return;
+  }
   if(editorRef.current?.localDraftId&&current.current)updateLocalDrafts(current.current);
   setEditor(null);
  }

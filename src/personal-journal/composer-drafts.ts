@@ -51,10 +51,14 @@ export function journalDraftCommandKey(draft:Pick<JournalComposerDraft,'id'|'rev
 }
 export const isJournalDraftCommandKey=(key:string)=>draftCommandPattern.test(key);
 
+export function forgetJournalDraft(storage:DraftStorage,binding:PersonalBinding,identity:Pick<JournalComposerDraft,'id'|'revision'>){
+ const drafts=listJournalDrafts(storage,binding);
+ const retained=drafts.filter(draft=>draft.id!==identity.id||draft.revision!==identity.revision);
+ if(drafts.length!==retained.length)storage.setItem(storageKey(binding),JSON.stringify(retained));
+}
+
 export function forgetConfirmedJournalDraft(storage:DraftStorage,binding:PersonalBinding,commandKey:string){
  const matched=draftCommandPattern.exec(commandKey);
  if(!matched)return;
- const drafts=listJournalDrafts(storage,binding);
- const retained=drafts.filter(draft=>draft.id!==matched[1]||String(draft.revision)!==matched[2]);
- if(drafts.length!==retained.length)storage.setItem(storageKey(binding),JSON.stringify(retained));
+ forgetJournalDraft(storage,binding,{id:matched[1],revision:Number(matched[2])});
 }
