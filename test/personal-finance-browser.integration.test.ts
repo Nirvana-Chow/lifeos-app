@@ -289,7 +289,7 @@ test('OPT-IN personal finance real Chrome flow in the established shell, mobile/
  }
  const anonymous=await browser.newPage();
  await anonymous.goto(origin+'/personal/finance');
- await expect(anonymous).toHaveURL(origin+'/login');
+ await expect(anonymous).toHaveURL(origin+'/login?return_to=%2Fpersonal%2Ffinance');
  await expect(anonymous.locator('.lo-shell')).toHaveCount(0);
  await anonymous.close();
  assert.ok(!/Failed to compile|Module not found/.test(getLog()),'fixture compiled actual UI');

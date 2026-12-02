@@ -243,7 +243,7 @@ test('OPT-IN owner task and finance routes share navigation without bypassing dr
  }
  const anonymous=await browser.newPage();
  await anonymous.goto(origin+financePath);
- await expect(anonymous).toHaveURL(origin+'/login');
+ await expect(anonymous).toHaveURL(origin+'/login?return_to=%2Fpersonal%2Ffinance');
  await expect(anonymous.locator('.lo-shell')).toHaveCount(0);
  await anonymous.close();
 });

@@ -192,7 +192,7 @@ async function fixture(root:string,managedCallback=false,moduleNavigation=false,
   symlink(join(source,'node_modules'),join(root,'node_modules')),
   symlink(join(source,'components'),join(root,'components')),
  ]);
- await writeFile(join(root,'src/platform/runtime.ts'),'export const readPlatformMfaState=async()=>({kind:"ready"}); export const readPlatformPagePrincipal=async(headers?:Headers)=>headers?.has("x-fixture-denied")?null:({userId:"synthetic-owner"}); export const readPlatformPasswordCapability=async()=>true; export const readPlatformLoginCapability=async()=>('+JSON.stringify(sessionRecovery?{mode:'personal',enabled:true,sessionDuration:true,ownerAlias:'owner'}:{sessionDuration:false})+');\n');
+ await writeFile(join(root,'src/platform/runtime.ts'),'export const readPlatformMfaState=async()=>({kind:"ready"}); export const readPlatformPagePrincipal=async(headers?:Headers)=>headers?.has("x-fixture-denied")?null:({userId:"synthetic-owner"}); export const readPlatformPasswordCapability=async()=>true; export const readPlatformRecipeSelectionCapability=async()=>false; export const readPlatformLoginCapability=async()=>('+JSON.stringify(sessionRecovery?{mode:'personal',enabled:true,sessionDuration:true,ownerAlias:'owner'}:{sessionDuration:false})+');\n');
  if(sessionRecovery)await writeFile(join(root,'src/business-mcp-oauth/page-state.ts'),'export const readOAuthPageState=async()=>null;');
  if(moduleNavigation)await Promise.all(['journal','schedule','media','cooking','portfolio','career','resume','[...section]'].map(name=>
   cp(join(source,'app/personal',name),join(root,'app/personal',name),{recursive:true})));
@@ -388,13 +388,16 @@ test('OPT-IN desktop modules and both Settings entry points follow the existing 
   await page.goto(origin+'/personal');await expect(modules.getByRole('button')).toHaveText(expected.map(([name])=>name));
   await page.screenshot({path:join(folder,'navigation-desktop-synthetic.png'),animations:'disabled'});
  }
- for(const path of ['/personal/finance','/personal/portfolio']){
+ for(const [path,loginTarget] of [
+  ['/personal/finance','/login?return_to=%2Fpersonal%2Ffinance'],
+  ['/personal/portfolio','/login'],
+ ] as const){
   const allowed=await fetch(origin+path,{redirect:'manual',signal:AbortSignal.timeout(45_000)});
   assert.equal(allowed.status,200);
   await allowed.text();
   const denied=await fetch(origin+path,{headers:{'x-fixture-denied':'1'},redirect:'manual',signal:AbortSignal.timeout(45_000)});
   assert.equal(denied.status,307);
-  assert.equal(denied.headers.get('location'),'/login');
+  assert.equal(denied.headers.get('location'),loginTarget);
  }
  financeEnabled=false;
  await page.goto(origin+'/personal');

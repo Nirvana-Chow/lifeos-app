@@ -21,3 +21,11 @@ export function fixtureWireResponse(bytes:Uint8Array,rawHeaders:readonly string[
  const headers=new Headers();for(let i=0;i<rawHeaders.length;i+=2)headers.append(rawHeaders[i],rawHeaders[i+1]);
  return new Response(Uint8Array.from(bytes),{status,headers});
 }
+
+// Next may send a direct HTTP redirect or its own streamed HTML refresh marker.
+export function fixtureLoginRedirect(response:{status:number;location:string;body:string},target='/login'):boolean{
+ if([302,303,307,308].includes(response.status))return response.location===target;
+ if(response.status!==200)return false;
+ const marker=response.body.match(/<meta\b(?=[^>]*\s+id=["']__next-page-redirect["'])(?=[^>]*\s+http-equiv=["']refresh["'])(?=[^>]*\s+content=["'][01];url=([^"']+)["'])[^>]*>/i);
+ return marker?.[1]===target;
+}
