@@ -12,7 +12,10 @@ import {readJournalRoutine} from './routine';
 import {personRecordHref,personRecordId,readLinkedPerson} from '../personal-people/journal-links';
 import s from './history.module.css';
 
-export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{onBeforeOpen?:()=>boolean;renderEditor?:(onSaved:()=>void,journalDay?:string)=>ReactNode;activityLink?:ReactNode}){
+export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,renderEditor,activityLink}:{
+ recordLink:string|null;onRecordLinkClose:()=>void;onBeforeOpen?:()=>boolean;
+ renderEditor?:(onSaved:()=>void,journalDay?:string)=>ReactNode;activityLink?:ReactNode;
+}){
  const verified=useOwnerPageVerification(),hasPrivacyBoundary=verified!==null;
  const [snapshot,setSnapshot]=useState<Awaited<ReturnType<typeof readJournalHistory>>|null>(null),[detail,setDetail]=useState<JournalOriginal|null>(null),[busy,setBusy]=useState(true),[error,setError]=useState('');
  const [period,setPeriod]=useState<JournalPeriod|null>(null);
@@ -27,6 +30,7 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
  const [returnPerson,setReturnPerson]=useState<{detail:JournalOriginal;id:string}|null>(null);
  const generation=useRef(0),guard=useRef(onBeforeOpen),originalHeading=useRef<HTMLHeadingElement>(null);guard.current=onBeforeOpen;
  const originalTrigger=useRef<HTMLAnchorElement|null>(null),returnFocus=useRef<HTMLElement|null>(null);
+ const requestedRecord=useRef(recordLink);
  const memosHeading=useRef<HTMLHeadingElement>(null),journalHeading=useRef<HTMLHeadingElement>(null);
  useEffect(()=>{
   if(detail){originalHeading.current?.focus();return;}
@@ -58,7 +62,7 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
   const token=++generation.current;setBusy(true);setError('');setSnapshot(null);setDetail(null);setPeriodDate(null);
   try{
    const result=await readJournalHistory(fetch,{includeSimilarDays:true});
-   const id=new URLSearchParams(window.location.search).get('record');
+   const id=requestedRecord.current;
    const reference=id?result.history.rows.find(row=>row.id===id):null;
    if(id&&!reference){
     if(token!==generation.current)return;
@@ -83,6 +87,11 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
   document.addEventListener('visibilitychange',visibility);window.addEventListener('pagehide',hide);
   return()=>{hide();document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pagehide',hide);};
  },[load,hide,hasPrivacyBoundary]);
+ useEffect(()=>{
+  if(requestedRecord.current===recordLink)return;
+  requestedRecord.current=recordLink;
+  if(verified!==false)void load();
+ },[load,recordLink,verified]);
  useEffect(()=>{if(verified===false)hide();else void load();},[verified,hide,load]);
  const verifySimilarDayTopics=useCallback(async(signal:AbortSignal)=>{
   if(!snapshot)return;
@@ -172,11 +181,8 @@ export function JournalHistoryPanel({onBeforeOpen,renderEditor,activityLink}:{on
   returnFocus.current=trigger?.isConnected&&trigger.getClientRects().length
    ?trigger:memoDetail?memosHeading.current:journalHeading.current;
   originalTrigger.current=null;
-  const url=new URL(window.location.href);
-  if(url.searchParams.has('record')){
-   url.searchParams.delete('record');
-   window.history.replaceState(window.history.state,'',url.pathname+url.search+url.hash);
-  }
+  requestedRecord.current=null;
+  onRecordLinkClose();
   setDetail(null);setReturnPerson(null);setBusy(false);
  }
  const original=detail&&<article className={s.original} aria-label={detailLabel}>
