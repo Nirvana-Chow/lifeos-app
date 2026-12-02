@@ -38,7 +38,27 @@ export type CareerRequirementRow=Omit<CareerRequirement,'facts'>&{facts:CareerRe
 export function projectCareerRequirements(p:CareerPersonal,records:readonly CareerRecord[]):CareerRequirementRow[]{
  return p.careerKind==='opportunity'?p.requirements.map(r=>({...r,...resolveFacts(r.facts,records)})):[];
 }
+
+function formatResumeFact({fields}:CareerRecord):string {
+ const {personal:fact}=fields;
+ if(!('highlights' in fact))return '';
+ const details=[fact.organization];
+ if(fact.careerKind==='achievement')details.push(fact.achievedOn);
+ else {
+  if(fact.careerKind==='education')details.push(fact.qualification,fact.fieldOfStudy);
+  else details.push(fact.jobTitle);
+  const {startOn,endOn,status}=fact.period;
+  const end=status==='current'?'至今':endOn;
+  details.push(startOn?[startOn,end].filter(Boolean).join(' – '):endOn?`截至 ${endOn}`:end);
+ }
+ return [fields.title,details.filter(Boolean).join(' · '),fields.text,
+  ...fact.highlights.map(line=>`- ${line}`),
+ ].filter(Boolean).join('\n');
+}
+
 export function projectResumeFacts(selected:CareerRecord|null,records:readonly CareerRecord[]){
- return selected?.fields.personal.careerKind==='resume'?resolveFacts(selected.fields.personal.facts,records):{facts:[],unavailable:[]};
+ const result=selected?.fields.personal.careerKind==='resume'
+  ?resolveFacts(selected.fields.personal.facts,records):{facts:[],unavailable:[]};
+ return {...result,material:result.facts.map(formatResumeFact).join('\n\n')};
 }
 export function projectCareerBoard(records:readonly CareerRecord[]){return applicationStates.map(state=>({state,records:records.filter(r=>r.fields.personal.careerKind==='opportunity'&&r.fields.personal.applicationState===state)}));}

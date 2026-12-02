@@ -37,6 +37,26 @@ test('resume preview uses only explicitly pinned fact entries and reports change
  assert.equal(api().projectResumeFacts(resume,[{...employment,revision:3}]).unavailable.length,1);
  assert.equal(api().projectResumeFacts(null,[employment]).facts.length,0);
 });
+test('resume material follows pin order and copies only the exact saved, available facts',()=>{
+ const achievementPin={...pin,id:space,sourceId:space},stalePin={...pin,id:pin.sourceId};
+ const resume=record('resume',{facts:[achievementPin,stalePin,pin],targetRole:'内部目标岗位'});
+ const employment=record('employment',{
+  organization:'合成公司',jobTitle:'合成岗位',period:{startOn:'2020-03',endOn:null,status:'current'},
+ });
+ const achievement={...record('achievement',{
+  highlights:['项目成果一','项目成果二'],evidence:[{label:'内部证据',url:'https://example.invalid/private',reference:null}],
+ }),...achievementPin};
+ achievement.fields.title='合成项目';
+ achievement.fields.text='原记录第一行\n原记录第二行';
+ const stale={...record('education'),...stalePin,revision:3};
+ const result=api().projectResumeFacts(resume,[stale,employment,achievement,record('opportunity')]);
+ assert.deepEqual(result.unavailable,[stalePin]);
+ assert.equal(result.material,[
+  '合成项目','原记录第一行\n原记录第二行','- 项目成果一','- 项目成果二','',
+  '合成事实','合成公司 · 合成岗位 · 2020-03 – 至今','本人填写的原文',
+ ].join('\n'));
+ assert.equal(api().projectResumeFacts(resume,[stale]).material,'');
+});
 test('career board groups owner-entered states without claiming a saved job has been applied to',()=>{
  const records=[record('opportunity'),record('opportunity',{applicationState:'interview'}),record('education')];
  const result=api().projectCareerBoard(records);
