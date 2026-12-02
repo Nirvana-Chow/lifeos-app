@@ -249,10 +249,13 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
     {summary[summaryRange].length?<ul aria-label="需求清单">{summary[summaryRange].map(row=>{
      const item=row.requirement;
      const numberId=`${summaryId}-${item.id}`;
-     const {state,latest,action}=requirementRowProgress(row,summary.observedAt);
+     const {state,latest,action,updatedAt}=requirementRowProgress(row,summary.observedAt);
      return <li key={item.id}>
       <Button type="button" variant="ghost" aria-describedby={numberId} onClick={event=>open(item,event.currentTarget)}>{item.title}</Button>
-      <p className={styles.summaryRowState}><span id={numberId} className={styles.summaryRowId}>{item.id}</span><strong>{state}</strong></p>
+      <p className={styles.summaryRowState}>
+       <span id={numberId} className={styles.summaryRowId}>{item.id}</span><strong>{state}</strong>
+       {updatedAt&&<span>更新时间 <time dateTime={updatedAt} title="北京时间">{formatDeliveryTime(updatedAt)}</time></span>}
+      </p>
       {action&&<p className={styles.summaryRowEvidence}>{action.label}：{action.text}</p>}
       <p className={styles.summaryRowEvidence}>最近进展：
        {latest?.href?<a href={latest.href} target="_blank" rel="noreferrer">{latest.label}</a>:latest?.label??'暂无可核实的跟进'}
