@@ -52,14 +52,18 @@ test('OPT-IN journal history route preserves original links, closed semantics, p
   const unclassified=journalWithTopic(journalFixture(6,'2026-11-12','Synthetic unresolved classification'),topicFixture(7,'随手记'));
   const future=journalFixture(8,'2026-11-14','Synthetic future diary');
   const earlier=Array.from({length:20},(_,index)=>journalFixture(100+index,'2024-01-'+String(index+1).padStart(2,'0')));
-  let authorized=true,topicsAllowed=true,empty=false;const external:string[]=[],writes:string[]=[],errors:string[]=[],reads:string[]=[];
+  const undatedDiary=journalFixture(26,null,'Synthetic undated diary');
+  const sameDay=journalFixture(27,'2025-11-13','Synthetic different diary on same day');
+  const moreDiaries=Array.from({length:6},(_,index)=>journalFixture(200+index,'2024-01-'+String(index+1).padStart(2,'0')));
+  let authorized=true,topicsAllowed=true,empty=false,galleryFixtures=false,removedMonth=false;const external:string[]=[],writes:string[]=[],errors:string[]=[],reads:string[]=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.route('**/*',async route=>{
    const request=route.request(),url=new URL(request.url());if(url.origin!==origin){external.push(url.origin);return route.abort();}
    if(!url.pathname.startsWith('/api/'))return route.continue();if(request.method()!=='GET')writes.push(request.method());
    reads.push(url.pathname);
    if(!authorized)return route.fulfill({status:401,json:{error:{message:'Synthetic session ended'}}});
-   const items=empty?[]:[current,undated,other,unclassified,memo,future,...earlier];
+   const items=empty?[]:[...(removedMonth?[]:[current]),undated,other,unclassified,memo,future,...earlier,
+    ...(galleryFixtures?[undatedDiary,...(removedMonth?[]:[sameDay]),...moreDiaries]:[])];
    const values:Record<string,unknown>={
     '/api/platform/personal/status':{...journalStatus,allowedTypes:topicsAllowed?['journal','topic']:['journal'],writable:false},
     '/api/platform/personal/journal/snapshot':{scope:'full-current-snapshot',items,total:items.length,truncated:false,observedAt:'2026-11-12T16:00:00.000Z'},
@@ -67,6 +71,8 @@ test('OPT-IN journal history route preserves original links, closed semantics, p
     '/api/platform/personal/overview':{items:[]},
     ['/api/platform/personal/journal/'+current.id]:{entry:current},
     ['/api/platform/personal/journal/'+current.id+'/history']:{items:[current,original],scope:'bounded-record-history',truncated:false},
+    ['/api/platform/personal/journal/'+sameDay.id]:{entry:sameDay},
+    ['/api/platform/personal/journal/'+sameDay.id+'/history']:{items:[sameDay],scope:'bounded-record-history',truncated:false},
     ['/api/platform/personal/journal/'+other.id]:{entry:other},
     ['/api/platform/personal/journal/'+other.id+'/history']:{items:[other],scope:'bounded-record-history',truncated:false},
     ['/api/platform/personal/journal/'+memo.id]:{entry:memo},
@@ -210,6 +216,73 @@ test('OPT-IN journal history route preserves original links, closed semantics, p
   await expect(chronological.getByRole('link',{name:'Synthetic diary 1',exact:true})).toBeVisible();
   await calendarButton.click();
   await expect(calendar.getByLabel('资料周期')).toHaveValue('month');
+  galleryFixtures=true;
+  await day.getByRole('button',{name:'重新读取历史',exact:true}).click();
+  await expect(day.getByRole('button',{name:'重新读取历史',exact:true})).toBeEnabled();
+  await period.getByRole('button',{name:'年',exact:true}).click();
+  await date.fill('2025-11-13');
+  const galleryButton=browse.getByRole('button',{name:'画廊',exact:true});
+  const gallery=period.getByRole('region',{name:'日记画廊',exact:true});
+  const grid=gallery.getByRole('list',{name:'日记卡片',exact:true});
+  const month=gallery.getByLabel('记录月份',{exact:true});
+  const galleryReads=reads.length;
+  if(width===390)await galleryButton.tap({timeout:2500});else await galleryButton.press('Enter',{timeout:2500});
+  await expect(galleryButton).toHaveAttribute('aria-pressed','true');
+  await expect(grid.getByRole('link')).toHaveCount(24);
+  await expect(gallery.getByRole('link',{name:/Synthetic diary (3|5|6|8)$/})).toHaveCount(0);
+  await expect(gallery.locator('img')).toHaveCount(0);
+  await expect(gallery.getByText('Synthetic different diary on same day',{exact:true})).toHaveCount(0);
+  assert.equal(await gallery.evaluate(element=>element.scrollWidth>element.clientWidth+1),false);
+  await gallery.getByRole('button',{name:'显示更多日记',exact:true}).click();
+  await expect(grid.getByRole('link')).toHaveCount(30);
+  await month.selectOption('undated');
+  await expect(grid.getByRole('link')).toHaveCount(1);
+  await expect(grid.getByRole('link',{name:/Synthetic diary 26/})).toBeVisible();
+  await expect(grid.locator('time')).toHaveCount(0);
+  await month.selectOption('2025-11');
+  await expect(grid.getByRole('link')).toHaveCount(2);
+  await calendarButton.click();
+  await expect(date).toHaveValue('2025-11-13');
+  await expect(calendar.getByLabel('资料周期')).toHaveValue('year');
+  await timelineButton.click();
+  await expect(timeline).toBeVisible();
+  await galleryButton.click();
+  await expect(month).toHaveValue('2025-11');
+  assert.equal(reads.length,galleryReads,'gallery, filters, local expansion and view switching make no API calls');
+  const firstCard=grid.getByRole('link',{name:/Synthetic diary 1/});
+  const otherCard=grid.getByRole('link',{name:/Synthetic diary 27/});
+  await expect(firstCard).toHaveAttribute('href','/personal/journal?record='+current.id);
+  await expect(otherCard).toHaveAttribute('href','/personal/journal?record='+sameDay.id);
+  await firstCard.press('Enter');
+  await expect(article.getByText('Synthetic corrected diary',{exact:true})).toBeVisible();
+  await article.getByRole('button',{name:'关闭原文',exact:true}).press('Enter');
+  await expect(firstCard).toBeFocused();
+  await otherCard.press('Enter');
+  await expect(article.getByText('Synthetic different diary on same day',{exact:true})).toBeVisible();
+  await expect(article.getByText('Synthetic corrected diary',{exact:true})).toHaveCount(0);
+  await article.getByRole('button',{name:'关闭原文',exact:true}).press('Enter');
+  await expect(otherCard).toBeFocused();
+  await expect(month).toHaveValue('2025-11');
+  await expect(page).toHaveURL(originalLocation);
+
+  removedMonth=true;
+  await day.getByRole('button',{name:'重新读取历史',exact:true}).click();
+  await expect(gallery.getByRole('status')).toHaveText('当前筛选暂无日记。');
+  await expect(month).toHaveValue('2025-11');
+  empty=true;
+  await day.getByRole('button',{name:'重新读取历史',exact:true}).click();
+  await expect(gallery.getByRole('status')).toHaveText('当前没有已核对的日记。');
+  empty=false;removedMonth=false;
+  await day.getByRole('button',{name:'重新读取历史',exact:true}).click();
+  await expect(firstCard).toBeVisible();
+  authorized=false;await day.getByRole('button',{name:'重新读取历史',exact:true}).click();
+  await expect(day.getByRole('alert')).toHaveText('请登录后重新读取日记。');
+  await expect(gallery).toHaveCount(0);
+  await expect(firstCard).toHaveCount(0);
+  await expect(otherCard).toHaveCount(0);
+  authorized=true;
+  await day.getByRole('button',{name:'重新读取历史',exact:true}).click();
+  await expect(firstCard).toBeVisible();
   await timelineButton.click();
   authorized=false;await day.getByRole('button',{name:'重新读取历史',exact:true}).click();
   await expect(day.getByRole('alert')).toHaveText('请登录后重新读取日记。');
