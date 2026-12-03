@@ -19,7 +19,7 @@ function page(path:string,authenticated=true,backendAvailable=true){
   if(name.endsWith('/session-duration/guard'))return {OwnerPageReadUnavailable:()=>React.createElement('div',{'data-owner-unavailable':'true'})};
   if(name==='next/headers')return {headers:async()=>new Headers()};
   if(name==='next/navigation')return {redirect:(url:string)=>{throw Error('REDIRECT '+url);}};
-  if(name.endsWith('/runtime'))return {readPlatformPasswordCapability:async()=>false,readPlatformPagePrincipal:async()=>{if(!backendAvailable)throw Error('synthetic owner read failure');return authenticated?{ownerId:'synthetic-owner'}:null;}};
+  if(name.endsWith('/runtime'))return {readPlatformPasswordCapability:async()=>false,readPlatformLoginCapability:async()=>({}),readPlatformPagePrincipal:async()=>{if(!backendAvailable)throw Error('synthetic owner read failure');return authenticated?{ownerId:'synthetic-owner'}:null;}};
   if(name.endsWith('/live-workspace'))return {LivePersonalWorkspace:(props:Record<string,unknown>)=>React.createElement('div',{'data-page':props.initialPage,'data-modal':props.initialModal,'data-panel':props.initialSettingsPanel,'data-id':props.initialTaskId,'data-create':String(props.initialCreateTask??false)})};
   if(name.endsWith('/focused-workspace'))return {FocusedPersonalWorkspace:(props:{initialType:string;initialId?:string})=>React.createElement('div',{'data-focused':props.initialType,'data-id':props.initialId})};
   if(name.endsWith('/workspace'))return {PersonalWorkspace:()=>React.createElement('div',{'data-legacy':'true'})};

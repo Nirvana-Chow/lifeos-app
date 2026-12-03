@@ -99,8 +99,11 @@ const evidence = {
 };
 const compiledStep = 'Publish exact compiled Next output';
 const captureStep = 'Upload only named synthetic images and their finite manifest';
-const fullFixtureSteps = ['Build the exact public source image and read back its source proof', 'Verify compiled default-closed routes', compiledStep,
- 'Run scoped TLS recovery, permit, browser and journal scenarios', 'Verify exact scoped release cases and cleanup'];
+const buildSteps = ['Build the exact public source image and read back its source proof', 'Verify compiled default-closed routes', compiledStep];
+const fullFixtureSteps = ['Run scoped TLS recovery, permit, browser and journal scenarios', 'Verify exact scoped release cases and cleanup'];
+const imageSteps = ['Export immutable image bundle from the canonical Actions attempt', 'Publish exact immutable image bundle'];
+const imageCleanup = 'Clean exported image archive after artifact handoff';
+type AttemptEvent='push'|'workflow_dispatch';
 const skippedBrowserSteps = ['Verify additional UI cases actually ran', 'Verify finite synthetic capture manifest and PNGs', captureStep];
 const eligibilityName = 'Release eligibility';
 const gateStep = 'Verify exact attempt and all required qualification evidence';
@@ -116,7 +119,7 @@ function identityString(id:Identity) {
 }
 function jobResults(full:boolean): Record<JobId,'success'|'skipped'> {
  return {policy:'success',checks:'success',platform:full?'success':'skipped',
-  'recovery-pg':full?'success':'skipped',rendered:full?'success':'skipped'};
+  'recovery-pg':full?'success':'skipped',rendered:'success'};
 }
 const stillPending=(row:Row)=>row.conclusion===null&&['queued','in_progress','pending'].includes(row.status);
 function checkSteps(job:Row,names:string[],conclusion='success',allowIncomplete=false) {
@@ -147,7 +150,7 @@ function attemptJobs(id:Identity,jobs:Row) {
  return map;
 }
 type IncompleteEvidence='REQUIRED_JOB_UNCONFIRMED'|'NAMED_STEP_EVIDENCE_UNCONFIRMED';
-function checkProducers(jobs:Map<string,Row>,full:boolean,observation?:{audit:boolean}) {
+function checkProducers(jobs:Map<string,Row>,full:boolean,observation?:{audit:boolean},event:AttemptEvent='push') {
  const expected=jobResults(full);
  let incomplete:IncompleteEvidence|null=null;
  for(const [jobId,descriptor] of Object.entries(evidence)) {
@@ -159,7 +162,8 @@ function checkProducers(jobs:Map<string,Row>,full:boolean,observation?:{audit:bo
   else confirmed(job?.status==='completed'&&job.conclusion===result,'REQUIRED_JOB_UNCONFIRMED');
   if(!job||result!=='success')continue;
   const required:[string[],string][]=[[descriptor.steps,'success']];
-  if(jobId==='rendered')required.push([fullFixtureSteps,'success'],[skippedBrowserSteps,'skipped']);
+  if(jobId==='rendered')required.push([buildSteps,'success'],[fullFixtureSteps,full?'success':'skipped'],
+   [skippedBrowserSteps,'skipped'],[imageSteps,event==='push'?'success':'skipped'],[[imageCleanup],'success']);
   if(jobId==='policy'&&observation)required.push([['Locked dependency security audit'],observation.audit?'success':'skipped']);
   for(const [names,conclusion] of required){
    if(!checkSteps(job,names,conclusion,!!observation))incomplete??='NAMED_STEP_EVIDENCE_UNCONFIRMED';
@@ -172,27 +176,32 @@ async function verifiedArtifact(apiRead:typeof api,artifactId:unknown,name:strin
  confirmed(typeof artifactId==='string'&&positive(Number(artifactId))&&String(Number(artifactId))===artifactId,'NAMED_ARTIFACT_UNCONFIRMED');
  const artifact=await apiRead('/actions/artifacts/'+artifactId);
  confirmed(artifact.id===Number(artifactId)&&artifact.name===name&&artifact.expired===false&&
-  positive(artifact.size_in_bytes)&&typeof artifact.digest==='string'&&artifact.digest.startsWith('sha256:')&&
+  positive(artifact.size_in_bytes)&&typeof artifact.digest==='string'&&artifact.digest.length===71&&artifact.digest.startsWith('sha256:')&&
   hashPattern.test(artifact.digest.slice(7))&&artifact.workflow_run?.id===id.runId&&artifact.workflow_run.head_sha===id.sha&&artifact.workflow_run.head_branch==='main'&&
   artifact.workflow_run.repository_id===repositoryId&&artifact.workflow_run.head_repository_id===repositoryId,'NAMED_ARTIFACT_UNCONFIRMED');
 }
 
-export async function verifyAttempt(id:Identity,needs:Row,apiRead:typeof api,wait:(milliseconds:number)=>Promise<unknown>=delay) {
+// Event is trusted workflow context supplied only after main/source/scope guards, never artifact data.
+export async function verifyAttempt(id:Identity,needs:Row,apiRead:typeof api,wait:(milliseconds:number)=>Promise<unknown>=delay,event:AttemptEvent='push') {
  confirmed(typeof id.sha==='string'&&shaPattern.test(id.sha)&&positive(id.runId)&&positive(id.attempt),'ATTEMPT_IDENTITY_UNCONFIRMED');
  const outputs=needs.policy?.outputs;
  confirmed(outputs?.identity===identityString(id)&&
   (outputs.profile==='full'||outputs.profile==='routine'),'POLICY_EVIDENCE_UNCONFIRMED');
  const full=outputs.profile==='full';
+ confirmed(event==='push'||event==='workflow_dispatch','ATTEMPT_EVENT_UNCONFIRMED');
+ confirmed(event!=='workflow_dispatch'||full,'POLICY_EVIDENCE_UNCONFIRMED');
  const expected=jobResults(full);
  confirmed(outputs.audit==='true'||outputs.audit==='false','POLICY_EVIDENCE_UNCONFIRMED');
  confirmed(Object.keys(needs).length===Object.keys(expected).length&&
   Object.entries(expected).every(([name,result])=>needs[name]?.result===result),'DAG_SCOPE_UNCONFIRMED');
 
  const rendered=needs.rendered.outputs??{};
- if(full) {
-  confirmed(rendered.identity===identityString(id)&&typeof rendered['build-id']==='string'&&
-   /^[A-Za-z0-9_-]{1,100}$/.test(rendered['build-id']),'BUILD_EVIDENCE_UNCONFIRMED');
- } else confirmed(!rendered.identity&&!rendered['build-id']&&!rendered['compiled-id'],'UNEXPECTED_COMPILED_EVIDENCE');
+ confirmed(rendered.identity===identityString(id)&&typeof rendered['build-id']==='string'&&
+  rendered['build-id'].length>=1&&rendered['build-id'].length<=100&&!/[^A-Za-z0-9_-]/.test(rendered['build-id']),'BUILD_EVIDENCE_UNCONFIRMED');
+ confirmed(typeof rendered['image-id']==='string'&&rendered['image-id'].length===71&&/^sha256:[0-9a-f]{64}$/.test(rendered['image-id']),'IMAGE_EVIDENCE_UNCONFIRMED');
+ if(event==='push')confirmed(typeof rendered['manifest-sha256']==='string'&&rendered['manifest-sha256'].length===64&&hashPattern.test(rendered['manifest-sha256'])&&
+  rendered['image-artifact-id']!==rendered['compiled-id'],'IMAGE_EVIDENCE_UNCONFIRMED');
+ else confirmed(['image-artifact-id','manifest-sha256'].every(key=>rendered[key]===undefined||rendered[key]===''),'UNEXPECTED_IMAGE_EVIDENCE');
  confirmed(!rendered['capture-id'],'UNEXPECTED_VISUAL_EVIDENCE');
 
  const allowed=new Set([eligibilityName,...Object.values(evidence).map(job=>job.name)]);
@@ -205,10 +214,11 @@ export async function verifyAttempt(id:Identity,needs:Row,apiRead:typeof api,wai
    observedNames.set(name,job.id);
    observedIds.set(job.id,name);
   }
-  return checkProducers(jobs,full,{audit:outputs.audit==='true'});
+  return checkProducers(jobs,full,{audit:outputs.audit==='true'},event);
  };
  let incomplete=await observe();
- if(full)await verifiedArtifact(apiRead,rendered['compiled-id'],'lifeos-compiled-'+identityString(id).replaceAll(':','-'),id);
+ await verifiedArtifact(apiRead,rendered['compiled-id'],'lifeos-compiled-'+identityString(id).replaceAll(':','-'),id);
+ if(event==='push')await verifiedArtifact(apiRead,rendered['image-artifact-id'],'lifeos-ci-image-v2-'+identityString(id).replaceAll(':','-'),id);
  // GitHub can report a completed job before all of its named steps are available.
  // Re-observe incomplete evidence only. A contradictory result is terminal.
  for(const milliseconds of [1000,2000,4000,8000,15000,30000,30000]) {
@@ -299,7 +309,7 @@ async function main() {
   outputDecision(decision);
   appendFileSync(process.env.GITHUB_OUTPUT!,`audit=${dependencyAuditRequired(decision,event)}\nidentity=${identityString(id)}\n`);
  } else if(process.argv[2]==='--verify') {
-  const result=await verifyAttempt(id,JSON.parse(process.env.CI_NEEDS!),api);
+  const result=await verifyAttempt(id,JSON.parse(process.env.CI_NEEDS!),api,delay,event as AttemptEvent);
   console.log(JSON.stringify(result));
  } else throw Error('MODE_REQUIRED');
 }

@@ -1,4 +1,5 @@
 import{betterAuth,type BetterAuthOptions}from'better-auth';import{twoFactor}from'better-auth/plugins/two-factor';import type{PlatformConfig}from'./config.ts';import type{Principal}from'./contracts.ts';import{PlatformError}from'./domain.ts';import{assertLocalRequest,readJSONBody}from'./request-boundary.ts';
+import {isOwnerLoginAlias} from './deployment-profile.ts';
 import {sessionDurationFields,freshAuthentication,parseSessionDuration} from '../session-duration/policy.ts';
 import {sessionDurationPlugin,sessionDurationPluginId,creationSessionDuration} from '../session-duration/native.ts';
 import {businessOAuthPlugins} from '../business-mcp-oauth/provider.ts';import type {BusinessOAuthConfig} from '../business-mcp-oauth/boundary.ts';
@@ -58,7 +59,7 @@ export async function readOwnerPrincipal(auth:PlatformAuth,config:PlatformConfig
  if(auth.options?.plugins?.some(plugin=>plugin.id==='two-factor')){const state=await readOwnerMfaState(auth,config,headers);return state.kind==='ready'?state.principal:null;}
  try{const session=await auth.api.getSession({headers});if(!session||session.user.id!==config.ownerId||session.user.email.toLowerCase()!==config.ownerEmail.toLowerCase())return null;return{userId:session.user.id,email:session.user.email};}catch{return null;}
 }
-type AuthGuards={sessionDuration?:boolean;assertWrite?:()=>Promise<void>;ownerLoginAlias?:'owner';requireMfa?:boolean;readMfaState?:(headers:Headers)=>Promise<OwnerMfaState>;withOwnerLock?:<T>(run:()=>Promise<T>)=>Promise<T>;trustedDeviceCookieNames?:string[];sessionCookieNames?:string[];twoFactorCookieNames?:string[]};
+type AuthGuards={sessionDuration?:boolean;assertWrite?:()=>Promise<void>;ownerLoginAlias?:string;requireMfa?:boolean;readMfaState?:(headers:Headers)=>Promise<OwnerMfaState>;withOwnerLock?:<T>(run:()=>Promise<T>)=>Promise<T>;trustedDeviceCookieNames?:string[];sessionCookieNames?:string[];twoFactorCookieNames?:string[]};
 export async function authRequest(request:Request,config:PlatformConfig,handler:(request:Request)=>Promise<Response>,guards:AuthGuards={}):Promise<Response>{
  const privateHeaders={'Cache-Control':'private, no-store','Vary':'Cookie','X-Content-Type-Options':'nosniff'};
  const json=(status:number,code:string,message:string)=>Response.json({error:{code,message}},{status,headers:privateHeaders});
@@ -83,7 +84,7 @@ export async function authRequest(request:Request,config:PlatformConfig,handler:
    const data=input as Record<string,unknown>,enable=path.endsWith('/enable'),allowed=enable?['password','method']:['code','trustDevice',...(guards.sessionDuration?['sessionDuration']:[])];
    if(Object.keys(data).some(key=>!allowed.includes(key))||(enable?(typeof data.password!=='string'||(data.method!==undefined&&data.method!=='totp')):(typeof data.code!=='string'||(data.trustDevice!==undefined&&data.trustDevice!==false))))return json(400,'INVALID_REQUEST','身份请求无效。');
   }
-  if(method==='POST'&&path==='/api/platform/auth/sign-in/email'&&guards.ownerLoginAlias==='owner'){if(!input||typeof input!=='object'||Array.isArray(input))return json(400,'INVALID_REQUEST','登录请求无效。');const data=input as Record<string,unknown>;if(data.email!=='owner'&&data.email!==config.ownerEmail)return json(401,'INVALID_CREDENTIALS','登录未通过，请核对账号和密码。');input={...data,email:config.ownerEmail};}
+  if(method==='POST'&&path==='/api/platform/auth/sign-in/email'&&guards.ownerLoginAlias!==undefined){if(!isOwnerLoginAlias(guards.ownerLoginAlias))return json(503,'AUTH_UNAVAILABLE','身份服务暂不可用。');if(!input||typeof input!=='object'||Array.isArray(input))return json(400,'INVALID_REQUEST','登录请求无效。');const data=input as Record<string,unknown>;if(data.email!==guards.ownerLoginAlias&&data.email!==config.ownerEmail)return json(401,'INVALID_CREDENTIALS','登录未通过，请核对账号和密码。');input={...data,email:config.ownerEmail};}
   headers.delete('content-length');const body=method==='POST'?JSON.stringify(input):undefined;
   const run=async()=>{
    if(mfa&&isRefresh&&(await guards.readMfaState!(headers)).kind!=='ready')return json(401,'MFA_STATE_DENIED','请重新登录后完成身份验证。');

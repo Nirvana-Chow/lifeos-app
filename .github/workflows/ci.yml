@@ -73,6 +73,11 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git ls-files '*lock.json' '*lock.yaml' '*lock.yml' yarn.lock npm-shrinkwrap.json | wc -l)" -eq 1
+      - name: Verify immutable image bundle contract (no Docker or production access)
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 test/ci-image-bundle.test.py -v
+          PYTHONDONTWRITEBYTECODE=1 python3 test/ci-image-transport.test.py
+          PYTHONDONTWRITEBYTECODE=1 python3 test/ci-image-actions.test.py -v
       - name: Node with lock-bound npm download cache
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -547,13 +552,15 @@ jobs:
   rendered:
     name: Exact package and isolated TLS/browser qualification
     needs: policy
-    if: needs.policy.outputs.profile == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
       identity: ${{ steps.image-proof.outputs.identity }}
       build-id: ${{ steps.image-proof.outputs.build-id }}
       compiled-id: ${{ steps.compiled.outputs.artifact-id }}
+      image-id: ${{ steps.image-proof.outputs.image-id }}
+      image-artifact-id: ${{ steps.ci-image.outputs.artifact-id }}
+      manifest-sha256: ${{ steps.image-bundle.outputs.manifest-sha256 }}
     services:
       rendered-postgres:
         # Only full TLS fixtures use this disposable database.
@@ -584,12 +591,11 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Build the exact public source image and read back its source proof
-        if: needs.policy.outputs.profile == 'full'
         id: image-proof
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          docker build --pull --build-arg SOURCE_COMMIT="$SOURCE_SHA" --file Dockerfile.platform-review --tag "lifeos-synthetic:$SOURCE_SHA" .
+          docker build --platform linux/amd64 --pull --build-arg SOURCE_COMMIT="$SOURCE_SHA" --file Dockerfile.platform-review --tag "lifeos-synthetic:$SOURCE_SHA" .
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "lifeos-synthetic:$SOURCE_SHA")" = "$SOURCE_SHA"
           test "$(docker image inspect --format '{{.Config.User}}' "lifeos-synthetic:$SOURCE_SHA")" = node
           image_id="$(docker image inspect --format '{{.Id}}' "lifeos-synthetic:$SOURCE_SHA")"
@@ -609,12 +615,13 @@ jobs:
           [[ "$build_id" =~ ^[A-Za-z0-9_-]{1,100}$ ]]
           printf 'identity=%s:%s:%s\nbuild-id=%s\n' "$SOURCE_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$build_id" >> "$GITHUB_OUTPUT"
           printf 'CI_IMAGE_ID=%s\n' "$image_id" >> "$GITHUB_ENV"
+          printf 'image-id=%s\n' "$image_id" >> "$GITHUB_OUTPUT"
       - name: Verify compiled default-closed routes
-        if: needs.policy.outputs.profile == 'full'
-        run: docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --env LIFEOS_PLATFORM_CANDIDATE=0 --entrypoint node "$CI_IMAGE_ID" scripts/check-built-platform.mjs
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --env LIFEOS_PLATFORM_CANDIDATE=0 --entrypoint node "$CI_IMAGE_ID" scripts/check-built-platform.mjs
+          docker run --rm --network none --read-only --tmpfs /tmp --pids-limit 96 --memory 768m --cpus 1 --cap-drop ALL --security-opt no-new-privileges --env LIFEOS_PLATFORM_CANDIDATE=0 --entrypoint node "$CI_IMAGE_ID" scripts/check-built-deployment-profile.mjs
       - name: Publish exact compiled Next output
         id: compiled
-        if: needs.policy.outputs.profile == 'full'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lifeos-compiled-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -704,14 +711,58 @@ jobs:
           PY_GUARD
       # The pinned receiver requires these three historical rows to be skipped.
       - name: Verify additional UI cases actually ran
-        if: needs.policy.outputs.profile != 'full'
+        if: ${{ false }}
         run: exit 1
       - name: Verify finite synthetic capture manifest and PNGs
-        if: needs.policy.outputs.profile != 'full'
+        if: ${{ false }}
         run: exit 1
       - name: Upload only named synthetic images and their finite manifest
-        if: needs.policy.outputs.profile != 'full'
+        if: ${{ false }}
         run: exit 1
+      # A bundle is data, not authority: the protected receiver requires the completed run.
+      - name: Export immutable image bundle from the canonical Actions attempt
+        if: github.event_name == 'push'
+        id: image-bundle
+        run: |
+          set -euo pipefail
+          receipt="$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci_image_actions.py --source "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/lifeos-ci-image-$SOURCE_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --image-id "$CI_IMAGE_ID")"
+          [[ "$receipt" =~ ^CI_IMAGE_MANIFEST_SHA256=([0-9a-f]{64})$ ]]
+          printf 'manifest-sha256=%s\n' "${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+      - name: Publish exact immutable image bundle
+        if: github.event_name == 'push'
+        id: ci-image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lifeos-ci-image-v2-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/lifeos-ci-image-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}/manifest.json
+            ${{ runner.temp }}/lifeos-ci-image-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}/image.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Clean exported image archive after artifact handoff
+        if: always()
+        run: |
+          python3 - <<'PY_IMAGE_CLEANUP'
+          import os, re, stat
+          from pathlib import Path
+          sha,run,attempt=(os.environ[k] for k in ('SOURCE_SHA','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT'))
+          assert re.fullmatch('[0-9a-f]{40}',sha) and all(re.fullmatch('[1-9][0-9]*',v) for v in (run,attempt))
+          parent=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+          root=parent/f'lifeos-ci-image-{sha}-{run}-{attempt}'
+          assert root.parent == parent
+          if root.exists() or root.is_symlink():
+              info=root.lstat()
+              assert stat.S_ISDIR(info.st_mode) and info.st_uid==os.geteuid()
+              members=list(root.iterdir())
+              assert {p.name for p in members}<={'manifest.json','image.tar.gz'}
+              for member in members:
+                  info=member.lstat()
+                  assert stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_uid==os.geteuid()
+              for member in members: member.unlink()
+              root.rmdir()
+          assert not root.exists() and not root.is_symlink()
+          PY_IMAGE_CLEANUP
       - name: Confirm verification preserved the committed lock
         run: git diff --exit-code -- package.json package-lock.json
 

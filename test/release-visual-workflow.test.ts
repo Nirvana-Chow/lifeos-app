@@ -34,8 +34,10 @@ test('required security and data fixtures remain named and production CI never l
  for(const file of ['organization-key-network.integration.test.ts','organization-agent-postgres.integration.test.ts','classification-postgres.integration.test.ts','requirements-postgres.integration.test.ts','platform-postgres.integration.test.ts','platform-auth-postgres.integration.test.ts','ai-settings-postgres.integration.test.ts','calendar-candidate-postgres.integration.test.ts','agent-api-postgres.integration.test.ts','platform-network.integration.test.ts','platform-capture-network.integration.test.ts','owner-recovery-postgres.integration.test.ts','owner-mfa-postgres.integration.test.ts','agent-key-issuer-postgres.integration.test.ts','owner-recovery-https.integration.test.ts','owner-permit-https.integration.test.ts'])assert.ok(workflow.includes(file),file);
  assert.match(workflow,/name: lifeos-unified-full-green-v1/);
  assert.doesNotMatch(workflow,/vtable-baseline|0371234b6b472790a4b1bc78a5869a2251fda68e|LIFEOS_SYNTHETIC_GRID_ROWS/);
- for(const command of ['npm test','npm run typecheck','npm audit --audit-level=high','docker build --pull'])
+ for(const command of ['npm test','npm run typecheck','npm audit --audit-level=high','docker build --platform linux/amd64 --pull'])
   assert.equal(workflow.split(command).length-1,1,command);
+ assert.equal(workflow.split('docker build ').length-1,1,'one immutable image build');
+ assert.ok(workflow.indexOf('name: Verify exact scoped release cases and cleanup')<workflow.indexOf('name: Export immutable image bundle from the canonical Actions attempt'),'export only after full qualification');
  assert.doesNotMatch(workflow,/google-chrome|RUN_.*BROWSER_TESTS:|owner-journal-browser\.integration/);
  for(const scenario of ['recovery','permit'])
   assert.equal(workflow.split('run_scenario '+scenario+'\n').length-1,1,scenario);
