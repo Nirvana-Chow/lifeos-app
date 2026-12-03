@@ -104,6 +104,19 @@ export class PostgresPlatformRepository implements ClassificationRepository{
  async list(owner:string,kind:Kind):Promise<StoredEntry[]>{return this.scoped(owner,async c=>(await c.query(select+' WHERE r.owner_id=$1 AND r.kind=$2 ORDER BY r.created_at DESC,r.id',[owner,kind])).rows.map(decode));}
  async exportSnapshot(owner:string):Promise<{entries:StoredEntry[];history:StoredEntry[]}>{return this.scoped(owner,async client=>({entries:(await client.query(select+' WHERE r.owner_id=$1 ORDER BY r.id',[owner])).rows.map(decode),history:(await client.query('SELECT snapshot FROM lifeos_platform.platform_history WHERE owner_id=$1 ORDER BY record_id,revision',[owner])).rows.map(row=>row.snapshot as StoredEntry)}),true);}
  async history(owner:string,kind:Kind,id:string):Promise<StoredEntry[]>{return this.scoped(owner,async client=>(await client.query('SELECT h.snapshot FROM lifeos_platform.platform_history h JOIN lifeos_platform.platform_record r ON r.owner_id=h.owner_id AND r.id=h.record_id WHERE h.owner_id=$1 AND r.kind=$2 AND h.record_id=$3 ORDER BY h.revision DESC LIMIT 100',[owner,kind,id])).rows.map(row=>row.snapshot as StoredEntry));}
+ async readImportedJournalOriginal(owner:string,spaceId:string,id:string,sourceId:string):Promise<StoredEntry|null>{
+  return this.scoped(owner,async client=>{
+   const {rows}=await client.query(`
+    SELECT h.snapshot FROM lifeos_platform.platform_history h
+    JOIN lifeos_platform.platform_record r ON r.owner_id=h.owner_id AND r.id=h.record_id
+    JOIN lifeos_platform.platform_source s ON s.owner_id=r.owner_id AND s.id=r.source_id
+    WHERE h.owner_id=$1 AND h.record_id=$3 AND h.revision=1 AND r.kind='inbox' AND s.id=$4
+     AND s.original->>'spaceId'=$2 AND s.original->>'type'='journal'
+     AND s.original->>'marker'='personal-manual-v1'
+     AND s.original ? 'historicalDiary'`,[owner,spaceId,id,sourceId]);
+   return rows[0] ? rows[0].snapshot as StoredEntry : null;
+  },true);
+ }
  async get(owner:string,kind:Kind,id:string):Promise<StoredEntry|null>{return this.scoped(owner,async c=>{const result=await c.query(select+' WHERE r.owner_id=$1 AND r.kind=$2 AND r.id=$3',[owner,kind,id]);return result.rows[0]?decode(result.rows[0]):null;});}
  async transaction<T>(owner:string,key:string,fn:(tx:Transaction)=>Promise<T>):Promise<T>{return this.transactionImpl(owner,key,(tx)=>fn(tx));}
  async classificationTransaction<T>(owner:string,spaceId:string,key:string,fn:(tx:ClassificationTransaction)=>Promise<T>):Promise<T>{

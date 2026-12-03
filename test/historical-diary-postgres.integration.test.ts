@@ -4,6 +4,7 @@ import test from 'node:test';
 import {Pool} from 'pg';
 import {SyntheticDiaryImport,type AuthorizeDiary} from '../src/import-preview/historical-diary.ts';
 import {createPersonalPlatformHandler} from '../src/personal-candidate/runtime-http.ts';
+import {PersonalService} from '../src/personal-candidate/service.ts';
 import {readJournalHistory} from '../src/personal-journal/history.ts';
 import type {PublicEntry} from '../src/platform/contracts.ts';
 import {PostgresPlatformRepository,verifyRestrictedPool,type SqlPool} from '../src/platform/postgres.ts';
@@ -34,6 +35,7 @@ test('OPT-IN historical journal migration uses the restricted native journal and
 
   const writeRepository=new PostgresPlatformRepository(writer as SqlPool,true);
   const readRepository=new PostgresPlatformRepository(reader as SqlPool,true);
+  const readService=new PersonalService(readRepository,config);
   let active=true,permitted=false;
   const approved=new Set<string>();
   const handler=createPersonalPlatformHandler({
@@ -60,7 +62,9 @@ test('OPT-IN historical journal migration uses the restricted native journal and
       action==='apply'&&status.writable!==true)throw Error('DIARY_FIXTURE_WRITE_CLOSED');
   };
   const importer=(key?:string,faults?:{interrupt?:boolean;loseResponse?:boolean},repository=writeRepository)=>
-   new SyntheticDiaryImport(journalQualificationStore(repository,scope,{read:readJournal,fetcher},key,faults),authorize);
+   new SyntheticDiaryImport(journalQualificationStore(repository,scope,{read:readJournal,
+    readOriginal:(id,sourceId)=>readService.readImportedJournalOriginal(scope.ownerId,scope.spaceId,id,sourceId),
+   },key,faults),authorize);
   const command=(key:string,preview:Awaited<ReturnType<SyntheticDiaryImport['preview']>>)=>({
    key,planDigest:preview.planDigest,selected:preview.items.filter(row=>row.status==='candidate').map(row=>row.id),
   });
@@ -124,15 +128,23 @@ test('OPT-IN historical journal migration uses the restricted native journal and
    }
   }finally{await client.query('ROLLBACK');client.release();}
   const id=plan.items[0].id;
-  const edit=await fetcher('/api/platform/personal/journal/'+id,{
-   method:'PATCH',headers:{'content-type':'application/json',origin:baseURL,'idempotency-key':'fixture-ordinary-post-import-edit'},
-   body:JSON.stringify({spaceId:scope.spaceId,confirmed:true,expectedRevision:1,fields:{
-    title:'Edited synthetic diary',text:'Updated synthetic body',occurredOn:'2004-03-01',
-   }}),
-  });
-  assert.equal(edit.status,200);
+  for(let revision=1;revision<=101;revision++){
+   const edit=await fetcher('/api/platform/personal/journal/'+id,{
+    method:'PATCH',headers:{'content-type':'application/json',origin:baseURL,'idempotency-key':'fixture-ordinary-post-import-edit-'+revision},
+    body:JSON.stringify({spaceId:scope.spaceId,confirmed:true,expectedRevision:revision,fields:{
+     title:'Edited synthetic diary',text:'Updated synthetic body '+revision,occurredOn:'2004-03-01',
+    }}),
+   });
+   assert.equal(edit.status,200);
+  }
   const edited=await readJournal(id);
-  assert.equal(edited?.revision,2);
+  assert.equal(edited?.revision,102);
+  const window=await (await fetcher('/api/platform/personal/journal/'+id+'/history?limit=100')).json();
+  assert.equal(window.truncated,true);
+  assert.equal(window.items.at(-1).revision,3);
+  assert.equal(await readRepository.readImportedJournalOriginal(foreign,scope.spaceId,id,id),null);
+  assert.equal(await readRepository.readImportedJournalOriginal(scope.ownerId,'foreign-space',id,id),null);
+  assert.equal(await readRepository.readImportedJournalOriginal(scope.ownerId,scope.spaceId,id,'10000000-0000-4000-a000-000000000001'),null);
   permitted=false;
   assert.deepEqual(await independent.reconcile(scope,input,review),proof);
   permitted=true;

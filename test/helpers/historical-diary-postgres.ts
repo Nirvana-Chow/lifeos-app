@@ -2,7 +2,6 @@ import {createHash} from 'node:crypto';
 import {diarySourceDigest,type DiaryReader,type DiaryReceipt,type DiaryScope,type DiaryStore,type DiaryTransaction,type ImportedDiary} from '../../src/import-preview/historical-diary.ts';
 import {historicalDiaryFields,readHistoricalDiaryEvidence} from '../../src/import-preview/historical-diary-source.ts';
 import {validatePersonalBody} from '../../src/personal-candidate/service.ts';
-import {readJournalOriginal} from '../../src/personal-journal/history.ts';
 import type {PlatformRepository,PublicEntry,StoredEntry,Transaction} from '../../src/platform/contracts.ts';
 
 type JournalRead=(id:string)=>Promise<PublicEntry|null>;
@@ -38,7 +37,9 @@ function commandEntry(record:ImportedDiary,scope:DiaryScope):StoredEntry {
 }
 
 /** Synthetic-only bridge to the actual scoped repository. No route, CLI, or production composition calls this. */
-export function journalQualificationStore(repository:PlatformRepository,scope:DiaryScope,journal:{read:JournalRead;fetcher:typeof fetch},key?:string,
+export function journalQualificationStore(repository:PlatformRepository,scope:DiaryScope,journal:{
+ read:JournalRead;readOriginal:(id:string,sourceId:string)=>Promise<PublicEntry|null>;
+},key?:string,
  faults:{interrupt?:boolean;loseResponse?:boolean}={}):DiaryStore {
  function checkScope(candidate:DiaryScope) {
   if(candidate.ownerId!==scope.ownerId||candidate.spaceId!==scope.spaceId)throw Error('DIARY_FIXTURE_BINDING_DENIED');
@@ -56,13 +57,14 @@ export function journalQualificationStore(repository:PlatformRepository,scope:Di
   return {digest:native.digest,receipt:diary};
  }
  async function readCommitted(id:string):Promise<ImportedDiary> {
-  const {entry,history,historyTruncated}=await readJournalOriginal(journal.fetcher,id,scope);
-  const imported=history.at(-1);
-  if(historyTruncated||imported?.revision!==1)throw Error('DIARY_NATIVE_IMPORTED_REVISION_MISSING');
+  const entry=await journal.read(id);
+  if(!entry||entry.id!==id||entry.source.id!==id)throw Error('DIARY_NATIVE_IDENTITY_CONFLICT');
+  const imported=await journal.readOriginal(id,entry.source.id);
+  if(imported?.revision!==1||imported.id!==id)throw Error('DIARY_NATIVE_IMPORTED_REVISION_MISSING');
   const evidence=readDiary(imported,scope);
   if(!evidence||!('title'in imported.draft)||imported.draft.title!==historicalDiaryFields(evidence.source).title)throw Error('DIARY_NATIVE_RECORD_CHANGED');
   const current=await journal.read(id);
-  if(!current||current.id!==id||current.revision<entry.revision||entry.source.id!==id||
+  if(!current||current.id!==id||current.revision<entry.revision||
     current.source.id!==id||imported.source.id!==id||
     diaryEvidence(entry,scope).sourceDigest!==evidence.sourceDigest||
     diaryEvidence(current,scope).sourceDigest!==evidence.sourceDigest)throw Error('DIARY_NATIVE_IDENTITY_CONFLICT');

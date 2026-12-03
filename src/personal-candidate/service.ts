@@ -101,6 +101,17 @@ export class PersonalService{
   if(!Array.isArray(rows)||rows.length!==Math.min(current.revision,100)||rows[0]?.revision!==current.revision||rows.some((row,index)=>!this.matches(row,owner,type,id)||row.id!==id||row.source.id!==current.source.id||row.revision>current.revision||index>0&&rows[index-1].revision!==row.revision+1))fail(503,type==='article'?'ARTICLE_HISTORY_UNAVAILABLE':'CALENDAR_HISTORY_UNAVAILABLE',type==='article'?'文章历史读取无效。':'日程历史读取无效。');
   return{items:rows.slice(0,limit).map(publicEntry),truncated:rows.length>limit||rows.length===100&&rows.at(-1)!.revision>1,scope:'bounded-record-history' as const,scanned:rows.length,limit,total:null};
  }
+ /** This exact read is internal to migration verification; ordinary history stays bounded. */
+ async readImportedJournalOriginal(owner:string,spaceId:string,id:string,sourceId:string):Promise<PublicEntry|null>{
+  this.owner(owner);this.enabled('journal');
+  if(spaceId!==this.config.spaceId)return null;
+  const current=await this.get(owner,'journal',id);
+  if(current.source.id!==validateId(sourceId)||!obj(current.source.original)||!('historicalDiary'in current.source.original))return null;
+  const original=await this.repository.readImportedJournalOriginal?.(owner,spaceId,id,sourceId);
+  if(!original||original.revision!==1||!this.matches(original,owner,'journal',id)||original.source.id!==sourceId||
+   !obj(original.source.original)||!('historicalDiary'in original.source.original))return null;
+  return publicEntry(original);
+ }
 
  async exportSnapshot(owner:string,limit=50){const [entries,history]=await Promise.all([this.page(owner,'current',limit),this.page(owner,'history',limit)]);return{format:'lifeos.personal.manual.export.v1',spaceId:this.config.spaceId,entries:entries.items,history:history.items,truncated:entries.truncated||history.truncated,windows:{entries,history},backupOrRestoreVerified:false};}
  async currentSnapshot(owner:string){this.owner(owner);if(!this.repository.readCurrentSnapshot)fail(503,'PERSONAL_SNAPSHOT_UNAVAILABLE','全量查询未配置，不能计算总数。');const rows=await this.repository.readCurrentSnapshot!(owner);if(!Array.isArray(rows)||rows.length>10000||rows.some(r=>!r||r.ownerId!==owner)||new Set(rows.map(r=>r.id)).size!==rows.length)fail(503,'PERSONAL_SNAPSHOT_UNAVAILABLE','全量查询超过安全上限或响应无效，未返回部分统计。');return rows.filter(r=>this.matches(r,owner)).map(publicEntry);}

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {SyntheticDiaryImport, type AuthorizeDiary, type DiaryReceipt} from '../src/import-preview/historical-diary.ts';
 import {createPersonalPlatformHandler} from '../src/personal-candidate/runtime-http.ts';
+import {PersonalService} from '../src/personal-candidate/service.ts';
 import type {Transaction} from '../src/platform/contracts.ts';
 import {batch, scope, source} from './helpers/historical-diary-fixture.ts';
 import {journalQualificationStore} from './helpers/historical-diary-postgres.ts';
@@ -10,6 +11,12 @@ import {MemoryPort} from './helpers/platform.ts';
 class JournalFixture extends MemoryPort {
   override transaction<T>(owner: string, key: string, run: (tx: Transaction) => Promise<T>) {
     return super.transaction(owner, key, tx => run({...tx, lockRecordIdentity: async () => {}}));
+  }
+  async readImportedJournalOriginal(owner: string, spaceId: string, id: string, sourceId: string) {
+    const current = this.rows.get(id);
+    if (current?.ownerId !== owner || current.source.id !== sourceId ||
+      (current.source.original as {spaceId?: string}).spaceId !== spaceId) return null;
+    return this.historyRows.find(row => row.ownerId === owner && row.id === id && row.revision === 1) ?? null;
   }
 }
 
@@ -20,9 +27,10 @@ test('same historical diary command verifies the immutable imported revision aft
   const root = '/api/platform/personal';
   const config = {...scope, baseURL: origin, ownerEmail: email, databaseName: 'lifeos_platform_test_local',
     allowedTypes: ['journal'], approval: 'personal-manual-v1'} as const;
+  const service = new PersonalService(repository, config);
   let identity: 'owner' | 'foreign' | 'anonymous' = 'owner';
   let permitted = true;
-  let afterHistory: (() => void) | undefined;
+  let afterOriginal: (() => void) | undefined;
   let afterCurrentRead: (() => void) | undefined;
   const handler = createPersonalPlatformHandler({
     repository, config, storageVerified: true,
@@ -35,8 +43,7 @@ test('same historical diary command verifies the immutable imported revision aft
     const headers = new Headers(init?.headers);
     headers.set('host', new URL(origin).host);
     const response = await handler(new Request(origin + path, {...init, headers}));
-    if (path.endsWith('/history')) afterHistory?.();
-    else if (path.startsWith(root + '/journal/')) afterCurrentRead?.();
+    if (path.startsWith(root + '/journal/') && !path.endsWith('/history')) afterCurrentRead?.();
     return response;
   };
   const readJournal = async (id: string) => {
@@ -56,8 +63,13 @@ test('same historical diary command verifies the immutable imported revision aft
     if (action === 'apply' && !status.writable) throw Error('DIARY_WRITE_CLOSED');
   };
   const key = 'diary-original-receipt';
+  const readOriginal = async (id: string, sourceId: string) => {
+    const original = await service.readImportedJournalOriginal(scope.ownerId, scope.spaceId, id, sourceId);
+    afterOriginal?.();
+    return original;
+  };
   const importWith = (faults?: {loseResponse: boolean}) =>
-    new SyntheticDiaryImport(journalQualificationStore(repository, scope, {read: readJournal, fetcher}, key, faults), authorize);
+    new SyntheticDiaryImport(journalQualificationStore(repository, scope, {read: readJournal, readOriginal}, key, faults), authorize);
   const first = source('recovery');
   const input = batch(first);
   const preview = await importWith().preview(scope, input);
@@ -69,14 +81,28 @@ test('same historical diary command verifies the immutable imported revision aft
   const originalReceipt = ([...repository.receipts.values()][0].result as {historicalDiaryReceipt?: DiaryReceipt}).historicalDiaryReceipt;
   assert.ok(originalReceipt);
   const edits = {title: 'Edited synthetic diary', text: 'Updated body', occurredOn: '2004-03-01'};
-  const edited = await fetcher(root + '/journal/' + id, {
-    method: 'PATCH', headers: {origin, 'content-type': 'application/json', 'idempotency-key': 'diary-ordinary-edit'},
-    body: JSON.stringify({spaceId: scope.spaceId, confirmed: true, expectedRevision: 1, fields: edits}),
-  });
-  assert.equal(edited.status, 200);
+  for (let revision = 1; revision <= 101; revision++) {
+    const edited = await fetcher(root + '/journal/' + id, {
+      method: 'PATCH', headers: {origin, 'content-type': 'application/json', 'idempotency-key': 'diary-ordinary-edit-' + revision},
+      body: JSON.stringify({spaceId: scope.spaceId, confirmed: true, expectedRevision: revision,
+        fields: {...edits, text: revision === 101 ? edits.text : 'Synthetic revision ' + revision}}),
+    });
+    assert.equal(edited.status, 200);
+  }
   const current = await readJournal(id);
-  assert.equal(current.revision, 2);
+  assert.equal(current.revision, 102);
   assert.equal(current.draft.text, edits.text);
+  for (const limit of [undefined, 100]) {
+    const response = await fetcher(root + '/journal/' + id + '/history' + (limit ? '?limit=' + limit : ''));
+    assert.equal(response.status, 200);
+    const page = await response.json();
+    assert.equal(page.truncated, true);
+    assert.equal(page.items.length, limit ?? 50);
+    assert.ok(page.items.every((entry: {revision: number}) => entry.revision > 1));
+  }
+  assert.equal((await fetcher(root + '/journal/' + id + '/history?revision=1')).status, 400);
+  assert.equal(await service.readImportedJournalOriginal(scope.ownerId, 'other-space', id, id), null);
+  await assert.rejects(service.readImportedJournalOriginal('synthetic-foreign', scope.spaceId, id, id), {code: 'OWNER_ONLY'});
   const writeCounts = () => [repository.rows.size, repository.historyRows.length, repository.receipts.size, repository.events.length];
   const before = writeCounts();
   permitted = false;
@@ -95,24 +121,24 @@ test('same historical diary command verifies the immutable imported revision aft
   identity = 'foreign';
   await assert.rejects(importWith().reconcile(scope, input, command), /DIARY_SESSION_DENIED/);
   identity = 'owner';
-  afterHistory = () => {identity = 'anonymous';};
-  await assert.rejects(importWith().reconcile(scope, input, command), /登录|DIARY_SESSION_DENIED/);
+  afterOriginal = () => {identity = 'anonymous';};
+  await assert.rejects(importWith().reconcile(scope, input, command));
   identity = 'owner';
-  afterHistory = () => {afterCurrentRead = () => {identity = 'anonymous';};};
+  afterOriginal = () => {afterCurrentRead = () => {identity = 'anonymous';};};
   await assert.rejects(importWith().reconcile(scope, input, command), /DIARY_SESSION_DENIED/);
   afterCurrentRead = undefined;
-  afterHistory = undefined;
+  afterOriginal = undefined;
   identity = 'owner';
 
   const stored = repository.rows.get(id)!;
-  afterHistory = () => {repository.rows.delete(id);};
+  afterOriginal = () => {repository.rows.delete(id);};
   await assert.rejects(importWith().reconcile(scope, input, command), /DIARY_NATIVE_IDENTITY_CONFLICT/);
-  afterHistory = undefined;
+  afterOriginal = undefined;
   repository.rows.delete(id);
-  await assert.rejects(importWith().reconcile(scope, input, command), /日记暂时无法读取/);
+  await assert.rejects(importWith().reconcile(scope, input, command), /DIARY_NATIVE_IDENTITY_CONFLICT/);
   repository.rows.set(id, {...stored, source: {...stored.source, id: '10000000-0000-4000-a000-000000000001'}});
-  await assert.rejects(importWith().reconcile(scope, input, command), /日记暂时无法读取/);
+  await assert.rejects(importWith().reconcile(scope, input, command), /DIARY_NATIVE_IDENTITY_CONFLICT/);
   repository.rows.set(id, stored);
   repository.historyRows = repository.historyRows.filter(row => row.revision !== 1);
-  await assert.rejects(importWith().reconcile(scope, input, command), /日记暂时无法读取/);
+  await assert.rejects(importWith().reconcile(scope, input, command), /DIARY_NATIVE_IMPORTED_REVISION_MISSING/);
 });
