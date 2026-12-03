@@ -53,6 +53,8 @@ export interface PlatformRepository {
  list(owner:string,kind:Kind):Promise<StoredEntry[]>;
  history(owner:string,kind:Kind,id:string):Promise<StoredEntry[]>;
  readRecordRevision?(owner:string,kind:Kind,id:string,sourceId:string,revision:number):Promise<StoredEntry|null>;
+ /** Internal migration verification: exact first revision of a currently bound imported journal. */
+ readImportedJournalOriginal?(owner:string,spaceId:string,id:string,sourceId:string):Promise<StoredEntry|null>;
  exportSnapshot(owner:string):Promise<{entries:StoredEntry[];history:StoredEntry[]}>;
  get(owner:string,kind:Kind,id:string):Promise<StoredEntry|null>;
  transaction<T>(owner:string,key:string,fn:(tx:Transaction)=>Promise<T>):Promise<T>;

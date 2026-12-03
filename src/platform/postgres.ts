@@ -123,6 +123,19 @@ export class PostgresPlatformRepository implements ClassificationRepository{
    return (result.rows[0]?.snapshot as StoredEntry|undefined)??null;
   },true);
  }
+ async readImportedJournalOriginal(owner:string,spaceId:string,id:string,sourceId:string):Promise<StoredEntry|null>{
+  return this.scoped(owner,async client=>{
+   const {rows}=await client.query(`
+    SELECT h.snapshot FROM lifeos_platform.platform_history h
+    JOIN lifeos_platform.platform_record r ON r.owner_id=h.owner_id AND r.id=h.record_id
+    JOIN lifeos_platform.platform_source s ON s.owner_id=r.owner_id AND s.id=r.source_id
+    WHERE h.owner_id=$1 AND h.record_id=$3 AND h.revision=1 AND r.kind='inbox' AND s.id=$4
+     AND s.original->>'spaceId'=$2 AND s.original->>'type'='journal'
+     AND s.original->>'marker'='personal-manual-v1'
+     AND s.original ? 'historicalDiary'`,[owner,spaceId,id,sourceId]);
+   return rows[0] ? rows[0].snapshot as StoredEntry : null;
+  },true);
+ }
  async get(owner:string,kind:Kind,id:string):Promise<StoredEntry|null>{return this.scoped(owner,async c=>{const result=await c.query(select+' WHERE r.owner_id=$1 AND r.kind=$2 AND r.id=$3',[owner,kind,id]);return result.rows[0]?decode(result.rows[0]):null;});}
  async transaction<T>(owner:string,key:string,fn:(tx:Transaction)=>Promise<T>):Promise<T>{return this.transactionImpl(owner,key,(tx)=>fn(tx));}
  async classificationTransaction<T>(owner:string,spaceId:string,key:string,fn:(tx:ClassificationTransaction)=>Promise<T>):Promise<T>{
