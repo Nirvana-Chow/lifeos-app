@@ -160,6 +160,14 @@ export class PostgresPlatformRepository implements ClassificationRepository{
      return checked.rows.length===1&&checked.rows[0]?.allowed===true;
     },
    }:{}),
+   ...(this.personalOwnerGate&&this.agentWriteFenceEnabled&&this.businessFeatures?.businessDataPolicy?{
+    lockCookingPlanCalendarGrant:async(grant:Readonly<{grantId:string;ownerId:string;spaceId:string}>)=>{
+     if(grant.ownerId!==owner)return false;
+     const result=await client.query('SELECT lifeos_agent.assert_cooking_plan_calendar_grant($1,$2,$3) AS allowed',
+      [grant.grantId,owner,grant.spaceId]);
+     return result.rows.length===1&&result.rows[0]?.allowed===true;
+    },
+   }:{}),
    ...(this.recipeSelectionEnabled&&this.businessFeatures?.recipeSelection?{lockRecipeSelectionAgentGrant:async(grant:AgentGrantBinding,scopes:readonly OperationScope[])=>{
     if(grant.ownerId!==owner||grant.businessDataPolicy||grant.oauthFence||grant.fileHandoff||!requiresExplicitRecipeSelectionPermission(grant.operationId,scopes))return false;
     const checked=await client.query('SELECT lifeos_agent.assert_recipe_selection_grant($1,$2,$3,$4::text[],$5::text) AS allowed',[grant.grantId,owner,grant.spaceId,scopes,grant.operationId??null]);

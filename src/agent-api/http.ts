@@ -27,6 +27,9 @@ import {AuthorityService} from '../agent-authority/service.ts';
 import {AgentRateLimitError} from './rate-limit.ts';
 import {matchNamedTodoTopicApproval,namedTodoTopicDependencies,namedTodoTopicOperations,namedTodoTopicRoute,namedTodoTopicScopes,
  type NamedTodoTopicAuthority,type NamedTodoTopicBinding,type NamedTodoTopicOperation} from './named-todo-topics.ts';
+import {CookingPlanService,type ReadCookingPlanEvidence} from '../cooking/plan-service.ts';
+import {cookingPlanDirectOperations,cookingPlanDirectRoute,matchesCookingPlanApproval,runCookingPlanDirectRequest,
+  type CookingPlanAgentApproval,type CookingPlanDirectOperation} from '../cooking/plan-agent.ts';
 
 import type {AgentModules} from './config.ts';
 import type {OrganizationType} from '../personal-candidate/business.ts';
@@ -37,6 +40,7 @@ type Options = {
   fileHandoff?:FileHandoffRuntime;
   learning?:{forAgent:(grant:Grant, operationId:string, scopes:readonly OperationScope[])=>LearningService;ready:()=>Promise<boolean>};
   recipeSelectionReady?:()=>Promise<boolean>;
+  cookingPlans?:{approval:CookingPlanAgentApproval;readEvidence:ReadCookingPlanEvidence;ready:()=>Promise<boolean>};
   enabled?: boolean;
   modules?: AgentModules;
   mountPath?: '/api/platform/agent';
@@ -80,6 +84,9 @@ export function createAgentHandler(options: Options) {
   const config = Object.freeze(structuredClone(options.config));
   const modules=Object.freeze({...options.modules});
   const service = new PersonalService(options.repository, config);
+  const cookingPlans=options.cookingPlans&&options.fenceWrites===true&&options.readCurrentGrant&&
+    personalRecordModuleEnabled('calendar',config,modules as AgentModules)?
+    {...options.cookingPlans,approval:Object.freeze({...options.cookingPlans.approval})}:undefined;
   const admission=new RequirementAdmissionService(options.repository,service.requirements);
   const namedTopics=modules.organization&&modules.businessDataPolicy&&options.fenceWrites===true&&
     options.readCurrentGrant&&config.allowedTypes.includes('todo')&&config.allowedTypes.includes('topic')?options.namedTodoTopics:undefined;
@@ -103,7 +110,7 @@ export function createAgentHandler(options: Options) {
     if (!operation || options.mountPath && operation.method !== 'GET' && options.fenceWrites !== true) return false;
     try {return await options.operationAvailable?.(id) === true;} catch {return false;}
   };
-  return async (request: Request): Promise<Response> => {
+  return async (request: Request, origin:'direct'|'internal'='internal'): Promise<Response> => {
     let currentOAuth:(()=>Promise<void>)|undefined;
     const respond=async(status:number,body:unknown,retryAfterSeconds?:number):Promise<Response>=>{
       if(status>=200&&status<300&&request.method==='GET'&&currentOAuth)try{await currentOAuth();}catch{return respondBase(403,{error:'ACCESS_DENIED'});}
@@ -113,6 +120,7 @@ export function createAgentHandler(options: Options) {
     const mount = options.mountPath ?? '';
     const route = path.pathname.startsWith(mount + '/') ? path.pathname.slice(mount.length) : '';
     const namedRoute=namedTopics?namedTodoTopicRoute(request.method,route):null;
+    const planRoute=cookingPlans&&origin==='direct'?cookingPlanDirectRoute(request.method,route):null;
     const recipeSelectionRoute=/^\/v1\/recipe-selections\/([a-f0-9]{16})(?:\/(history|remove))?$/.exec(route);
     const learningRoute=/^\/v1\/learning\/cards\/([a-f0-9-]{36})(?:\/(reviews)(?:\/([a-f0-9-]{36}))?)?$/.exec(route);
     const storageRoute=/^\/v1\/storage-reviews\/([a-f0-9-]{36})(?:\/(checklist|decisions|notes))?$/.exec(route);
@@ -129,7 +137,7 @@ export function createAgentHandler(options: Options) {
     const organizationId=organizationRoute?.[2];
     const template=recipeSelectionRoute?'/v1/recipe-selections/{recipeId}'+(recipeSelectionRoute[2]?'/'+recipeSelectionRoute[2]:''):learningRoute?'/v1/learning/cards/{id}'+(learningRoute[2]?'/reviews'+(learningRoute[3]?'/{reviewId}':''):''):fileRoute?'/v1/file-handoffs/{id}'+(fileRoute[2]?'/'+fileRoute[2]:''):executionRoute?'/v1/requirement-events/claims/{id}':storageRoute?'/v1/storage-reviews/{id}'+(storageRoute[2]?'/'+storageRoute[2]:''):personalRoute?personalId?`/v1/records/${personalType}/{id}`:route:feedbackRoute?feedbackId?'/v1/feedback/{id}':route:requirementId?'/v1/requirements/{id}':organizationRoute ? organizationId ? '/v1/organization/{type}/{id}' : '/v1/organization/{type}' : recordId ? '/v1/todos/{id}' : route;
     const operation = agentCapabilityOperations.find(entry => entry.method === request.method && entry.path === template);
-    if (options.enabled !== true || path.search || !operation&&!namedRoute || operation&&(
+    if (options.enabled !== true || path.search || !operation&&!namedRoute&&!planRoute || operation&&(
       operation.module==='recipeSelection'&&(!modules.recipeSelection||!options.recipeSelectionReady||!config.cookingEnabled||!config.recipeSelectionEnabled||options.fenceWrites!==true) ||
       operation.module==='learning'&&(!modules.learning||!options.learning) || operation.module==='storageReview'&&(!modules.storageReview||!modules.businessDataPolicy) ||
       (isRequirementEventOperation(operation.id)||operation.id==='streamRequirementEvents')&&!modules.requirementEvents ||
@@ -177,6 +185,38 @@ export function createAgentHandler(options: Options) {
         return respond(!namedRoute.id&&!result.duplicate?201:200,
           {entry:detail(result.entry),duplicate:result.duplicate,topicNamesReceipt:result.topicNamesReceipt});
       }
+      const currentPlanAuthority=async(planOperation:CookingPlanDirectOperation)=>{
+        if(request.signal.aborted)throw new PlatformError(499,'REQUEST_CANCELLED','已取消。');
+        if(!cookingPlans||origin!=='direct'||!matchesCookingPlanApproval(cookingPlans.approval,actor))
+          throw new PlatformError(403,'ACCESS_DENIED','当前授权未批准菜谱安排。');
+        if(!await cookingPlans.ready())throw new PlatformError(503,'AGENT_OPERATION_UNAVAILABLE','菜谱安排的原日程授权检查尚未就绪。');
+        // A write and its independent readback rely on the paired SQL fence.
+        const operations=planOperation.base==='createCalendar'?['getCalendar','createCalendar']:[planOperation.base];
+        for(const id of operations){
+          if(!await available(id))throw new PlatformError(403,'ACCESS_DENIED','原日程能力当前不可用。');
+          try{await authority.assertCurrentAuthority(actor,id);}
+          catch{throw new PlatformError(403,'ACCESS_DENIED','日程授权已变化。');}
+        }
+      };
+      if(planRoute&&cookingPlans){
+        const read=planRoute.id!==null;
+        const current=()=>currentPlanAuthority(planRoute.operation);
+        if(!read)await current();
+        // Hold both original operation rows and the grant through every receipt/write phase.
+        const repository=read?options.repository:fencedRecordRepository(options.repository,async tx=>{
+          if(!tx.lockCookingPlanCalendarGrant)throw new PlatformError(503,'AGENT_WRITE_FENCE_UNAVAILABLE','业务授权检查暂不可用。');
+          if(!await tx.lockCookingPlanCalendarGrant(actor))throw new PlatformError(403,'WRITE_GRANT_REVOKED','日程授权已失效。');
+        });
+        const planService=new CookingPlanService(repository,config,cookingPlans.readEvidence);
+        const guard=read?current:async()=>{
+          if(request.signal.aborted)throw new PlatformError(499,'REQUEST_CANCELLED','已取消。');
+          authority.assertActorOrigin(actor,planRoute.operation.base);
+          await options.assertWritable(grant);
+          if(request.signal.aborted)throw new PlatformError(499,'REQUEST_CANCELLED','已取消。');
+        };
+        const result=await runCookingPlanDirectRequest(request,planRoute,planService,actor,guard);
+        return respond(result.status,result.body);
+      }
       if(!operation)return respond(404,{error:'NOT_FOUND'});
       try {await authority.assertCurrentAuthority(actor, operation.id);} catch {return respond(403, {error:'ACCESS_DENIED'});}
       if(actor.oauthFence)currentOAuth=async()=>{await authority.assertCurrentAuthority(actor,operation.id);};
@@ -188,7 +228,11 @@ export function createAgentHandler(options: Options) {
         const named=actor.oauthFence||!await namedTopicsReady()?[]:await Promise.all(namedTodoTopicOperations.map(async entry=>{
           try{return await currentNamedApproval(entry.id)?entry:null;}catch{return null;}
         }));
-        const operations = [...permitted.filter((_, index) => readiness[index]),...named.filter(entry=>entry!==null)];
+        const plans=cookingPlans&&origin==='direct'&&matchesCookingPlanApproval(cookingPlans.approval,actor)?
+          await Promise.all(cookingPlanDirectOperations.map(async plan=>{
+            try{await currentPlanAuthority(plan);return plan.descriptor;}catch{return null;}
+          })):[];
+        const operations = [...permitted.filter((_, index) => readiness[index]),...named.filter(entry=>entry!==null),...plans.filter(plan=>plan!==null)];
         const mediaWrites = operations.filter(({id}) => id === 'createMedia' || id === 'updateMedia');
         return respond(200, {
           apiVersion:'2',

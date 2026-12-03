@@ -17,6 +17,7 @@ import {createNamedTodoTopicApprovalReader} from '../src/agent-api/named-todo-to
 import {namedTodoTopicDependencies,namedTodoTopicScopes,type NamedTodoTopicApproval,type NamedTodoTopicOperation} from '../src/agent-api/named-todo-topics.ts';
 import {PostgresPlatformRepository,type SqlPool} from '../src/platform/postgres.ts';
 import {prepareBusinessPolicyCI,policyCIPassword} from './helpers/business-policy-stage-pg.ts';
+import {qualifyCookingPlanCalendar} from './helpers/cooking-plan-calendar-pg.ts';
 import {tmpdir} from 'node:os';
 
 // Local mode owns a new cluster process; CI owns a dedicated empty Docker service.
@@ -269,6 +270,8 @@ test('OPT-IN fresh synthetic PostgreSQL all-business-policy qualification',{
    await assert.rejects(readBusinessPolicyCatalog(verifier),/qualification unavailable/);
    await admin.query('REVOKE SELECT ON lifeos_agent.business_policy_operation FROM lifeos_agent_verifier');
    assert.equal((await readBusinessPolicyCatalog(verifier)).enabled,true);
+   await qualifyCookingPlanCalendar({admin,runtime,verifier,database:'lifeos_platform_test_local',
+    ownerId:owner,spaceId:space,ownerEmail:'policy@example.test'});
   });
   for(const table of ['business_policy_control','business_policy_operation'])for(const [privilege,target]of [
    ['UPDATE','lifeos_agent_issuer'],['INSERT','lifeos_agent_issuer'],['DELETE','lifeos_agent_issuer'],

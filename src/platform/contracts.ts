@@ -27,6 +27,8 @@ export interface Transaction {
  lockAgentGrant?(grant:AgentGrantBinding,requiredScopes:readonly OperationScope[]):Promise<boolean>;
  /** Lock the policy control, required original operations, actual grant and exact approval through this transaction. */
  lockNamedTodoTopicApproval?(approval:NamedTodoTopicApproval):Promise<boolean>;
+ /** Hold both original Calendar operations and the original grant on this connection. */
+ lockCookingPlanCalendarGrant?(grant:Readonly<{grantId:string;ownerId:string;spaceId:string}>):Promise<boolean>;
  /** OAuth keeps its current authorization and original grant on this connection. */
  lockOAuthAgentGrant?(grant:AgentGrantBinding,requiredScopes:readonly OperationScope[]):Promise<boolean>;
  /** Agent-only capability, held until this same transaction ends. */
