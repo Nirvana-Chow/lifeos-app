@@ -91,7 +91,9 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
         const page=await connectedBrowser.newPage({viewport:{width,height:900},hasTouch:width===390,timezoneId:'Asia/Shanghai'});
         viewportTest.after(()=>page.close());
         let access:Access='ready',writes=0,downloads=0,shifted=false,otherSpace=false;
-        let afterDetail:'deny'|'change-space'|undefined;
+        let afterDetail:'deny'|'change-space'|'hold-status'|undefined;
+        let pauseStatus:{started:ReturnType<typeof Promise.withResolvers<void>>;release:ReturnType<typeof Promise.withResolvers<void>>}|undefined;
+        let holdFinalStatus=false;
         let pauseDetail:{started:ReturnType<typeof Promise.withResolvers<void>>;release:ReturnType<typeof Promise.withResolvers<void>>}|undefined;
         const ready=makeHandler('ready',true),calendar='/api/platform/personal/calendar';
         const requests:string[]=[];
@@ -104,6 +106,11 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
             mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+180_000).toISOString(),
           }}});
           requests.push(url.pathname);
+          if(holdFinalStatus&&pauseStatus&&url.pathname===calendar+'/status'){
+            holdFinalStatus=false;
+            pauseStatus.started.resolve();
+            await pauseStatus.release.promise;
+          }
           if(pauseDetail&&url.pathname===calendar+'/'+allDay.id){
             const paused=pauseDetail;pauseDetail=undefined;paused.started.resolve();await paused.release.promise;
           }
@@ -114,7 +121,8 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
           }
           if(afterDetail&&url.pathname===calendar+'/'+allDay.id&&result.ok){
             if(afterDetail==='deny')access='denied';
-            else otherSpace=true;
+            else if(afterDetail==='change-space')otherSpace=true;
+            else holdFinalStatus=true;
             afterDetail=undefined;
           }
           if(shifted&&url.pathname===calendar+'/'+allDay.id&&result.ok){
@@ -165,6 +173,37 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
         await downloadButton().click();
         await expect(allDayDialog.getByText('日程已变化，请重新打开后导出。',{exact:true})).toBeVisible();
         shifted=false;
+        assert.equal(downloads,1);
+
+        const oldStored=structuredClone(repository.rows.get(allDay.id)!);
+        const historyCount=repository.historyRows.length,eventCount=repository.events.length;
+        const rescheduleKey='calendar-export-racing-reschedule-'+width;
+        const held={started:Promise.withResolvers<void>(),release:Promise.withResolvers<void>()};
+        try{
+          pauseStatus=held;afterDetail='hold-status';
+          await downloadButton().click();
+          await held.started.promise;
+          const outdated=allDayDialog.getByText('日程已变化，请重新打开后导出。',{exact:true});
+          await expect(outdated).toHaveCount(0);
+          const moved=await service.mutate(config.ownerId,'calendar',allDay.id,{
+            spaceId:config.spaceId,confirmed:true,expectedRevision:oldStored.revision,
+            fields:{title:allDay.title,text:'',occurredOn:null,personal:{type:'calendar',schemaVersion:1,calendarKind:'event',
+              schedule:{kind:'all-day',startDate:'2030-10-31',endDate:'2030-11-03'},links:{project:null,domain:null,people:[]}}},
+          },rescheduleKey);
+          assert.equal(moved.entry.revision,oldStored.revision+1);
+          const outcome=Promise.race([
+            page.waitForEvent('download').then(()=>'downloaded the previous revision'),
+            outdated.waitFor({state:'visible'}).then(()=>'blocked the previous revision'),
+          ]);
+          held.release.resolve();
+          assert.equal(await outcome,'blocked the previous revision');
+        }finally{
+          held.release.resolve();pauseStatus=undefined;
+          repository.rows.set(allDay.id,oldStored);
+          repository.historyRows.length=historyCount;
+          repository.events.length=eventCount;
+          repository.receipts.delete(JSON.stringify([config.ownerId,rescheduleKey]));
+        }
         assert.equal(downloads,1);
 
         const interrupted={started:Promise.withResolvers<void>(),release:Promise.withResolvers<void>()};

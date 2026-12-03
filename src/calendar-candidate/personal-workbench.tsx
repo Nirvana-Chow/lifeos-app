@@ -230,19 +230,27 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
    const checked=await readPersonalCalendarStatus(fetcher);
    if(!checked.configured||scopeOf(checked)!==scope)throw Error();
   }
+  const readSelected=async()=>{
+   const current=await readPersonalCalendarRecord(fetcher,owner,record.id);
+   if(current.id!==record.id||current.source.id!==record.source.id||current.revision!==record.revision||
+    current.updatedAt!==record.updatedAt||JSON.stringify(current.fields)!==selected.initial){
+    throw new CalendarFileError('日程已变化，请重新打开后导出。');
+   }
+   return current;
+  };
   setExportFeedback({intent,phase:'checking'});
   try{
    if(readPersonalCalendarCommand(sessionStorage,owner))throw Error();
    await verifyOwner();
    if(!stillSelected())return;
-   const current=await readPersonalCalendarRecord(fetcher,owner,record.id);
+   const current=await readSelected();
    if(!stillSelected())return;
-   if(current.id!==record.id||current.source.id!==record.source.id||current.revision!==record.revision||
-    JSON.stringify(current.fields)!==selected.initial){
-    throw new CalendarFileError('日程已变化，请重新打开后导出。');
-   }
    const content=await calendarEventFile(current);
    await verifyOwner();
+   if(!stillSelected())return;
+   // The owner-scoped detail request also checks the session before returning.
+   // Read it last so a revision committed during the status check cannot be exported.
+   await readSelected();
    signal.throwIfAborted();
    if(!stillSelected())return;
    if(readPersonalCalendarCommand(sessionStorage,owner))throw Error();
