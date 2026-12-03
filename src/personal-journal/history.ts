@@ -53,10 +53,12 @@ async function journalAccess(fetcher:Fetcher,signal?:AbortSignal){
  if(typeof value.ownerId!=='string'||!value.ownerId||typeof value.spaceId!=='string'||!value.spaceId||value.storageVerified!==true||!Array.isArray(value.allowedTypes)||!value.allowedTypes.includes('journal'))throw new JournalAccessError('binding-invalid','本人日记空间尚未开放。');
  return {binding:{ownerId:value.ownerId,spaceId:value.spaceId},canReadTopics:value.allowedTypes.includes('topic'),writable:value.writable===true};
 }
-export async function verifyJournalTopics(fetcher:Fetcher,expected:JournalBinding,signal?:AbortSignal){
- const {binding,canReadTopics}=await journalAccess(fetcher,signal);
+export type JournalAccess={canReadTopics:boolean;writable:boolean};
+type JournalAccessObserver=(access:JournalAccess)=>void;
+export async function verifyJournalAccess(fetcher:Fetcher,expected:JournalBinding,signal?:AbortSignal){
+ const {binding,...access}=await journalAccess(fetcher,signal);
  if(bindingKey(binding)!==bindingKey(expected))throw new JournalAccessError('binding-invalid','本人空间已变化，请重新读取。');
- return canReadTopics;
+ return access;
 }
 async function readJournalTopicSnapshot(fetcher:Fetcher,spaceId:string,signal?:AbortSignal){
  const value=await read(fetcher,'topic/snapshot',signal);
@@ -67,11 +69,16 @@ async function readJournalTopicSnapshot(fetcher:Fetcher,spaceId:string,signal?:A
  return checked;
 }
 const topicMatches=(topic:PublicEntry|undefined,pin:JournalReference)=>topic?.id===pin.id&&topic.source.id===pin.sourceId&&topic.revision===pin.revision;
-export async function rereadJournalTags(fetcher:Fetcher,expected:JournalBinding,groups:JournalTagGroup[],signal?:AbortSignal){
- if(!await verifyJournalTopics(fetcher,expected,signal))return null;
+export async function rereadJournalTags(fetcher:Fetcher,expected:JournalBinding,groups:JournalTagGroup[],signal?:AbortSignal,onAccess?:JournalAccessObserver){
+ async function canReadTopics(){
+  const access=await verifyJournalAccess(fetcher,expected,signal);
+  onAccess?.(access);
+  return access.canReadTopics;
+ }
+ if(!await canReadTopics())return null;
  if(!groups.length)return groups;
  const latest=await readJournalTopicSnapshot(fetcher,expected.spaceId,signal);
- if(!await verifyJournalTopics(fetcher,expected,signal))return null;
+ if(!await canReadTopics())return null;
  const topics=new Map(latest.map(topic=>[topic.id,topic]));
  return groups.filter(group=>topicMatches(topics.get(group.id),group));
 }
@@ -111,7 +118,7 @@ function recordSources(history:JournalHistory,topics:PublicEntry[],collectSimila
   tags:[...tags.values()].sort((a,b)=>a.title.localeCompare(b.title,'zh')||a.id.localeCompare(b.id))};
 }
 export async function readJournalHistory(fetcher:Fetcher=fetch,{includeRecordedTimes=false,includeSimilarDays=false}={}){
- const {binding:before,canReadTopics}=await journalAccess(fetcher),snapshot=await read(fetcher,'journal/snapshot');
+ const {binding:before,canReadTopics,writable:wasWritable}=await journalAccess(fetcher),snapshot=await read(fetcher,'journal/snapshot');
  if(snapshot.scope!=='full-current-snapshot'||snapshot.truncated!==false||!Array.isArray(snapshot.items)||snapshot.total!==snapshot.items.length||snapshot.items.length>10000||typeof snapshot.observedAt!=='string')return invalid();
  const entries=snapshot.items.map(entry=>ownerRecord(entry,'journal',before.spaceId));
  if(new Set(entries.map(entry=>entry.id)).size!==entries.length)return invalid();
@@ -132,15 +139,17 @@ export async function readJournalHistory(fetcher:Fetcher=fetch,{includeRecordedT
   else if(topics===null)similarDays={state:'unknown'};
   else similarDays={state:'ready',asOf:history.today,records:matchRecords,uncheckedDates};
  }
- return {binding:after,canComposeMemo:writable&&topicsStillAllowed,history,sources,similarDays,tagGroups:mayMatch&&topics!==null?tags:null,
+ return {binding:after,canComposeMemo:wasWritable&&writable&&mayMatch,history,sources,similarDays,tagGroups:mayMatch&&topics!==null?tags:null,
   ...(includeRecordedTimes&&{recordedAtById:new Map(entries.map(entry=>[entry.id,entry.createdAt]))}),
  };
 }
 export type JournalOriginal={entry:PublicEntry;current:RecordFields;original:RecordFields;history:PublicEntry[];historyTruncated:boolean;topicAccessVerified:boolean};
 export async function readJournalOriginal(fetcher:Fetcher,id:string,expected:JournalBinding,reference?:JournalReference,
- {requireTopicAccess=false,topic}: {requireTopicAccess?:boolean;topic?:JournalReference}={}):Promise<JournalOriginal>{
+ {requireTopicAccess=false,topic,onAccess}: {requireTopicAccess?:boolean;topic?:JournalReference;onAccess?:JournalAccessObserver}={}):Promise<JournalOriginal>{
  async function verifyAccess(){
-  const canReadTopics=await verifyJournalTopics(fetcher,expected);
+  const access=await verifyJournalAccess(fetcher,expected);
+  onAccess?.(access);
+  const {canReadTopics}=access;
   if((requireTopicAccess||topic)&&!canReadTopics)throw new JournalAccessError('topic-denied','关联主题读取权限已变化，请重新读取历史。');
   return canReadTopics;
  }
