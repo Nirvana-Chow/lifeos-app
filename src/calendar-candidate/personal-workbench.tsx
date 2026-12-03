@@ -16,6 +16,7 @@ import {CookingPlanEditor,CookingPlanOrigin,type CookingPlanNavigation} from '..
 import layout from './personal-calendar-grid.module.css';
 import s from './personal-workbench.module.css';
 import {AppleCalendarPreview} from './apple-preview-panel';
+import {calendarEventFile,CalendarFileError} from './calendar-ics';
 import {useOwnerPageVerification} from '../personal-candidate/privacy';
 type View='table'|'calendar'|'week'|'day'|'life-stages';type Kind=CalendarPersonal['calendarKind'];
 type Editor={scope:string;record:CalendarRecord|null;fields:CalendarPersonalFields;initial:string};
@@ -65,6 +66,9 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  const [editor,setEditor]=useState<Editor|null>(null),[pending,setPending]=useState<PersonalCalendarCommand|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState(''),[conflict,setConflict]=useState(false);
  const generation=useRef(0),saving=useRef(false),statusRef=useRef(status),editorRef=useRef(editor);statusRef.current=status;editorRef.current=editor;
  const editorIntent=useRef(0);
+ const exportRequest=useRef<AbortController|null>(null);
+ const [exportFeedback,setExportFeedback]=useState<{intent:number;phase:'checking'|'done'|'error';text?:string}>();
+ useEffect(()=>()=>exportRequest.current?.abort(),[]);
  const openedRoute=useRef<string|null>(null);
  const [routeRetry,setRouteRetry]=useState(0);
  const activeRef=useRef(active);
@@ -161,12 +165,14 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  function close(){
   if(!activeRef.current||!canLeave())return;
   editorIntent.current++;
+  exportRequest.current?.abort();
   setEditor(null);
   compose?.onDismiss();
  }
  async function open(record:CalendarRecord|string|null,signal?:AbortSignal){
   if(!activeRef.current||!owner||!scope||blocked||!canLeave())return false;
   const token=generation.current,intent=++editorIntent.current;
+  exportRequest.current?.abort();
   // Several details can be requested before any editor opens in the same snapshot.
   const isCurrent=()=>activeRef.current&&!signal?.aborted&&token===generation.current&&intent===editorIntent.current;
   const deadline=typeof record==='string'?AbortSignal.timeout(8_000):undefined;
@@ -215,6 +221,58 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
    }
   }
   return false;
+ }
+ async function exportSelectedCalendar(){
+  const selected=shownEditor,record=selected?.record;
+  if(compose||!owner||!scope||!record||dirty||blocked||saving.current)return;
+  const token=generation.current,intent=editorIntent.current,controller=new AbortController();
+  exportRequest.current?.abort();exportRequest.current=controller;
+  const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(8_000)]);
+  const fetcher:typeof fetch=(url,init)=>fetch(url,{...init,signal});
+  const stillSelected=()=>activeRef.current&&exportRequest.current===controller&&!controller.signal.aborted&&
+   generation.current===token&&editorIntent.current===intent&&editorRef.current===selected&&
+   !saving.current&&document.visibilityState!=='hidden';
+  async function verifyOwner(){
+   const checked=await readPersonalCalendarStatus(fetcher);
+   if(!checked.configured||scopeOf(checked)!==scope)throw Error();
+  }
+  const readSelected=async()=>{
+   const current=await readPersonalCalendarRecord(fetcher,owner,record.id);
+   if(current.id!==record.id||current.source.id!==record.source.id||current.revision!==record.revision||
+    current.updatedAt!==record.updatedAt||JSON.stringify(current.fields)!==selected.initial){
+    throw new CalendarFileError('日程已变化，请重新打开后导出。');
+   }
+   return current;
+  };
+  setExportFeedback({intent,phase:'checking'});
+  try{
+   if(readPersonalCalendarCommand(sessionStorage,owner))throw Error();
+   await verifyOwner();
+   if(!stillSelected())return;
+   const current=await readSelected();
+   if(!stillSelected())return;
+   const content=await calendarEventFile(current);
+   await verifyOwner();
+   if(!stillSelected())return;
+   // The owner-scoped detail request also checks the session before returning.
+   // Read it last so a revision committed during the status check cannot be exported.
+   await readSelected();
+   signal.throwIfAborted();
+   if(!stillSelected())return;
+   if(readPersonalCalendarCommand(sessionStorage,owner))throw Error();
+   const href=URL.createObjectURL(new Blob([content],{type:'text/calendar;charset=utf-8'}));
+   const link=document.createElement('a');
+   link.href=href;link.download='lifeos-event.ics';
+   try{link.click();}finally{window.setTimeout(()=>URL.revokeObjectURL(href),1_000);}
+   setExportFeedback({intent,phase:'done',text:'已导出该日程。'});
+  }catch(cause){
+   if(stillSelected())setExportFeedback({intent,phase:'error',text:cause instanceof CalendarFileError?cause.message:'无法核对当前日程，未导出。'});
+  }finally{
+   if(exportRequest.current===controller){
+    exportRequest.current=null;
+    setExportFeedback(current=>current?.intent===intent&&current.phase==='checking'?undefined:current);
+   }
+  }
  }
  useEffect(()=>{
   if(!active||!initialRecordId||!scope||blocked||editorRef.current)return;
@@ -285,6 +343,8 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  ],[scope,blocked,zone]);
  const table=useTable({features:dataGridFeatures,data:shown?.entries??[],columns,getRowId:record=>record.id,enableRowSelection:false,state:{pagination:{pageIndex:0,pageSize:Math.max(shown?.entries.length??0,1)}},autoResetPageIndex:false});
  const p=shownEditor?.fields.personal;
+ const exportResult=exportFeedback?.intent===editorIntent.current&&!dirty?exportFeedback:undefined;
+ const exportable=shownEditor?.record?.fields.personal;
  const editFields=(patch:Partial<CalendarPersonalFields>)=>setEditor(current=>current?{...current,fields:{...current.fields,...patch}}:current);
  const editPersonal=(patch:Record<string,unknown>)=>{if(p)editFields({personal:{...p,...patch} as CalendarPersonal});};
  const overviewLink=returnHref&&<Button variant="outline" asChild><Link href={returnHref}>返回总览</Link></Button>;
@@ -325,7 +385,12 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
     </>}
    {cookingPlan&&owner&&shownEditor.record&&p.calendarKind==='event'&&<CookingPlanOrigin binding={owner} entry={shownEditor.record} mayLeave={canLeave}/>}
    {shownEditor.record&&<details><summary>来源与版本</summary><p className={s.meta}>个人录入 · 版本 {shownEditor.record.revision}<br/>记录：{shownEditor.record.id}<br/>来源：{shownEditor.record.source.id}<br/>记录时间：{shownEditor.record.source.asOf}</p></details>}
-   </fieldset>{error&&<p role="alert" className={s.error}>{error}</p>}{shownPending&&<p role="status">原请求待确认，草稿已锁定。</p>}<footer>{shownPending?<><Button type="button" variant="outline" disabled={busy||!writable} onClick={()=>void send(shownPending)}>重试原请求</Button>{conflict&&shownPending.path&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void rebase()}>读取最新版本，保留草稿</Button>}</>:<Button type="submit" disabled={blocked||!writable}>{busy?'正在保存…':'保存日程'}</Button>}<Button type="button" variant="outline" disabled={blocked} onClick={close}>取消</Button>{!blocked&&initialRecordId===shownEditor.record?.id&&overviewLink}</footer></form>}
+   </fieldset>{error&&<p role="alert" className={s.error}>{error}</p>}{shownPending&&<p role="status">原请求待确认，草稿已锁定。</p>}
+   {!compose&&!shownPending&&exportable?.calendarKind==='event'&&exportable.schedule&&<>
+    <Button type="button" variant="outline" disabled={blocked||dirty||exportResult?.phase==='checking'} onClick={()=>void exportSelectedCalendar()}>下载日历文件（.ics）</Button>
+    {exportResult?.text&&<p role={exportResult.phase==='error'?'alert':'status'}>{exportResult.text}</p>}
+   </>}
+   <footer>{shownPending?<><Button type="button" variant="outline" disabled={busy||!writable} onClick={()=>void send(shownPending)}>重试原请求</Button>{conflict&&shownPending.path&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void rebase()}>读取最新版本，保留草稿</Button>}</>:<Button type="submit" disabled={blocked||!writable}>{busy?'正在保存…':'保存日程'}</Button>}<Button type="button" variant="outline" disabled={blocked} onClick={close}>取消</Button>{!blocked&&initialRecordId===shownEditor.record?.id&&overviewLink}</footer></form>}
   </DialogContent></Dialog>
  </section>;
 }
