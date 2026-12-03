@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {cp,mkdir,mkdtemp,symlink,writeFile} from 'node:fs/promises';
+import {cp,mkdir,mkdtemp,readFile,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
 import {chromium,expect,type Browser,type BrowserServer,type Page} from '@playwright/test';
 import {createPersonalPlatformHandler} from '../src/personal-candidate/runtime-http.ts';
 import {PersonalService} from '../src/personal-candidate/service.ts';
+import {freezePersonalCalendarCommand} from '../src/calendar-candidate/personal-client.ts';
 import type {PersonalConfig} from '../src/personal-candidate/config.ts';
 import {MemoryPort} from './helpers/platform.ts';
 import {cleanupAuthThemeFixture,trackAuthThemeProcess,type FixtureProcess} from './helpers/auth-theme-fixture-lifecycle.ts';
@@ -82,6 +83,144 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
   const shell=await fetch(origin+'/personal/schedule');
   assert.equal(shell.status,200);
   await shell.text();
+  await t.test('single calendar export', async exportTest=>{
+    const fractional=await seed('合成毫秒日程',{kind:'timed',startAt:'2030-11-01T07:00:00.250Z',
+      endAt:'2030-11-01T08:00:00Z',timeZone:'UTC'},'calendar-export-millisecond');
+    try{
+      for(const width of [1365,390])await exportTest.test(`viewport ${width}`,async viewportTest=>{
+        const page=await connectedBrowser.newPage({viewport:{width,height:900},hasTouch:width===390,timezoneId:'Asia/Shanghai'});
+        viewportTest.after(()=>page.close());
+        let access:Access='ready',writes=0,downloads=0,shifted=false,otherSpace=false;
+        let afterDetail:'deny'|'change-space'|undefined;
+        let pauseDetail:{started:ReturnType<typeof Promise.withResolvers<void>>;release:ReturnType<typeof Promise.withResolvers<void>>}|undefined;
+        const ready=makeHandler('ready',true),calendar='/api/platform/personal/calendar';
+        const requests:string[]=[];
+        page.on('download',()=>{downloads++;});
+        await page.route('**/api/platform/**',async route=>{
+          const request=route.request(),url=new URL(request.url()),method=request.method();
+          assert.equal(url.origin,origin);
+          if(method!=='GET'){writes++;return route.abort();}
+          if(url.pathname==='/api/platform/auth/get-session')return route.fulfill({json:{session:{
+            mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+180_000).toISOString(),
+          }}});
+          requests.push(url.pathname);
+          if(pauseDetail&&url.pathname===calendar+'/'+allDay.id){
+            const paused=pauseDetail;pauseDetail=undefined;paused.started.resolve();await paused.release.promise;
+          }
+          const result=await(access==='ready'||url.pathname==='/api/platform/status'?ready:handlers[access])(new Request(request.url(),{headers:{host:url.host}}));
+          if(otherSpace&&url.pathname===calendar+'/status'){
+            otherSpace=false;
+            return route.fulfill({json:{...await result.json(),spaceId:'different-synthetic-space'}});
+          }
+          if(afterDetail&&url.pathname===calendar+'/'+allDay.id&&result.ok){
+            if(afterDetail==='deny')access='denied';
+            else otherSpace=true;
+            afterDetail=undefined;
+          }
+          if(shifted&&url.pathname===calendar+'/'+allDay.id&&result.ok){
+            const value=await result.json();
+            value.entry.revision++;
+            value.entry.fields.personal.schedule.endDate='2030-11-03';
+            return route.fulfill({json:value});
+          }
+          return route.fulfill({status:result.status,body:await result.text(),headers:Object.fromEntries(result.headers)});
+        });
+        await page.goto(origin+'/personal/schedule',{waitUntil:'domcontentloaded',timeout:80_000});
+        await page.getByLabel('月历月份').fill('2030-11');
+        await page.getByRole('button',{name:'表格',exact:true}).click();
+        const show=async (title:string)=>{
+          await page.getByRole('button',{name:'查看日程：'+title,exact:true}).click();
+          const dialog=page.getByRole('dialog',{name:'编辑日程',exact:true});
+          await expect(dialog).toBeVisible();
+          await expect(dialog.getByRole('textbox',{name:'名称',exact:true})).toHaveValue(title);
+          return dialog;
+        };
+        const downloadButton=()=>page.getByRole('button',{name:'下载日历文件（.ics）',exact:true});
+        const promisedFile=async ()=>{
+          const received=page.waitForEvent('download');
+          await downloadButton().click();
+          const download=await received;
+          assert.equal(download.suggestedFilename(),'lifeos-event.ics');
+          const file=join(root,`single-event-${width}-${downloads}.ics`);
+          await download.saveAs(file);
+          return readFile(file,'utf8');
+        };
+
+        const allDayDialog=await show(allDay.title);
+        await expect(downloadButton()).toBeEnabled({timeout:4_000});
+        const before=requests.length;
+        const allDayFile=await promisedFile();
+        assert.ok(requests.slice(before).includes(calendar+'/'+allDay.id));
+        assert.match(allDayFile,/DTSTART;VALUE=DATE:20301031\r\nDTEND;VALUE=DATE:20301102\r\n/);
+        assert.match(allDayFile,/SUMMARY:合成全天日程\r\n/);
+        assert.equal((allDayFile.match(/BEGIN:VEVENT/g)??[]).length,1);
+        assert.doesNotMatch(allDayFile,/DESCRIPTION|RELATED-TO|ATTENDEE|ORGANIZER|synthetic-calendar-owner|synthetic-calendar-space/);
+        assert.ok(!allDayFile.includes(allDay.id));
+        await expect(allDayDialog.getByText('已导出该日程。',{exact:true})).toBeVisible();
+        await allDayDialog.getByRole('textbox',{name:'名称',exact:true}).fill('未保存的日程标题');
+        await expect(downloadButton()).toBeDisabled();
+        await allDayDialog.getByRole('textbox',{name:'名称',exact:true}).fill(allDay.title);
+
+        shifted=true;
+        await downloadButton().click();
+        await expect(allDayDialog.getByText('日程已变化，请重新打开后导出。',{exact:true})).toBeVisible();
+        shifted=false;
+        assert.equal(downloads,1);
+
+        const interrupted={started:Promise.withResolvers<void>(),release:Promise.withResolvers<void>()};
+        try{
+          pauseDetail=interrupted;
+          await downloadButton().click();
+          await interrupted.started.promise;
+          await allDayDialog.getByRole('button',{name:'关闭',exact:true}).click();
+          await show(timed.title);
+        }finally{interrupted.release.resolve();}
+        assert.equal(downloads,1);
+        const timedFile=await promisedFile();
+        assert.match(timedFile,/DTSTART:20301101T153000Z\r\nDTEND:20301101T170500Z\r\n/);
+        assert.ok(!timedFile.includes(allDay.title));
+        assert.equal(downloads,2);
+
+        await page.getByRole('dialog').getByRole('button',{name:'关闭',exact:true}).click();
+        const fractionalDialog=await show(fractional.title);
+        await downloadButton().click();
+        await expect(fractionalDialog.getByText('该日程含毫秒，无法无损导出。',{exact:true})).toBeVisible();
+        assert.equal(downloads,2);
+
+        await fractionalDialog.getByRole('button',{name:'关闭',exact:true}).click();
+        const accessDialog=await show(allDay.title);
+        afterDetail='deny';
+        const deniedStatus=page.waitForResponse(response=>response.url()===origin+calendar+'/status'&&response.status()===403);
+        await downloadButton().click();
+        await deniedStatus;
+        await expect(accessDialog.getByText('无法核对当前日程，未导出。',{exact:true})).toBeVisible();
+        access='ready';
+        afterDetail='change-space';
+        const wrongSpace=page.waitForResponse(async response=>response.url()===origin+calendar+'/status'&&response.ok()&&
+          (await response.json()).spaceId==='different-synthetic-space');
+        await downloadButton().click();
+        await wrongSpace;
+        await expect(accessDialog.getByText('无法核对当前日程，未导出。',{exact:true})).toBeVisible();
+        assert.equal(downloads,2);
+        const fields={title:allDay.title,text:'',occurredOn:null,personal:{
+          type:'calendar',schemaVersion:1,calendarKind:'event',schedule:{kind:'all-day',startDate:'2030-10-31',endDate:'2030-11-02'},
+          links:{project:null,domain:null,people:[]},
+        }};
+        const binding={ownerId:config.ownerId,spaceId:config.spaceId};
+        const key='lifeos.personal.calendar.pending.v1:'+JSON.stringify(binding);
+        const pending=freezePersonalCalendarCommand(binding,fields,null,'calendar-export-unknown-write');
+        await page.evaluate(({key,pending})=>sessionStorage.setItem(key,JSON.stringify(pending)),{key,pending});
+        await page.reload({waitUntil:'domcontentloaded'});
+        await expect(page.getByRole('dialog',{name:'待确认日程',exact:true})).toBeVisible();
+        await expect(downloadButton()).toHaveCount(0);
+        assert.equal(downloads,2);
+        assert.equal(writes,0);
+      });
+    }finally{
+      repository.rows.delete(fractional.id);
+      repository.historyRows=repository.historyRows.filter(row=>row.id!==fractional.id);
+    }
+  });
   for(const [width,theme] of [[1365,'light'],[390,'dark']] as const)await t.test(`viewport ${width}`,async viewportTest=>{
     const page:Page=await connectedBrowser.newPage({viewport:{width,height:900},hasTouch:width===390,colorScheme:theme,timezoneId:width===390?'PST8PDT':'Asia/Shanghai'});
     viewportTest.after(()=>page.close());
