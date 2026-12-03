@@ -51,7 +51,7 @@ async function read(fetcher:Fetcher,path:string,signal?:AbortSignal):Promise<Rec
 async function journalAccess(fetcher:Fetcher,signal?:AbortSignal){
  const value=await read(fetcher,'status',signal);
  if(typeof value.ownerId!=='string'||!value.ownerId||typeof value.spaceId!=='string'||!value.spaceId||value.storageVerified!==true||!Array.isArray(value.allowedTypes)||!value.allowedTypes.includes('journal'))throw new JournalAccessError('binding-invalid','本人日记空间尚未开放。');
- return {binding:{ownerId:value.ownerId,spaceId:value.spaceId},canReadTopics:value.allowedTypes.includes('topic')};
+ return {binding:{ownerId:value.ownerId,spaceId:value.spaceId},canReadTopics:value.allowedTypes.includes('topic'),writable:value.writable===true};
 }
 export async function verifyJournalTopics(fetcher:Fetcher,expected:JournalBinding,signal?:AbortSignal){
  const {binding,canReadTopics}=await journalAccess(fetcher,signal);
@@ -122,7 +122,7 @@ export async function readJournalHistory(fetcher:Fetcher=fetch,{includeRecordedT
   try{topics=await readJournalTopicSnapshot(fetcher,before.spaceId);}
   catch{/* Records with unchecked topic pins retain an unknown category. */}
  }
- const {binding:after,canReadTopics:topicsStillAllowed}=await journalAccess(fetcher);
+ const {binding:after,canReadTopics:topicsStillAllowed,writable}=await journalAccess(fetcher);
  if(bindingKey(before)!==bindingKey(after))throw Error('本人空间已变化，请重新读取。');
  const mayMatch=canReadTopics&&topicsStillAllowed;
  const {sources,matchRecords,uncheckedDates,tags}=recordSources(history,mayMatch?topics??[]:[],includeSimilarDays&&mayMatch);
@@ -132,7 +132,7 @@ export async function readJournalHistory(fetcher:Fetcher=fetch,{includeRecordedT
   else if(topics===null)similarDays={state:'unknown'};
   else similarDays={state:'ready',asOf:history.today,records:matchRecords,uncheckedDates};
  }
- return {binding:after,history,sources,similarDays,tagGroups:mayMatch&&topics!==null?tags:null,
+ return {binding:after,canComposeMemo:writable&&topicsStillAllowed,history,sources,similarDays,tagGroups:mayMatch&&topics!==null?tags:null,
   ...(includeRecordedTimes&&{recordedAtById:new Map(entries.map(entry=>[entry.id,entry.createdAt]))}),
  };
 }
