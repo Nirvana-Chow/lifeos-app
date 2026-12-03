@@ -52,7 +52,7 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
   databaseName:'fixture',approval:'personal-manual-v1',allowedTypes:['todo','journal','topic']} as const;
  const repo=new MemoryPort();
  repo.readCurrentSnapshot=async owner=>structuredClone([...repo.rows.values()].filter(row=>row.ownerId===owner));
- let writable=false,mfa=true,failSnapshot=false,failDetail=false,detailReadCount=0;
+ let writable=false,mfa=true,topicsAllowed=true,failSnapshot=false,failDetail=false,detailReadCount=0;
  let denyThoughtRead:{path:string;status:401|403}|null=null;
  let holdHistory:Promise<void>|undefined;
  let supersedeNextPatch=false;
@@ -96,6 +96,10 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
    const competing=await compete(target.href,command,'synthetic-newer-readback');
    assert.equal(competing.status,200);
   }
+  if(path==='/api/platform/personal/status'&&response.ok&&!topicsAllowed){
+   const status=await response.json();
+   return route.fulfill({status:response.status,json:{...status,allowedTypes:status.allowedTypes.filter((type:string)=>type!=='topic')}});
+  }
   return route.fulfill({status:response.status,json:await response.json()});
  });
  await page.goto(url,{waitUntil:'domcontentloaded',timeout:90000});
@@ -114,6 +118,18 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  writable=true;
  await page.goto(url,{waitUntil:'domcontentloaded'});
  await expect(newMemo).toBeVisible({timeout:10000});
+ const showTags=memos.getByRole('button',{name:'按标签查找',exact:true});
+ await showTags.click();
+ await expect(memos.getByText('当前记录还没有已核验的标签。',{exact:true})).toBeVisible();
+ await expect(newMemo).toBeVisible();
+ await showTags.click();
+ topicsAllowed=false;
+ await showTags.click();
+ await expect(memos.getByText('当前无法核对记录标签。',{exact:true})).toBeVisible();
+ await expect(newMemo).toHaveCount(0,{timeout:5000});
+ assert.equal(commands.length,0);
+ topicsAllowed=true;
+ await journal.getByRole('button',{name:'重新读取历史',exact:true}).click();
  await newMemo.click();
  await expect(thoughtEditor).toBeVisible();
  await expect(page).toHaveURL(url);
@@ -468,6 +484,15 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  assert.equal(JSON.parse(commands[12].body).fields.title,thoughtTitle);
  await page.reload({waitUntil:'domcontentloaded'});
  await expect(thoughtEditor).toHaveCount(0);
+ await expect(newMemo).toBeVisible();
+ topicsAllowed=false;
+ await memos.getByRole('link',{name:thoughtTitle,exact:true}).click();
+ await expect(memos.getByRole('article',{name:'随手记原文'})).toContainText('Synthetic thought body');
+ await expect(newMemo).toHaveCount(0);
+ assert.equal(commands.length,13);
+ topicsAllowed=true;
+ await journal.getByRole('button',{name:'重新读取历史',exact:true}).click();
+ await expect(newMemo).toBeVisible();
  await memos.getByRole('link',{name:thoughtTitle,exact:true}).click();
  await expect(memos.getByRole('article',{name:'随手记原文'})).toContainText('Synthetic thought body');
 

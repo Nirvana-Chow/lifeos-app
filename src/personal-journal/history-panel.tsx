@@ -15,7 +15,12 @@ import s from './history.module.css';
 
 type TimelineRow={record:JournalHistoryRow;source:'diary'|'memos'};
 type OpenTimelineOriginal=(event:MouseEvent<HTMLAnchorElement>,id:string,requireTopicAccess:boolean)=>void;
+type JournalSnapshot=Awaited<ReturnType<typeof readJournalHistory>>;
 const timelinePageSize=20;
+
+function withoutJournalTopics(snapshot:JournalSnapshot):JournalSnapshot{
+ return {...snapshot,canComposeMemo:false,tagGroups:null,similarDays:{state:'unauthorized'}};
+}
 
 function TimelineList({rows,label,moreLabel,onOpen}:{rows:TimelineRow[];label:string;moreLabel:string;onOpen:OpenTimelineOriginal}){
  const [limit,setLimit]=useState(timelinePageSize);
@@ -63,7 +68,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
  renderEditor?:(onSaved:()=>void,journalDay?:string,memoBinding?:JournalBinding)=>ReactNode;activityLink?:ReactNode;
 }){
  const verified=useOwnerPageVerification(),hasPrivacyBoundary=verified!==null;
- const [snapshot,setSnapshot]=useState<Awaited<ReturnType<typeof readJournalHistory>>|null>(null),[detail,setDetail]=useState<JournalOriginal|null>(null),[busy,setBusy]=useState(true),[error,setError]=useState('');
+ const [snapshot,setSnapshot]=useState<JournalSnapshot|null>(null),[detail,setDetail]=useState<JournalOriginal|null>(null),[busy,setBusy]=useState(true),[error,setError]=useState('');
  const [browseView,setBrowseView]=useState<'calendar'|'timeline'|'gallery'>('calendar');
  const [period,setPeriod]=useState<JournalPeriod|null>(null);
  const [periodDate,setPeriodDate]=useState<string|null>(null);
@@ -119,7 +124,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
    }
    const original=id?await readJournalOriginal(fetch,id,result.binding,reference!):null;
    if(token!==generation.current)return;
-   setSnapshot(original&&!original.topicAccessVerified?{...result,tagGroups:null,similarDays:{state:'unauthorized'}}:result);
+   setSnapshot(original&&!original.topicAccessVerified?withoutJournalTopics(result):result);
    setDetail(original);
   }catch(reason){if(token===generation.current)setError(reason instanceof Error?reason.message:'日记暂时无法读取，请重试。');}
   finally{if(token===generation.current)setBusy(false);}
@@ -146,7 +151,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
   try{
    const allowed=await verifyJournalTopics(fetch,snapshot.binding,signal);
    if(signal.aborted||token!==generation.current)return;
-   if(!allowed)setSnapshot(current=>current===snapshot?{...current,tagGroups:null,similarDays:{state:'unauthorized'}}:current);
+   if(!allowed)setSnapshot(current=>current===snapshot?withoutJournalTopics(current):current);
    return allowed;
   }catch(reason){
    if(signal.aborted||token!==generation.current)return;
@@ -165,7 +170,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
    if(!reference)throw Error('日记已不在当前快照中，请重新读取历史。');
    const original=await readJournalOriginal(fetch,id,snapshot.binding,reference,{requireTopicAccess,topic});
    if(token===generation.current){
-    if(!original.topicAccessVerified)setSnapshot({...snapshot,tagGroups:null,similarDays:{state:'unauthorized'}});
+    if(!original.topicAccessVerified)setSnapshot(withoutJournalTopics(snapshot));
     originalTrigger.current=trigger;setDetail(original);
    }
   }
@@ -174,7 +179,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
    if(reason instanceof JournalAccessError&&reason.kind==='topic-stale'){
     setTagState('unavailable');setCheckedTags([]);
    }else if(reason instanceof JournalAccessError&&reason.kind==='topic-denied'){
-    setSnapshot({...snapshot,tagGroups:null,similarDays:{state:'unauthorized'}});
+    setSnapshot(withoutJournalTopics(snapshot));
    }else{
     setSnapshot(null);setPeriodDate(null);
    }
@@ -192,7 +197,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
    const tags=await rereadJournalTags(fetch,snapshot.binding,snapshot.tagGroups,controller.signal);
    if(controller.signal.aborted||tagCheck.current!==controller)return;
    setCheckedTags(tags??[]);setTagState(tags?'ready':'unavailable');
-   if(!tags)setSnapshot(current=>current===snapshot?{...current,tagGroups:null,similarDays:{state:'unauthorized'}}:current);
+   if(!tags)setSnapshot(current=>current===snapshot?withoutJournalTopics(current):current);
   }catch(reason){
    if(controller.signal.aborted||tagCheck.current!==controller)return;
    if(reason instanceof JournalAccessError&&reason.kind==='binding-invalid'){
