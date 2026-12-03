@@ -2,8 +2,8 @@
 
 import {MessageSquareText} from 'lucide-react';
 import dynamic from 'next/dynamic';
-import {usePathname} from 'next/navigation';
-import {createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode} from 'react';
+import {usePathname, useRouter} from 'next/navigation';
+import {createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
 import type {PersonalBinding} from '../personal-candidate/client';
 import type {AssistantProposal, AssistantProposalKind} from '../personal-candidate/assistant-proposals';
 import type {PersonalEditorFields} from '../personal-candidate/editor';
@@ -14,17 +14,25 @@ import {AssistantConfigurationChanged, getAssistantStatus, previewAssistantPropo
 import styles from './web-assistant.module.css';
 
 type ReviewTodo = (fields: PersonalEditorFields, binding: PersonalBinding, trigger: HTMLElement | null, onSaved: () => void) => boolean;
+type NavigateToTodo = (push: (href: string) => void) => boolean;
 type AssistantBindings = {
   dialogId: string;
   open: (trigger: HTMLButtonElement) => void;
   expanded: boolean;
+  floating: RefObject<HTMLButtonElement | null>;
   registerTodoReview: (review: ReviewTodo) => () => void;
+  registerTodoNavigation: (navigate: NavigateToTodo) => () => void;
 };
 const AssistantContext = createContext<AssistantBindings | null>(null);
 
 export function useWebAssistantTodoReview(review: ReviewTodo) {
   const register = useContext(AssistantContext)?.registerTodoReview;
   useLayoutEffect(() => register?.(review), [register, review]);
+}
+
+export function useWebAssistantTodoNavigation(navigate: NavigateToTodo) {
+  const register = useContext(AssistantContext)?.registerTodoNavigation;
+  useLayoutEffect(() => register?.(navigate), [register, navigate]);
 }
 
 export function WebAssistantHeaderButton() {
@@ -34,7 +42,7 @@ export function WebAssistantHeaderButton() {
 function AssistantButton({position}: {position: 'header' | 'floating'}) {
   const assistant = useContext(AssistantContext);
   if (!assistant) return null;
-  return <Button type="button" size="icon" variant={position === 'header' ? 'ghost' : 'default'}
+  return <Button ref={position === 'floating' ? assistant.floating : undefined} type="button" size="icon" variant={position === 'header' ? 'ghost' : 'default'}
     className={position === 'header' ? `lo-icon-button ${styles.header}` : styles.floating}
     aria-label="网页助手" title="网页助手" aria-haspopup="dialog" aria-expanded={assistant.expanded}
     aria-controls={assistant.expanded ? assistant.dialogId : undefined} data-assistant-launcher={position}
@@ -49,6 +57,7 @@ const labels: Record<AssistantProposalKind, string> = {todo: '待办', calendar:
 
 type Draft = {spaceId: string; text: string};
 type ProposalDraft = {id: number; fields: AssistantProposal; initial: AssistantProposal};
+type TodoContinuation = {from: string; draft: Draft; policy: string; proposalId: number};
 type ManualEdit = {kind: AssistantProposalKind; title?: string; body?: string; date?: string | null};
 type Prepared = {draft: Draft; retainedEdits: ManualEdit[]} & (
   | {policy: string; fields: AssistantPreview; proposals?: never}
@@ -84,6 +93,7 @@ function retainManualEdits(prepared: Prepared, policy: string | null): Prepared 
 
 export function WebAssistant({ownerId, children}: {ownerId: string; children: ReactNode}) {
   const path = usePathname();
+  const router = useRouter();
   const sessionActive = useDeviceSessionActive();
   const allowedPath = !!ownerId && !(/^\/personal\/oauth(?:\/|$)/.test(path));
   const [requested, setRequested] = useState(false);
@@ -92,11 +102,14 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   const [draft, setDraft] = useState<Draft | null>(null);
   const [prepared, setPrepared] = useState<Prepared | null>(null);
   const [native, setNative] = useState<NativeReview | null>(null);
+  const [continuation, setContinuation] = useState<TodoContinuation | null>(null);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   const dialogId = useId();
   const input = useRef<HTMLTextAreaElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const floating = useRef<HTMLButtonElement>(null);
+  const navigateToTodo = useRef<NavigateToTodo | null>(null);
   const reviewTodo = useRef<ReviewTodo | null>(null);
   const previewCall = useRef<AbortController | null>(null);
   const handoff = useRef(false);
@@ -109,6 +122,8 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   const activePreview = policy && matchingDraft?.policy === policy ? matchingDraft : null;
   const preview = current?.canDraftTodo ? activePreview?.fields : null;
   const proposals = activePreview?.proposals;
+  const shownProposals = continuation && path === '/personal' && continuation.draft === draft && continuation.policy === policy
+    ? proposals?.filter(item => item.id === continuation.proposalId) : proposals;
   const retainedEdits = matchingDraft?.retainedEdits ?? [];
   const proposalKinds = current?.proposalKinds;
   const canPrepare = !!policy && (proposalKinds ? proposalKinds.length > 0 : current?.canDraftTodo === true);
@@ -116,6 +131,14 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   const nativeActiveRef = useRef(nativeActive);
   useLayoutEffect(() => { nativeActiveRef.current = nativeActive; }, [nativeActive]);
   const canUseTodoEditor = !stale && path === '/personal' && current?.canDraftTodo === true;
+  const canContinueTodo = !stale && current?.canDraftTodo === true && !!current.configurationRevision &&
+    (path === '/personal/schedule' || path === '/personal/journal');
+  const [registerTodoNavigation] = useState(() => (navigate: NavigateToTodo) => {
+    navigateToTodo.current = navigate;
+    return () => {
+      if (navigateToTodo.current === navigate) navigateToTodo.current = null;
+    };
+  });
   const [registerTodoReview] = useState(() => (review: ReviewTodo) => {
     reviewTodo.current = review;
     return () => {
@@ -171,6 +194,7 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
       if (result) {
         const nextPolicy = result.configurationRevision ? previewPolicy(result) : null;
         setDraft(previous => previous?.spaceId === result.binding.spaceId ? previous : null);
+        setContinuation(previous => previous?.draft.spaceId === result.binding.spaceId && previous.policy === nextPolicy ? previous : null);
         setPrepared(previous => previous?.draft.spaceId === result.binding.spaceId
           ? retainManualEdits(previous, nextPolicy) : null);
         setStatus({kind: 'ready', value: result});
@@ -185,7 +209,19 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
     if (shown && current) input.current?.focus({preventScroll: true});
   }, [shown, current]);
 
+  useEffect(() => {
+    if (!continuation || path === continuation.from) return;
+    if (path !== '/personal') {
+      setContinuation(null);
+      return;
+    }
+    trigger.current = floating.current;
+    handoff.current = false;
+    setRequested(true);
+  }, [continuation, path]);
+
   function close() {
+    setContinuation(null);
     setRequested(false);
     resetRequest();
   }
@@ -295,6 +331,18 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
     close();
   }
 
+  function continueTodo(item: ProposalDraft) {
+    if (!shown || !canContinueTodo || continuation || !draft || !policy || previewCall.current ||
+      item.fields.kind !== 'todo' || !proposals?.includes(item)) return;
+    if (!navigateToTodo.current?.(href => router.push(href, {scroll: false}))) {
+      setError('请先处理当前编辑或待核对的保存。待办建议已保留。');
+      return;
+    }
+    handoff.current = true;
+    close();
+    setContinuation({from: path, draft, policy, proposalId: item.id});
+  }
+
   function dismissNative() {
     setNative(null);
     requestAnimationFrame(() => {
@@ -307,9 +355,10 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   }
 
   if (!allowedPath) return children;
-  return <AssistantContext.Provider value={{dialogId, expanded: shown, registerTodoReview,
+  return <AssistantContext.Provider value={{dialogId, expanded: shown, floating, registerTodoReview, registerTodoNavigation,
     open: button => {
       if (native) return;
+      setContinuation(null);
       trigger.current = button;
       handoff.current = false;
       setRequested(true);
@@ -346,6 +395,7 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
               previewCall.current = null;
               setWorking(false);
               setPrepared(null);
+              setContinuation(null);
               setError('');
               setDraft({spaceId: current.binding.spaceId, text: next});
             }}/>
@@ -367,9 +417,9 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
             </div>)}
           </details>
         </section>}
-        {proposals && <section className={styles.proposals} aria-label="记录建议">
-          {proposals.length === 0 && <p role="status">当前没有待核对的建议。原文仍可编辑。</p>}
-          {proposals.map(item => {
+        {shownProposals && <section className={styles.proposals} aria-label="记录建议">
+          {shownProposals.length === 0 && <p role="status">当前没有待核对的建议。原文仍可编辑。</p>}
+          {shownProposals.map(item => {
             const fields = item.fields;
             const {kind, title, body} = fields;
             const enabled = proposalKinds?.includes(kind);
@@ -387,7 +437,9 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
                     <input type="date" value={fields.date ?? ''} disabled={working} onChange={event =>
                       updateProposal(item.id, {...fields, date: event.target.value || null})}/></label>}
                 {kind === 'todo' && !canUseTodoEditor
-                  ? <p>在事项页面重新打开助手即可继续核对。</p>
+                  ? canContinueTodo
+                    ? <Button type="button" variant="outline" disabled={working} onClick={() => continueTodo(item)}>前往事项核对</Button>
+                    : <p>在事项页面重新打开助手即可继续核对。</p>
                   : <Button type="button" variant="outline" disabled={working} onClick={() => void review(item)}>核对{labels[kind]}</Button>}
               </> : <p>当前无权核对此建议。</p>}
             </div>;
