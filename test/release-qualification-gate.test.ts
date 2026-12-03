@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {existsSync,mkdtempSync,mkdirSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -335,11 +336,15 @@ test('dispatch verifies main identity and rejects unsupported events',()=>{
  assert.throws(()=>gate.verifyReleaseScope({...context,event:'unknown'}),/RELEASE_SCOPE_UNCONFIRMED/);
 });
 
-test('real CLI classifies first as full with browser disabled and retains exact-attempt build evidence',()=>{
+test('real CLI retains exact-attempt custody only after successful canonical qualification',()=>{
  const f=fixture();
  try {
   f.put('src/screen.tsx','synthetic UI');
+  const workflowBytes='name: Synthetic qualification pin\n';
+  f.put(workflowPath,workflowBytes);
   const head=f.commit(),eventFile=join(f.directory,'event.json'),preload=join(f.directory,'preload.mjs'),output=join(f.directory,'output');
+  const runnerTemp=join(f.directory,'runner-temp'),receipt=join(runnerTemp,'lifeos-ci-image-custody.json');
+  mkdirSync(runnerTemp);
   writeFileSync(eventFile,JSON.stringify(f.context(head).payload));
   const a=attempt('full',{sha:head});
   const responses={[attemptUrl(51,1)]:a.response,'/actions/artifacts/601':a.compiled,'/actions/artifacts/602':a.image};
@@ -349,7 +354,8 @@ test('real CLI classifies first as full with browser disabled and retains exact-
     cwd:f.directory,encoding:'utf8',timeout:5000,
     env:{NODE_ENV:'test',PATH:process.env.PATH,SOURCE_SHA:head,GITHUB_SHA:head,GITHUB_WORKFLOW_SHA:head,GITHUB_WORKFLOW_REF:repo.full_name+'/'+resolvedWorkflow+'@refs/heads/main',
      GITHUB_EVENT_NAME:event,GITHUB_EVENT_PATH:eventFile,GITHUB_REPOSITORY:repo.full_name,GITHUB_REPOSITORY_ID:String(repo.id),
-     GITHUB_REF:'refs/heads/main',GITHUB_RUN_ID:'51',GITHUB_RUN_ATTEMPT:'1',GITHUB_OUTPUT:output,CI_NEEDS:JSON.stringify(needs)},
+     GITHUB_REF:'refs/heads/main',GITHUB_RUN_ID:'51',GITHUB_RUN_ATTEMPT:'1',GITHUB_OUTPUT:output,CI_NEEDS:JSON.stringify(needs),
+     RUNNER_TEMP:runnerTemp},
    });
   };
   const classifyResult=run('--classify',{});
@@ -357,15 +363,33 @@ test('real CLI classifies first as full with browser disabled and retains exact-
   assert.match(readFileSync(output,'utf8'),/^profile=full\naudit=true\nidentity=/);
   const good=run('--verify',responses);
   assert.equal(good.status,0,good.stderr);
-  assert.equal(JSON.parse(good.stdout).visual,'not-scheduled');
+  assert.deepEqual(JSON.parse(good.stdout),{sourceSha:head,runId:51,runAttempt:1,profile:'full',visual:'not-scheduled'});
+  const custody={
+   format:'lifeos-ci-image-custody-v1',
+   identity:{repository:repo.full_name,repositoryId:repo.id,sourceSha:head,runId:'51',runAttempt:'1',
+    workflowId:404768741,workflowPath,workflowSha256:createHash('sha256').update(workflowBytes).digest('hex')},
+   event:'push',ref:'refs/heads/main',
+   artifact:{id:602,name:a.image.name,digest:a.image.digest,bytes:a.image.size_in_bytes},
+   manifestSha256:'e'.repeat(64),image:{id:'sha256:'+'d'.repeat(64),buildId:'synthetic_build'},
+   deploymentAuthorization:'none',
+  };
+  assert.deepEqual(JSON.parse(readFileSync(receipt,'utf8')),custody);
+  assert.equal(run('--verify',responses).status,1,'an existing custody file must never be overwritten');
+  assert.deepEqual(JSON.parse(readFileSync(receipt,'utf8')),custody);
+  unlinkSync(receipt);
   const manual=attempt('full',{sha:head,event:'workflow_dispatch'});
   const manualResult=run('--verify',{[attemptUrl(51,1)]:manual.response,'/actions/artifacts/601':manual.compiled},workflowPath,manual.needs,'workflow_dispatch');
   assert.equal(manualResult.status,0,manualResult.stderr);
+  assert.equal(existsSync(receipt),false);
+  const wrongArtifact={...responses,'/actions/artifacts/602':{...a.image,name:a.image.name.replace(/-1$/,'-2')}};
+  assert.match(run('--verify',wrongArtifact).stderr,/NAMED_ARTIFACT_UNCONFIRMED/);
+  assert.equal(existsSync(receipt),false);
   assert.match(run('--verify',responses,'.github/workflows/other.yml').stderr,/SOURCE_IDENTITY_UNCONFIRMED/);
   a.rendered.status='in_progress';
   const rejected=run('--verify',responses);
   assert.equal(rejected.status,1);
   assert.match(rejected.stderr,/REQUIRED_JOB_UNCONFIRMED/);
+  assert.equal(existsSync(receipt),false);
  }finally{f.close();}
 });
 

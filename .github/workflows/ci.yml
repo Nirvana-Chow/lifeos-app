@@ -798,3 +798,11 @@ jobs:
           path: ${{ runner.temp }}/full-green-source.txt
           retention-days: 90
           if-no-files-found: error
+      - name: Publish exact image custody receipt
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lifeos-ci-image-custody-v1-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lifeos-ci-image-custody.json
+          retention-days: 1
+          if-no-files-found: error

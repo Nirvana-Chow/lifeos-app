@@ -42,3 +42,15 @@ test('required security and data fixtures remain named and production CI never l
  for(const scenario of ['recovery','permit'])
   assert.equal(workflow.split('run_scenario '+scenario+'\n').length-1,1,scenario);
 });
+
+test('only the successful eligibility job in a push publishes an exact custody receipt',()=>{
+ const eligibility=workflow.split('\n  eligibility:\n')[1]!;
+ const step=eligibility.split('\n      - name: Publish exact image custody receipt\n')[1];
+ assert.ok(step);
+ assert.match(step,/^        if: github\.event_name == 'push'$/m);
+ assert.match(step,/^          name: lifeos-ci-image-custody-v1-\$\{\{ github\.sha \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}$/m);
+ assert.match(step,/^          path: \$\{\{ runner\.temp \}\}\/lifeos-ci-image-custody\.json$/m);
+ assert.match(step,/^          if-no-files-found: error$/m);
+ assert.ok(eligibility.indexOf('node scripts/release-qualification.ts --verify')<eligibility.indexOf('name: Publish exact image custody receipt'));
+ assert.equal(workflow.split('name: Publish exact image custody receipt').length,2);
+});
