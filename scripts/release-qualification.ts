@@ -1,8 +1,9 @@
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
+import {isAbsolute,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {appendFileSync, readFileSync} from 'node:fs';
+import {appendFileSync, readFileSync, writeFileSync} from 'node:fs';
 import {fullGreenRecord, localReleaseDecision, outputDecision, type Decision} from './release-policy.ts';
 
 const repository='Nirvana-Chow/lifeos-app';
@@ -174,15 +175,18 @@ function checkProducers(jobs:Map<string,Row>,full:boolean,observation?:{audit:bo
 
 async function verifiedArtifact(apiRead:typeof api,artifactId:unknown,name:string,id:Identity) {
  confirmed(typeof artifactId==='string'&&positive(Number(artifactId))&&String(Number(artifactId))===artifactId,'NAMED_ARTIFACT_UNCONFIRMED');
+ const numericId=Number(artifactId);
  const artifact=await apiRead('/actions/artifacts/'+artifactId);
- confirmed(artifact.id===Number(artifactId)&&artifact.name===name&&artifact.expired===false&&
-  positive(artifact.size_in_bytes)&&typeof artifact.digest==='string'&&artifact.digest.length===71&&artifact.digest.startsWith('sha256:')&&
-  hashPattern.test(artifact.digest.slice(7))&&artifact.workflow_run?.id===id.runId&&artifact.workflow_run.head_sha===id.sha&&artifact.workflow_run.head_branch==='main'&&
+ const {digest,size_in_bytes:bytes}=artifact;
+ confirmed(artifact.id===numericId&&artifact.name===name&&artifact.expired===false&&
+  positive(bytes)&&typeof digest==='string'&&digest.length===71&&digest.startsWith('sha256:')&&
+  hashPattern.test(digest.slice(7))&&artifact.workflow_run?.id===id.runId&&artifact.workflow_run.head_sha===id.sha&&artifact.workflow_run.head_branch==='main'&&
   artifact.workflow_run.repository_id===repositoryId&&artifact.workflow_run.head_repository_id===repositoryId,'NAMED_ARTIFACT_UNCONFIRMED');
+ return {id:numericId,name,digest,bytes};
 }
 
 // Event is trusted workflow context supplied only after main/source/scope guards, never artifact data.
-export async function verifyAttempt(id:Identity,needs:Row,apiRead:typeof api,wait:(milliseconds:number)=>Promise<unknown>=delay,event:AttemptEvent='push') {
+async function verifyAttemptEvidence(id:Identity,needs:Row,apiRead:typeof api,wait:(milliseconds:number)=>Promise<unknown>,event:AttemptEvent) {
  confirmed(typeof id.sha==='string'&&shaPattern.test(id.sha)&&positive(id.runId)&&positive(id.attempt),'ATTEMPT_IDENTITY_UNCONFIRMED');
  const outputs=needs.policy?.outputs;
  confirmed(outputs?.identity===identityString(id)&&
@@ -218,7 +222,9 @@ export async function verifyAttempt(id:Identity,needs:Row,apiRead:typeof api,wai
  };
  let incomplete=await observe();
  await verifiedArtifact(apiRead,rendered['compiled-id'],'lifeos-compiled-'+identityString(id).replaceAll(':','-'),id);
- if(event==='push')await verifiedArtifact(apiRead,rendered['image-artifact-id'],'lifeos-ci-image-v2-'+identityString(id).replaceAll(':','-'),id);
+ const artifact=event==='push'
+  ?await verifiedArtifact(apiRead,rendered['image-artifact-id'],'lifeos-ci-image-v2-'+identityString(id).replaceAll(':','-'),id)
+  :null;
  // GitHub can report a completed job before all of its named steps are available.
  // Re-observe incomplete evidence only. A contradictory result is terminal.
  for(const milliseconds of [1000,2000,4000,8000,15000,30000,30000]) {
@@ -227,7 +233,14 @@ export async function verifyAttempt(id:Identity,needs:Row,apiRead:typeof api,wai
   incomplete=await observe();
  }
  if(incomplete!==null)throw Error(incomplete);
- return {sourceSha:id.sha,runId:id.runId,runAttempt:id.attempt,profile:outputs.profile,visual:'not-scheduled'};
+ return {
+  summary:{sourceSha:id.sha,runId:id.runId,runAttempt:id.attempt,profile:outputs.profile,visual:'not-scheduled'},
+  custody:artifact&&{artifact,manifestSha256:rendered['manifest-sha256'],image:{id:rendered['image-id'],buildId:rendered['build-id']}},
+ };
+}
+
+export async function verifyAttempt(id:Identity,needs:Row,apiRead:typeof api,wait:(milliseconds:number)=>Promise<unknown>=delay,event:AttemptEvent='push') {
+ return (await verifyAttemptEvidence(id,needs,apiRead,wait,event)).summary;
 }
 
 function verifyRunOwner(run:Row,id:Identity,workflowId:number) {
@@ -309,8 +322,18 @@ async function main() {
   outputDecision(decision);
   appendFileSync(process.env.GITHUB_OUTPUT!,`audit=${dependencyAuditRequired(decision,event)}\nidentity=${identityString(id)}\n`);
  } else if(process.argv[2]==='--verify') {
-  const result=await verifyAttempt(id,JSON.parse(process.env.CI_NEEDS!),api,delay,event as AttemptEvent);
-  console.log(JSON.stringify(result));
+  const {summary,custody}=await verifyAttemptEvidence(id,JSON.parse(process.env.CI_NEEDS!),api,delay,event as AttemptEvent);
+  if(custody) {
+   const runnerTemp=process.env.RUNNER_TEMP;
+   confirmed(runnerTemp&&isAbsolute(runnerTemp),'IMAGE_CUSTODY_DIRECTORY_UNCONFIRMED');
+   // Release authority still comes from the receiver's completed-run and policy checks.
+   const receipt={format:'lifeos-ci-image-custody-v1',identity:{
+    repository,repositoryId,sourceSha:id.sha,runId:String(id.runId),runAttempt:String(id.attempt),
+    workflowId:fullGreenRecord.workflowId,workflowPath:path,workflowSha256:sha256(gitBytes(id.sha,path)),
+   },event:'push',ref:'refs/heads/main',...custody,deploymentAuthorization:'none'};
+   writeFileSync(join(runnerTemp,'lifeos-ci-image-custody.json'),JSON.stringify(receipt)+'\n',{flag:'wx',mode:0o600});
+  }
+  console.log(JSON.stringify(summary));
  } else throw Error('MODE_REQUIRED');
 }
 if(process.argv[1]===fileURLToPath(import.meta.url))main().catch(error=>{
