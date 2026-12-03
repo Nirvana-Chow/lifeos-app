@@ -1,3 +1,4 @@
+import {readHistoricalDiaryEvidence} from '../import-preview/historical-diary-source.ts';
 import {clonePersonalJSON} from './editor.ts';
 import {preserveOmittedPlanning} from './planning.ts';
 import {readTodoClientEnvelope,validateTodoExpression,validateTodoOriginalLine} from './todo-capture.ts';
@@ -42,7 +43,10 @@ function matches(command:PersonalCommand,value:unknown):value is PublicEntry{
   else if(command.type==='todo'){
    const {channel}=readTodoClientEnvelope(original,command.spaceId);
    if(command.id===null&&channel&&channel!=='owner-web')return false;
-  }else object(original,['marker','spaceId','type','input']);
+  }else{
+   object(original,['marker','spaceId','type','input',...(command.type==='journal'?['historicalDiary']:[])]);
+   if('historicalDiary'in original)readHistoricalDiaryEvidence(original.historicalDiary,object(original.input,['spaceId','confirmed','fields']).fields);
+  }
   validateId(value.id);validateId(value.source.id);validateRevision(value.revision);
   const fields=command.body.fields;
   const normalized=command.type==='todo'?validateTodo(fields):validateInbox({...normalizePersonalFields(command.type,fields),disposition:'reference'});

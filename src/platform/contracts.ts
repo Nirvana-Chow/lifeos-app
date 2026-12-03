@@ -44,6 +44,8 @@ export interface PlatformRepository {
  readWindow?(owner:string,mode:WindowMode,position:WindowPosition,limit:number):Promise<WindowRow[]>;
  list(owner:string,kind:Kind):Promise<StoredEntry[]>;
  history(owner:string,kind:Kind,id:string):Promise<StoredEntry[]>;
+ /** Internal migration verification: exact first revision of a currently bound imported journal. */
+ readImportedJournalOriginal?(owner:string,spaceId:string,id:string,sourceId:string):Promise<StoredEntry|null>;
  exportSnapshot(owner:string):Promise<{entries:StoredEntry[];history:StoredEntry[]}>;
  get(owner:string,kind:Kind,id:string):Promise<StoredEntry|null>;
  transaction<T>(owner:string,key:string,fn:(tx:Transaction)=>Promise<T>):Promise<T>;
