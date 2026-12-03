@@ -65,7 +65,7 @@ import {WorkspaceLayoutSettings, WorkspaceLayoutToggle} from "../workbench/works
 import {CategoryGrid} from "./category-grid";
 import {CollapseSidebarIcon,ExpandSidebarIcon,OpenNavigationIcon,SearchNavigationIcon,SettingsNavigationIcon,TodoNavigationIcon} from '../workbench/navigation-icons';
 import {useOwnerModules,OwnerModuleLinks} from './owner-module-navigation';
-import {WebAssistantHeaderButton} from '../web-assistant/web-assistant';
+import {WebAssistantHeaderButton,useWebAssistantTodoNavigation} from '../web-assistant/web-assistant';
 import {PersonalSearchDialogTrigger} from '../personal-search/dialog';
 import {OwnerReleaseNotice} from './owner-release-notice';
 import {LogoutButton,useOwnerPageVerification} from '../personal-candidate/privacy';
@@ -627,13 +627,27 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
     setSettingsPanel(panel);
     return true;
   }
+  function mayNavigate(next: WorkspacePage) {
+    return !restoringHistory.current &&
+      !(page==='requirements' && next!==page && requirementNavigationGuard.current?.()===false) &&
+      !(classificationPlanId && props.classificationCloseGuard?.current?.()===false) &&
+      !(settingsOpen && props.settingsCloseGuard?.current?.()===false) &&
+      props.onBeforeNavigate?.()!==false;
+  }
+  useWebAssistantTodoNavigation(push => {
+    if (props.saving || props.uncertain || !mayNavigate('tasks')) return false;
+    const destination=workspaceHref('tasks');
+    if (contentRoute) pushUnifiedRoute(destination);
+    else push(destination);
+    return true;
+  });
   function navigate(
     next: WorkspacePage,
     areaId: string | null = null,
     projectId: string | null = null,
     nextSettingsPanel:SettingsPanel=defaultSettingsPanel,
   ) {
-    if (restoringHistory.current || page==='requirements'&&next!==page&&requirementNavigationGuard.current?.()===false || classificationPlanId && props.classificationCloseGuard?.current?.()===false || settingsOpen && props.settingsCloseGuard?.current?.() === false || props.onBeforeNavigate?.() === false) return false;
+    if (!mayNavigate(next)) return false;
     const destination=next==='settings'?workspaceLocationHref({page:'settings',panel:nextSettingsPanel}):workspaceHref(next);
     if(contentRoute){
       pushUnifiedRoute(destination);

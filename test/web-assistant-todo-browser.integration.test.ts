@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {on} from 'node:events';
-import {cp,mkdir,mkdtemp,symlink,writeFile} from 'node:fs/promises';
+import {cp,mkdir,mkdtemp,readFile,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import test from 'node:test';
@@ -22,12 +22,19 @@ test('the private site launches one scoped assistant on mobile and desktop and s
   }
  });
  t.diagnostic('Synthetic fixture '+root);
- await Promise.all(['personal','login'].map(dir=>mkdir(join(root,'app',dir),{recursive:true})));
+ await Promise.all(['personal/schedule','personal/journal','login'].map(dir=>mkdir(join(root,'app',dir),{recursive:true})));
  await Promise.all([
-  ...['layout.tsx','globals.css','theme.css','personal/layout.tsx','personal/page.tsx'].map(file=>cp(join(source,'app',file),join(root,'app',file))),
+  ...['layout.tsx','globals.css','theme.css','personal/layout.tsx','personal/page.tsx','personal/schedule/page.tsx','personal/journal/page.tsx'].map(file=>cp(join(source,'app',file),join(root,'app',file))),
   cp(join(source,'postcss.config.mjs'),join(root,'postcss.config.mjs')),cp(join(source,'src'),join(root,'src'),{recursive:true}),
   symlink(join(source,'node_modules'),join(root,'node_modules')),symlink(join(source,'components'),join(root,'components')),
  ]);
+ const layoutPath=join(root,'app/personal/layout.tsx');
+ const layout=await readFile(layoutPath,'utf8');
+ const children='{children}</PersistentPersonalWorkspace>';
+ assert.ok(layout.includes(children));
+ await writeFile(layoutPath,"import Link from 'next/link';\n"+
+  layout.replace(children,'{children}<Link href="/personal/journal" prefetch={false}>合成站内日记入口</Link>'+
+   '<Link href="/personal?page=tasks" prefetch={false}>合成站内事项入口</Link></PersistentPersonalWorkspace>'));
  await writeFile(join(root,'app/login/page.tsx'),'export default function Page(){return <h1>Synthetic login</h1>}');
  await writeFile(join(root,'next.config.mjs'),'export default {devIndicators:false};\n');
  await writeFile(join(root,'src/platform/runtime.ts'),`
@@ -545,6 +552,178 @@ test('the private site launches one scoped assistant on mobile and desktop and s
  await expect(retained).toHaveCount(0);
  assert.equal(writes.length,2);
  assert.equal(calendarWrites.length,2);
+
+ // The launcher lives on the genuine dedicated routes. Continue only the
+ // selected suggestion across client-side navigation, with no mutation yet.
+ assistantSpace=spaceId;
+ configurationRevision='fixture-continuation-revision';
+ await page.goto(origin+'/personal/schedule',{waitUntil:'domcontentloaded',timeout:60_000});
+ await page.getByRole('button',{name:'新建日程',exact:true}).click();
+ const sourceEditor=page.getByRole('dialog',{name:'新建日程'});
+ const sourceDraft='仍需保留的合成日程草稿';
+ await sourceEditor.getByLabel('名称').fill(sourceDraft);
+ // The source modal normally hides the launcher. Trigger the existing button
+ // programmatically to exercise the independent navigation guard as well.
+ await floating.evaluate(button=>(button as HTMLButtonElement).click());
+ await input.fill('合成来源编辑守卫测试');
+ await assistant.getByRole('button',{name:'发送并生成建议'}).click();
+ const continueFromCalendar=assistant.getByRole('button',{name:'前往事项核对'});
+ const discard=page.waitForEvent('dialog');
+ const continueClick=continueFromCalendar.click();
+ const confirmation=await discard;
+ assert.equal(confirmation.message(),'放弃尚未保存的日程修改？');
+ await confirmation.dismiss();
+ await continueClick;
+ await expect(page).toHaveURL(origin+'/personal/schedule');
+ await expect(assistant.getByRole('alert')).toContainText('待办建议已保留');
+ await closeAssistant();
+ await expect(sourceEditor.getByLabel('名称')).toHaveValue(sourceDraft);
+ denyCalendarReadback=true;
+ await sourceEditor.getByRole('button',{name:'保存日程'}).click();
+ const sourcePending=page.getByRole('dialog',{name:'待确认日程'});
+ await expect(sourcePending.getByRole('button',{name:'重试原请求'})).toBeEnabled();
+ await floating.evaluate(button=>(button as HTMLButtonElement).click());
+ await continueFromCalendar.click();
+ await expect(page).toHaveURL(origin+'/personal/schedule');
+ await expect(assistant.getByRole('alert')).toContainText('待办建议已保留');
+ await closeAssistant();
+ assert.equal(writes.length,2);
+ denyCalendarReadback=false;
+ await sourcePending.getByRole('button',{name:'重试原请求'}).click();
+ await expect(sourcePending).toHaveCount(0);
+ for(const pathname of ['/personal/schedule','/personal/journal']){
+  await page.goto(origin+pathname,{waitUntil:'domcontentloaded',timeout:60_000});
+  await floating.click();
+  const raw='仅进入预览的合成原话 '+pathname;
+  const title='本人确认的续办标题 '+pathname;
+  const previousWrites:number=writes.length;
+  const previousReads:number=reads.length;
+  const previousPreviews:number=previewBodies.length;
+  await input.fill(raw);
+  await assistant.getByRole('button',{name:'发送并生成建议'}).click();
+  await expect(proposals.getByRole('heading')).toHaveText(['日程','待办','随手记']);
+  const selected=proposals.getByRole('group',{name:'待办',exact:true});
+  await selected.getByRole('textbox',{name:'标题'}).fill(title);
+  await selected.getByRole('button',{name:'前往事项核对'}).click();
+  await expect(page).toHaveURL(url);
+  await expect(input).toHaveValue(raw);
+  await expect(proposals.getByRole('heading')).toHaveText(['待办']);
+  await expect(selected.getByRole('textbox',{name:'标题'})).toHaveValue(title);
+  await expect(editor).toHaveCount(0);
+  await expect(page.getByRole('grid',{includeHidden:true})).toBeAttached();
+  assert.ok(await page.evaluate(value=>![...Object.values(localStorage),...Object.values(sessionStorage)]
+   .some(stored=>stored.includes(value)),raw));
+  assert.equal(writes.length,previousWrites);
+  assert.equal(previewBodies.length,previousPreviews+1);
+  await selected.getByRole('button',{name:'核对待办'}).click();
+  await expect(assistant).toHaveCount(0);
+  await expect(editor.getByRole('textbox',{name:'标题',exact:true})).toHaveValue(title);
+  assert.equal(writes.length,previousWrites);
+  if(pathname==='/personal/schedule'){
+   await page.keyboard.press('Escape');
+   await expect(editor).toHaveCount(0);
+   assert.equal(writes.length,previousWrites);
+   assert.equal(reads.length,previousReads);
+   await floating.click();
+   await expect(input).toHaveValue(raw);
+   await expect(selected.getByRole('textbox',{name:'标题'})).toHaveValue(title);
+   await closeAssistant();
+  }else{
+   await editor.getByRole('button',{name:'保存待办',exact:true}).click();
+   await expect(editor).toHaveCount(0);
+   assert.equal(writes.length,previousWrites+1);
+   assert.equal(reads.length,previousReads+1);
+   assert.equal(JSON.parse(writes.at(-1)!.body).fields.title,title);
+  }
+ }
+ for(const denial of ['space-changed','todo-revoked']){
+  assistantSpace=spaceId;
+  allowedKinds=['todo'];
+  proposalKinds=['todo','calendar','memo'];
+  await page.goto(origin+'/personal/journal',{waitUntil:'domcontentloaded',timeout:60_000});
+  await floating.click();
+  const protectedText='只在已授权原空间的续办建议 '+denial;
+  await input.fill(protectedText);
+  await assistant.getByRole('button',{name:'发送并生成建议'}).click();
+  const writesBeforeDenial:number=writes.length;
+  await expect(assistant.getByRole('button',{name:'前往事项核对'})).toBeVisible();
+  if(denial==='space-changed')assistantSpace='another-space';
+  else{
+   allowedKinds=['life'];
+   proposalKinds=['calendar','memo'];
+  }
+  await assistant.getByRole('button',{name:'前往事项核对'}).click();
+  await expect(page).toHaveURL(url);
+  await expect(input).toHaveValue(denial==='space-changed'?'':protectedText);
+  await expect(proposals).toHaveCount(0);
+  const reviewTodo=assistant.getByRole('button',{name:'核对待办',exact:true});
+  if(denial==='space-changed')await expect(reviewTodo).toBeDisabled();
+  else await expect(reviewTodo).toHaveCount(0);
+  await expect(editor).toHaveCount(0);
+  assert.equal(writes.length,writesBeforeDenial);
+ }
+ const historyPage=page;
+ async function continueFromHistory(raw:string){
+  assistantSpace=spaceId;
+  allowedKinds=['todo'];
+  proposalKinds=['todo','calendar','memo'];
+  await historyPage.goto(origin+'/personal',{waitUntil:'domcontentloaded',timeout:60_000});
+  await historyPage.getByRole('link',{name:'合成站内日记入口'}).click();
+  await expect(historyPage).toHaveURL(origin+'/personal/journal');
+  await floating.click();
+  await input.fill(raw);
+  await assistant.getByRole('button',{name:'发送并生成建议'}).click();
+  await assistant.getByRole('button',{name:'前往事项核对'}).click();
+  await expect(historyPage).toHaveURL(url);
+  await expect(proposals.getByRole('heading')).toHaveText(['待办']);
+ }
+
+ await t.test('two Back traversals and a later visit do not reopen the completed handoff',async()=>{
+  const raw='返回时保留、但不自动打开的原文';
+  await continueFromHistory(raw);
+  const previousWrites:number=writes.length;
+  await historyPage.goBack();
+  await expect(historyPage).toHaveURL(origin+'/personal/journal');
+  await expect(assistant).toHaveCount(0);
+  await historyPage.goBack();
+  await expect(historyPage).toHaveURL(origin+'/personal');
+  await expect(assistant).toHaveCount(0);
+  await historyPage.getByRole('link',{name:'合成站内事项入口'}).click();
+  await expect(historyPage).toHaveURL(url);
+  await expect(assistant).toHaveCount(0);
+  await floating.click();
+  await expect(input).toHaveValue(raw);
+  await expect(proposals.getByRole('heading')).toHaveText(['日程','待办','随手记']);
+  assert.equal(writes.length,previousWrites);
+ });
+
+ await t.test('a late review response cannot enter the native editor after Back to the settings query',async()=>{
+  await continueFromHistory('在设置页不应收到的迟到建议');
+  const previousWrites:number=writes.length;
+  await historyPage.evaluate(()=> {
+   const current=location.href;
+   history.replaceState(history.state,'','/personal?page=settings');
+   history.pushState(history.state,'',current);
+  });
+  const fresh=Promise.withResolvers<void>();
+  holdAssistantStatus=fresh.promise;
+  const started=historyPage.waitForRequest(request=>request.url().endsWith('/assistant/status'));
+  await assistant.getByRole('button',{name:'核对待办',exact:true}).click();
+  await started;
+  try{
+   await historyPage.goBack();
+   await expect(historyPage).toHaveURL(origin+'/personal?page=settings');
+  }finally{
+   fresh.resolve();
+  }
+  await expect(assistant).toHaveCount(0);
+  await expect(editor).toHaveCount(0);
+  await historyPage.goForward();
+  await expect(historyPage).toHaveURL(url);
+  await expect(assistant).toHaveCount(0);
+  await expect(editor).toHaveCount(0);
+  assert.equal(writes.length,previousWrites);
+ });
  assert.deepEqual(network,[]);
  assert.deepEqual(errors,[]);
 });
