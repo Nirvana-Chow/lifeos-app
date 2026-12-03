@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {on} from 'node:events';
-import {cp,mkdir,mkdtemp,symlink,writeFile} from 'node:fs/promises';
+import {cp,mkdir,mkdtemp,readFile,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import test from 'node:test';
@@ -28,6 +28,13 @@ test('the private site launches one scoped assistant on mobile and desktop and s
   cp(join(source,'postcss.config.mjs'),join(root,'postcss.config.mjs')),cp(join(source,'src'),join(root,'src'),{recursive:true}),
   symlink(join(source,'node_modules'),join(root,'node_modules')),symlink(join(source,'components'),join(root,'components')),
  ]);
+ const layoutPath=join(root,'app/personal/layout.tsx');
+ const layout=await readFile(layoutPath,'utf8');
+ const children='{children}</PersistentPersonalWorkspace>';
+ assert.ok(layout.includes(children));
+ await writeFile(layoutPath,"import Link from 'next/link';\n"+
+  layout.replace(children,'{children}<Link href="/personal/journal" prefetch={false}>合成站内日记入口</Link>'+
+   '<Link href="/personal?page=tasks" prefetch={false}>合成站内事项入口</Link></PersistentPersonalWorkspace>'));
  await writeFile(join(root,'app/login/page.tsx'),'export default function Page(){return <h1>Synthetic login</h1>}');
  await writeFile(join(root,'next.config.mjs'),'export default {devIndicators:false};\n');
  await writeFile(join(root,'src/platform/runtime.ts'),`
@@ -655,6 +662,68 @@ test('the private site launches one scoped assistant on mobile and desktop and s
   await expect(editor).toHaveCount(0);
   assert.equal(writes.length,writesBeforeDenial);
  }
+ const historyPage=page;
+ async function continueFromHistory(raw:string){
+  assistantSpace=spaceId;
+  allowedKinds=['todo'];
+  proposalKinds=['todo','calendar','memo'];
+  await historyPage.goto(origin+'/personal',{waitUntil:'domcontentloaded',timeout:60_000});
+  await historyPage.getByRole('link',{name:'合成站内日记入口'}).click();
+  await expect(historyPage).toHaveURL(origin+'/personal/journal');
+  await floating.click();
+  await input.fill(raw);
+  await assistant.getByRole('button',{name:'发送并生成建议'}).click();
+  await assistant.getByRole('button',{name:'前往事项核对'}).click();
+  await expect(historyPage).toHaveURL(url);
+  await expect(proposals.getByRole('heading')).toHaveText(['待办']);
+ }
+
+ await t.test('two Back traversals and a later visit do not reopen the completed handoff',async()=>{
+  const raw='返回时保留、但不自动打开的原文';
+  await continueFromHistory(raw);
+  const previousWrites:number=writes.length;
+  await historyPage.goBack();
+  await expect(historyPage).toHaveURL(origin+'/personal/journal');
+  await expect(assistant).toHaveCount(0);
+  await historyPage.goBack();
+  await expect(historyPage).toHaveURL(origin+'/personal');
+  await expect(assistant).toHaveCount(0);
+  await historyPage.getByRole('link',{name:'合成站内事项入口'}).click();
+  await expect(historyPage).toHaveURL(url);
+  await expect(assistant).toHaveCount(0);
+  await floating.click();
+  await expect(input).toHaveValue(raw);
+  await expect(proposals.getByRole('heading')).toHaveText(['日程','待办','随手记']);
+  assert.equal(writes.length,previousWrites);
+ });
+
+ await t.test('a late review response cannot enter the native editor after Back to the settings query',async()=>{
+  await continueFromHistory('在设置页不应收到的迟到建议');
+  const previousWrites:number=writes.length;
+  await historyPage.evaluate(()=> {
+   const current=location.href;
+   history.replaceState(history.state,'','/personal?page=settings');
+   history.pushState(history.state,'',current);
+  });
+  const fresh=Promise.withResolvers<void>();
+  holdAssistantStatus=fresh.promise;
+  const started=historyPage.waitForRequest(request=>request.url().endsWith('/assistant/status'));
+  await assistant.getByRole('button',{name:'核对待办',exact:true}).click();
+  await started;
+  try{
+   await historyPage.goBack();
+   await expect(historyPage).toHaveURL(origin+'/personal?page=settings');
+  }finally{
+   fresh.resolve();
+  }
+  await expect(assistant).toHaveCount(0);
+  await expect(editor).toHaveCount(0);
+  await historyPage.goForward();
+  await expect(historyPage).toHaveURL(url);
+  await expect(assistant).toHaveCount(0);
+  await expect(editor).toHaveCount(0);
+  assert.equal(writes.length,previousWrites);
+ });
  assert.deepEqual(network,[]);
  assert.deepEqual(errors,[]);
 });

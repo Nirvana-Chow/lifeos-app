@@ -2,12 +2,13 @@
 
 import {MessageSquareText} from 'lucide-react';
 import dynamic from 'next/dynamic';
-import {usePathname, useRouter} from 'next/navigation';
-import {createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
+import {usePathname, useRouter, useSearchParams} from 'next/navigation';
+import {createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
 import type {PersonalBinding} from '../personal-candidate/client';
 import type {AssistantProposal, AssistantProposalKind} from '../personal-candidate/assistant-proposals';
 import type {PersonalEditorFields} from '../personal-candidate/editor';
 import {useDeviceSessionActive} from '../session-duration/guard';
+import {workspaceHref} from '../workbench/private-navigation';
 import {Button} from '../ui-review/ui/button';
 import {Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle} from '../ui-review/ui/dialog';
 import {AssistantConfigurationChanged, getAssistantStatus, previewAssistantProposals, previewAssistantTodo, type AssistantPreview, type AssistantStatus} from './client';
@@ -72,6 +73,12 @@ type NativeReview = {
 };
 type Lookup = {kind: 'loading' | 'unavailable'} | {kind: 'ready' | 'stale'; value: AssistantStatus};
 const empty = {kind: 'loading'} as const;
+const todoDestination = workspaceHref('tasks');
+
+function browserHref() {
+  const {pathname, search, hash} = window.location;
+  return pathname + search + hash;
+}
 
 function previewPolicy(status: AssistantStatus) {
   const {ownerId, spaceId} = status.binding;
@@ -93,6 +100,8 @@ function retainManualEdits(prepared: Prepared, policy: string | null): Prepared 
 
 export function WebAssistant({ownerId, children}: {ownerId: string; children: ReactNode}) {
   const path = usePathname();
+  const search = useSearchParams().toString();
+  const href = path + (search ? '?' + search : '');
   const router = useRouter();
   const sessionActive = useDeviceSessionActive();
   const allowedPath = !!ownerId && !(/^\/personal\/oauth(?:\/|$)/.test(path));
@@ -102,7 +111,8 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   const [draft, setDraft] = useState<Draft | null>(null);
   const [prepared, setPrepared] = useState<Prepared | null>(null);
   const [native, setNative] = useState<NativeReview | null>(null);
-  const [continuation, setContinuation] = useState<TodoContinuation | null>(null);
+  const continuation = useRef<TodoContinuation | null>(null);
+  const [presentedTodo, setPresentedTodo] = useState<TodoContinuation | null>(null);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   const dialogId = useId();
@@ -113,7 +123,7 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   const reviewTodo = useRef<ReviewTodo | null>(null);
   const previewCall = useRef<AbortController | null>(null);
   const handoff = useRef(false);
-  const shown = allowedPath && sessionActive && requested && !hidden;
+  const shown = allowedPath && sessionActive && requested && !hidden && (!presentedTodo || href === todoDestination);
   const current = 'value' in status ? status.value : null;
   const stale = status.kind === 'stale';
   const text = current && draft?.spaceId === current.binding.spaceId ? draft.text : '';
@@ -122,8 +132,8 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   const activePreview = policy && matchingDraft?.policy === policy ? matchingDraft : null;
   const preview = current?.canDraftTodo ? activePreview?.fields : null;
   const proposals = activePreview?.proposals;
-  const shownProposals = continuation && path === '/personal' && continuation.draft === draft && continuation.policy === policy
-    ? proposals?.filter(item => item.id === continuation.proposalId) : proposals;
+  const shownProposals = presentedTodo && href === todoDestination && presentedTodo.draft === draft && presentedTodo.policy === policy
+    ? proposals?.filter(item => item.id === presentedTodo.proposalId) : proposals;
   const retainedEdits = matchingDraft?.retainedEdits ?? [];
   const proposalKinds = current?.proposalKinds;
   const canPrepare = !!policy && (proposalKinds ? proposalKinds.length > 0 : current?.canDraftTodo === true);
@@ -146,13 +156,40 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
     };
   });
 
-  function resetRequest() {
+  const resetRequest = useCallback(() => {
     previewCall.current?.abort();
     previewCall.current = null;
     setWorking(false);
     setError('');
     setStatus(empty);
-  }
+  }, []);
+
+  const clearContinuation = useCallback(() => {
+    continuation.current = null;
+    setPresentedTodo(null);
+  }, []);
+
+  const close = useCallback(() => {
+    clearContinuation();
+    setRequested(false);
+    resetRequest();
+  }, [clearContinuation, resetRequest]);
+
+  const cancelContinuation = useCallback(() => {
+    if (!continuation.current) return;
+    handoff.current = true;
+    close();
+  }, [close]);
+
+  useLayoutEffect(() => {
+    // Cancel before the workspace can intercept and reverse a traversal.
+    window.addEventListener('popstate', cancelContinuation, true);
+    window.addEventListener('hashchange', cancelContinuation);
+    return () => {
+      window.removeEventListener('popstate', cancelContinuation, true);
+      window.removeEventListener('hashchange', cancelContinuation);
+    };
+  }, [cancelContinuation]);
 
   useEffect(() => {
     const hide = () => {
@@ -173,17 +210,17 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
       document.removeEventListener('visibilitychange', visibility);
       previewCall.current?.abort();
     };
-  }, []);
+  }, [resetRequest]);
 
   useEffect(() => {
     if (allowedPath) return;
     setRequested(false);
     resetRequest();
-  }, [allowedPath]);
+  }, [allowedPath, resetRequest]);
 
   useEffect(() => {
     if (!sessionActive) resetRequest();
-  }, [sessionActive]);
+  }, [sessionActive, resetRequest]);
 
   useEffect(() => {
     if (!shown) return;
@@ -194,7 +231,8 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
       if (result) {
         const nextPolicy = result.configurationRevision ? previewPolicy(result) : null;
         setDraft(previous => previous?.spaceId === result.binding.spaceId ? previous : null);
-        setContinuation(previous => previous?.draft.spaceId === result.binding.spaceId && previous.policy === nextPolicy ? previous : null);
+        const intent = continuation.current;
+        if (intent && (intent.draft.spaceId !== result.binding.spaceId || intent.policy !== nextPolicy)) clearContinuation();
         setPrepared(previous => previous?.draft.spaceId === result.binding.spaceId
           ? retainManualEdits(previous, nextPolicy) : null);
         setStatus({kind: 'ready', value: result});
@@ -203,28 +241,30 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
       if (!controller.signal.aborted) setStatus({kind: 'unavailable'});
     });
     return () => controller.abort();
-  }, [ownerId, shown]);
+  }, [clearContinuation, ownerId, shown]);
 
   useEffect(() => {
     if (shown && current) input.current?.focus({preventScroll: true});
   }, [shown, current]);
 
-  useEffect(() => {
-    if (!continuation || path === continuation.from) return;
-    if (path !== '/personal') {
-      setContinuation(null);
+  useLayoutEffect(() => {
+    const intent = continuation.current;
+    if (!intent) return;
+    const destination = browserHref();
+    if (presentedTodo) {
+      if (destination !== todoDestination) cancelContinuation();
+      return;
+    }
+    if (destination === intent.from) return;
+    if (destination !== todoDestination) {
+      cancelContinuation();
       return;
     }
     trigger.current = floating.current;
     handoff.current = false;
+    setPresentedTodo(intent);
     setRequested(true);
-  }, [continuation, path]);
-
-  function close() {
-    setContinuation(null);
-    setRequested(false);
-    resetRequest();
-  }
+  }, [cancelContinuation, href, presentedTodo]);
 
   function invalidatePreview(value: AssistantStatus) {
     setPrepared(previous => previous?.draft === draft ? retainManualEdits(previous, null) : previous);
@@ -317,7 +357,8 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
     if (proposal && proposal.kind !== 'todo') {
       setNative({fields: proposal, binding: current.binding, onSaved: saved, key: crypto.randomUUID()});
     } else {
-      if (!canUseTodoEditor) return;
+      if (!canUseTodoEditor || presentedTodo && (continuation.current !== presentedTodo ||
+        item?.id !== presentedTodo.proposalId || browserHref() !== todoDestination)) return;
       const todo = proposal ?? preview;
       const fields: PersonalEditorFields = todo
         ? {title: todo.title, text: todo.body, date: todo.date ?? '', status: 'open'}
@@ -332,15 +373,17 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   }
 
   function continueTodo(item: ProposalDraft) {
-    if (!shown || !canContinueTodo || continuation || !draft || !policy || previewCall.current ||
+    if (!shown || !canContinueTodo || continuation.current || !draft || !policy || previewCall.current ||
       item.fields.kind !== 'todo' || !proposals?.includes(item)) return;
-    if (!navigateToTodo.current?.(href => router.push(href, {scroll: false}))) {
+    continuation.current = {from: browserHref(), draft, policy, proposalId: item.id};
+    if (!navigateToTodo.current?.(destination => router.push(destination, {scroll: false}))) {
+      clearContinuation();
       setError('请先处理当前编辑或待核对的保存。待办建议已保留。');
       return;
     }
     handoff.current = true;
-    close();
-    setContinuation({from: path, draft, policy, proposalId: item.id});
+    setRequested(false);
+    resetRequest();
   }
 
   function dismissNative() {
@@ -358,7 +401,7 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
   return <AssistantContext.Provider value={{dialogId, expanded: shown, floating, registerTodoReview, registerTodoNavigation,
     open: button => {
       if (native) return;
-      setContinuation(null);
+      clearContinuation();
       trigger.current = button;
       handoff.current = false;
       setRequested(true);
@@ -395,7 +438,7 @@ export function WebAssistant({ownerId, children}: {ownerId: string; children: Re
               previewCall.current = null;
               setWorking(false);
               setPrepared(null);
-              setContinuation(null);
+              clearContinuation();
               setError('');
               setDraft({spaceId: current.binding.spaceId, text: next});
             }}/>
