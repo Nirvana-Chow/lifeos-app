@@ -3,7 +3,7 @@ import Link from 'next/link';
 import {useCallback,useEffect,useMemo,useRef,useState,type MouseEvent,type ReactNode} from 'react';
 import {Button} from '../ui-review/ui/button';
 import {JournalAccessError,readJournalHistory,readJournalOriginal,rereadJournalTags,verifyJournalTopics,
- type JournalHistory,type JournalHistoryRow,type JournalOriginal,type JournalReference,type JournalTagGroup} from './history';
+ type JournalBinding,type JournalHistory,type JournalHistoryRow,type JournalOriginal,type JournalReference,type JournalTagGroup} from './history';
 import {JournalCoveragePanel} from './coverage-panel';
 import {JournalGallery} from './gallery';
 import {useOwnerPageVerification} from '../personal-candidate/privacy';
@@ -57,9 +57,10 @@ function JournalTimeline({history,memos,topicsVerified,classificationPending,onO
  </section>;
 }
 
-export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,renderEditor,activityLink}:{
+export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,onComposeMemo,renderEditor,activityLink}:{
  recordLink:string|null;onRecordLinkClose:()=>void;onBeforeOpen?:()=>boolean;
- renderEditor?:(onSaved:()=>void,journalDay?:string)=>ReactNode;activityLink?:ReactNode;
+ onComposeMemo?:(binding:JournalBinding)=>void;
+ renderEditor?:(onSaved:()=>void,journalDay?:string,memoBinding?:JournalBinding)=>ReactNode;activityLink?:ReactNode;
 }){
  const verified=useOwnerPageVerification(),hasPrivacyBoundary=verified!==null;
  const [snapshot,setSnapshot]=useState<Awaited<ReturnType<typeof readJournalHistory>>|null>(null),[detail,setDetail]=useState<JournalOriginal|null>(null),[busy,setBusy]=useState(true),[error,setError]=useState('');
@@ -255,6 +256,8 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,r
   <section className={s.panel} aria-labelledby="records-memos">
    <div className={s.heading}><h2 id="records-memos" ref={memosHeading} tabIndex={-1}>Memos</h2>
     <div className={s.headingActions}>
+     {verified!==false&&snapshot?.canComposeMemo&&onComposeMemo&&
+      <Button type="button" size="sm" variant="outline" aria-haspopup="dialog" onClick={()=>onComposeMemo(snapshot.binding)}>新增随手记</Button>}
      {activityLink}
      {verified!==false&&snapshot&&(snapshot.tagGroups!==null||tagState!=='closed')&&
       <Button type="button" size="xs" variant="link" className={s.tagAction} aria-expanded={tagState!=='closed'} onClick={()=>void toggleTags()}>按标签查找</Button>}
@@ -283,7 +286,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,r
    </div>
    {busy&&<p role="status">正在核对日记与服务器日期…</p>}
    {error&&<p role="alert" className={s.error}>{error}</p>}
-   {renderEditor?.(()=>void load(),history?.today)}
+   {renderEditor?.(()=>void load(),history?.today,snapshot?.canComposeMemo?snapshot.binding:undefined)}
    <details className={s.disclosure} open={showHappened} onToggle={event=>setShowHappened(event.currentTarget.open)}><summary>查看日记里写下的发生事项</summary>
     {showHappened&&<>
     <p className={s.meta}>仅显示本人写在当天日记「发生」段落里的内容。</p>

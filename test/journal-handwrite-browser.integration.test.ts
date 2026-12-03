@@ -70,7 +70,7 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
   if(target.origin!==origin){external.push(target.origin);return route.abort();}
   if(!path.startsWith('/api/platform/'))return route.continue();
   if(path.startsWith('/api/platform/install/'))return route.fulfill({status:404,body:''});
-  if(path==='/api/platform/status')return route.fulfill({json:{scope:'isolated-synthetic-review'}});
+  if(path==='/api/platform/status')return route.fulfill({json:{scope:'personal-manual-candidate',ownerId:config.ownerId,spaceId:config.spaceId}});
   if(path.endsWith('/auth/get-session'))return route.fulfill({json:{session:{mfaVerified:mfa,sessionDurationMode:'fixed',sessionDurationSeconds:3600,expiresAt:new Date(Date.now()+3600000).toISOString()}}});
   if(request.method()==='GET'&&denyThoughtRead&&path===denyThoughtRead.path)
    return route.fulfill({status:denyThoughtRead.status,contentType:'text/plain',body:'Synthetic authorization rejection'});
@@ -102,16 +102,22 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  const journal=page.getByRole('region',{name:'日记',exact:true});
  const memos=page.getByRole('region',{name:'Memos',exact:true});
  const write=journal.getByRole('button',{name:'写日记',exact:true});
+ const newMemo=memos.getByRole('button',{name:'新增随手记',exact:true});
  await expect(journal.getByText(/北京时间/)).toBeVisible({timeout:30000});
  await expect(write).toHaveCount(0);
+ await expect(newMemo).toHaveCount(0);
  await expect(memos.getByRole('link',{name:'查看每日活动 · 记录与开发'})).toHaveAttribute('href','/personal/activity');
  const thoughtEditor=page.getByRole('dialog',{name:'新增思考',exact:true});
  await page.goto(thoughtUrl,{waitUntil:'domcontentloaded'});
  await expect(journal.getByText('当前没有新增思考权限。',{exact:true})).toBeVisible();
  await expect(thoughtEditor).toHaveCount(0);
  writable=true;
- await page.goto(thoughtUrl,{waitUntil:'domcontentloaded'});
+ await page.goto(url,{waitUntil:'domcontentloaded'});
+ await expect(newMemo).toBeVisible({timeout:10000});
+ await newMemo.click();
  await expect(thoughtEditor).toBeVisible();
+ await expect(page).toHaveURL(url);
+ assert.equal(commands.length,0);
  const thoughtTitleInput=thoughtEditor.getByLabel('标题',{exact:true});
  const thoughtBodyInput=thoughtEditor.getByLabel('正文',{exact:true});
  const recheck=thoughtEditor.getByRole('button',{name:'重新核对标签',exact:true});
@@ -138,6 +144,7 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
  await expect(page.getByText('登录已到期或需要重新验证',{exact:true})).toBeVisible();
  await expect(write).toBeHidden();
+ await expect(newMemo).toBeHidden();
  mfa=true;
  await page.goto(url,{waitUntil:'domcontentloaded',timeout:90000});
  await expect(journal.getByText(/北京时间/)).toBeVisible({timeout:30000});
@@ -391,7 +398,8 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  assert.equal(commands.length,11);
  assert.equal(repo.rows.get(savedRow.id)?.revision,8);
 
- await page.goto(thoughtUrl,{waitUntil:'domcontentloaded'});
+ await page.goto(url,{waitUntil:'domcontentloaded'});
+ await newMemo.click();
  const thoughtTitle='Synthetic overview thought';
  const thoughtBody='Synthetic thought body';
  await thoughtEditor.getByLabel('标题',{exact:true}).fill(thoughtTitle);
@@ -464,7 +472,9 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  await expect(memos.getByRole('article',{name:'随手记原文'})).toContainText('Synthetic thought body');
 
  await page.setViewportSize({width:390,height:844});
- await page.goto(thoughtUrl,{waitUntil:'domcontentloaded'});
+ await page.goto(url,{waitUntil:'domcontentloaded'});
+ await newMemo.click();
+ await expect(page).toHaveURL(url);
  const retainedTitle='Synthetic unfinished thought for the draft list';
  const retainedBody='\n \n  Synthetic unfinished thought\t for the draft list  \nKeep the complete second line.';
  await thoughtBodyInput.fill(retainedBody);
@@ -482,12 +492,22 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  await expect(thoughtTitleInput).toHaveAttribute('placeholder',retainedTitle);
  await expect(tagSelect.locator('option:checked')).toHaveText('思考 · 版本 2');
  const beforeUntitledRead=detailReadCount;
+ failDetail=true;
  await thoughtEditor.getByRole('button',{name:'保存',exact:true}).click();
+ await expect(thoughtEditor.getByRole('alert')).toContainText('保存结果尚未确认');
+ assert.equal(commands.length,14);
+ failDetail=false;
+ await thoughtEditor.getByRole('button',{name:'继续上次保存（日记）'}).click();
  await expect(thoughtEditor).toHaveCount(0);
  await expect(journal.getByRole('button',{name:'未命名思考',exact:true})).toHaveCount(0);
- await expect(memos.getByRole('link',{name:retainedTitle,exact:true})).toBeVisible();
- assert.equal(commands.length,14);
+ const untitled=memos.getByRole('link',{name:retainedTitle,exact:true});
+ await expect(untitled).toBeVisible();
+ assert.equal(commands.length,15);
+ assert.deepEqual(commands[14],commands[13]);
  assert.ok(detailReadCount>beforeUntitledRead);
+ const savedMemos=[...repo.rows.values()].filter(row=>'title'in row.draft&&row.draft.title===retainedTitle);
+ assert.equal(savedMemos.length,1);
+ await expect(untitled).toHaveAttribute('href','/personal/journal?record='+savedMemos[0].id);
  const untitledFields=JSON.parse(commands[13].body).fields;
  assert.equal(untitledFields.title,retainedTitle);
  assert.equal(untitledFields.text,retainedBody);
@@ -507,12 +527,12 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  });
  await retainedJournal.getByRole('button',{name:'保存',exact:true}).click();
  await expect(retainedJournal.getByRole('status')).toContainText('暂时无法更新草稿');
- assert.equal(commands.length,14);
+ assert.equal(commands.length,15);
  await page.evaluate(()=>window.dispatchEvent(new Event('restore-synthetic-draft-storage')));
  failDetail=true;
  await retainedJournal.getByRole('button',{name:'保存',exact:true}).click();
  await expect(retainedJournal.getByRole('alert')).toContainText('保存结果尚未确认');
- assert.equal(commands.length,15);
+ assert.equal(commands.length,16);
  failDetail=false;
  page.once('dialog',dialog=>dialog.accept());
  await page.reload({waitUntil:'domcontentloaded',timeout:90000});
@@ -520,8 +540,8 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  await expect(journal.getByRole('button',{name:retainedJournalTitle,exact:true})).toBeDisabled();
  await journal.getByRole('button',{name:'继续上次保存（日记）'}).click({timeout:30000});
  await expect(journal.getByText('上次的日记已保存',{exact:true})).toBeVisible();
- assert.equal(commands.length,16);
- assert.deepEqual(commands[15],commands[14]);
+ assert.equal(commands.length,17);
+ assert.deepEqual(commands[16],commands[15]);
  await expect(journal.getByRole('button',{name:retainedJournalTitle,exact:true})).toHaveCount(0);
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
 });
