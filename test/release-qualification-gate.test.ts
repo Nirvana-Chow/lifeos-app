@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {existsSync,mkdtempSync,mkdirSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -64,16 +65,18 @@ const jobSections=Object.fromEntries([...workflow.split('jobs:\n')[1]!.matchAll(
 const capture='Upload only named synthetic images and their finite manifest';
 const captureGuard='Verify finite synthetic capture manifest and PNGs';
 const attemptUrl=(runId:number,attempt:number)=>`/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`;
-function attempt(profile:'routine'|'full',{sha:source=sha,runId=51,attempt=1,audit=profile==='full'}={}){
+function attempt(profile:'routine'|'full',{sha:source=sha,runId=51,attempt=1,audit=profile==='full',event='push' as 'push'|'workflow_dispatch'}={}){
  const identity={sha:source,runId,attempt},key=`${source}:${runId}:${attempt}`,suffix=key.replaceAll(':','-');
  const full=profile==='full';
  const results={'policy':'success','checks':'success','platform':full?'success':'skipped',
-  'recovery-pg':full?'success':'skipped','rendered':full?'success':'skipped'};
+  'recovery-pg':full?'success':'skipped','rendered':'success'};
  const needs=Object.fromEntries(Object.entries(results).map(([name,result])=>[name,{result,outputs:{} as Record<string,string>}]));
  needs.policy.outputs={identity:key,profile,audit:String(audit)};
- if(full)needs.rendered.outputs={identity:key,'build-id':'synthetic_build','compiled-id':'601'};
+ needs.rendered.outputs={identity:key,'build-id':'synthetic_build','compiled-id':'601','image-id':'sha256:'+'d'.repeat(64),...(event==='push'?{'image-artifact-id':'602','manifest-sha256':'e'.repeat(64)}:{})};
  const ran=(condition?:string)=>{
-  if(!condition)return true;
+  if(!condition||condition==='always()')return true;
+  if(condition.includes('false'))return false;
+  if(condition.includes('github.event_name'))return event==='push';
   if(condition.includes("!= 'full'"))return !full;
   return condition.includes('outputs.audit')?audit:full;
  };
@@ -88,20 +91,21 @@ function attempt(profile:'routine'|'full',{sha:source=sha,runId=51,attempt=1,aud
  const rendered=jobs.find(job=>job.name===jobSections.rendered.name)!;
  const artifact=(id:number,name:string)=>({id,name,expired:false,size_in_bytes:100,digest:'sha256:'+'c'.repeat(64),
   workflow_run:{id:runId,repository_id:repo.id,head_repository_id:repo.id,head_branch:'main',head_sha:source}});
- const compiled=artifact(601,'lifeos-compiled-'+suffix);
+ const compiled=artifact(601,'lifeos-compiled-'+suffix),image=artifact(602,'lifeos-ci-image-v2-'+suffix);
  const calls:string[]=[];
  const api=async (path:string)=>{
   calls.push(path);
   if(path===attemptUrl(runId,attempt))return response;
   if(path==='/actions/artifacts/601')return compiled;
+  if(path==='/actions/artifacts/602')return image;
   throw Error('Unexpected evidence request '+path);
  };
- return {identity,needs,response,jobs,rendered,compiled,api,calls,verify:()=>gate.verifyAttempt(identity,needs,api,async()=>{})};
+ return {identity,needs,response,jobs,rendered,compiled,image,api,calls,event,verify:()=>gate.verifyAttempt(identity,needs,api,async()=>{},event)};
 }
 for(const profile of ['routine','full'] as const)test(`exact-attempt producers close profile=${profile}`,async()=>{
  const a=attempt(profile);
  assert.deepEqual(await a.verify(),{sourceSha:sha,runId:51,runAttempt:1,profile,visual:'not-scheduled'});
- assert.deepEqual(a.calls,[attemptUrl(51,1),...(profile==='full'?['/actions/artifacts/601']:[])]);
+ assert.deepEqual(a.calls,[attemptUrl(51,1),'/actions/artifacts/601','/actions/artifacts/602']);
 });
 
 
@@ -132,7 +136,7 @@ test('re-observes missing and pending required producers under the same exact at
   sourceSha:sha,runId:51,runAttempt:2,profile:'full',visual:'not-scheduled',
  });
  assert.equal(search.waits.length,2);
- assert.deepEqual(a.calls,[attemptUrl(51,2),'/actions/artifacts/601',attemptUrl(51,2),attemptUrl(51,2)]);
+ assert.deepEqual(a.calls,[attemptUrl(51,2),'/actions/artifacts/601','/actions/artifacts/602',attemptUrl(51,2),attemptUrl(51,2)]);
 });
 for(const [label,unready] of [['missing',withoutRendered],['pending',pendingRendered]] as const){
  test('fails closed after bounded reads while a required producer stays '+label,async()=>{
@@ -162,7 +166,7 @@ test('re-observes incomplete named steps for an already successful producer',asy
  const search=observations(a,response);
  assert.deepEqual(await search.verify(),{sourceSha:sha,runId:51,runAttempt:2,profile:'full',visual:'not-scheduled'});
  assert.deepEqual(search.waits,[1000]);
- assert.deepEqual(a.calls,[attemptUrl(51,2),'/actions/artifacts/601',attemptUrl(51,2)]);
+ assert.deepEqual(a.calls,[attemptUrl(51,2),'/actions/artifacts/601','/actions/artifacts/602',attemptUrl(51,2)]);
 });
 test('named steps that appear 60 seconds later still verify without another run',async()=>{
  const a=attempt('full'),{response}=partiallyReportedRecovery(a);
@@ -302,18 +306,18 @@ test('only expected skips are accepted and a full rerun can supply all fresh pro
  a.needs.platform.result='success';await assert.rejects(a.verify(),/DAG_SCOPE_UNCONFIRMED/);
  a.needs.platform.result='skipped';
  a.jobs.splice(a.jobs.indexOf(a.rendered),1);a.response.total_count--;
- await a.verify();
+ await assert.rejects(a.verify(),/REQUIRED_JOB_UNCONFIRMED/);
  await attempt('full',{attempt:2}).verify();
 });
 
-test('routine UI has no hosted build or browser qualification',async()=>{
+test('routine UI requires this attempt image and compiled output without full TLS qualification',async()=>{
  const a=attempt('routine');
  await a.verify();
- a.needs.rendered.result='success';
- await assert.rejects(a.verify(),/DAG_SCOPE_UNCONFIRMED/);
  a.needs.rendered.result='skipped';
- a.needs.rendered.outputs['build-id']='unexpected';
- await assert.rejects(a.verify(),/UNEXPECTED_COMPILED_EVIDENCE/);
+ await assert.rejects(a.verify(),/DAG_SCOPE_UNCONFIRMED/);
+ a.needs.rendered.result='success';
+ delete a.needs.rendered.outputs['compiled-id'];
+ await assert.rejects(a.verify(),/NAMED_ARTIFACT_UNCONFIRMED/);
 });
 
 test('audit follows dependency edits or the existing manual qualification entry',async()=>{
@@ -332,21 +336,26 @@ test('dispatch verifies main identity and rejects unsupported events',()=>{
  assert.throws(()=>gate.verifyReleaseScope({...context,event:'unknown'}),/RELEASE_SCOPE_UNCONFIRMED/);
 });
 
-test('real CLI classifies first as full with browser disabled and retains exact-attempt build evidence',()=>{
+test('real CLI retains exact-attempt custody only after successful canonical qualification',()=>{
  const f=fixture();
  try {
   f.put('src/screen.tsx','synthetic UI');
+  const workflowBytes='name: Synthetic qualification pin\n';
+  f.put(workflowPath,workflowBytes);
   const head=f.commit(),eventFile=join(f.directory,'event.json'),preload=join(f.directory,'preload.mjs'),output=join(f.directory,'output');
+  const runnerTemp=join(f.directory,'runner-temp'),receipt=join(runnerTemp,'lifeos-ci-image-custody.json');
+  mkdirSync(runnerTemp);
   writeFileSync(eventFile,JSON.stringify(f.context(head).payload));
   const a=attempt('full',{sha:head});
-  const responses={[attemptUrl(51,1)]:a.response,'/actions/artifacts/601':a.compiled};
-  const run=(mode:string,fixtureResponses:unknown,resolvedWorkflow=workflowPath)=>{
+  const responses={[attemptUrl(51,1)]:a.response,'/actions/artifacts/601':a.compiled,'/actions/artifacts/602':a.image};
+  const run=(mode:string,fixtureResponses:unknown,resolvedWorkflow=workflowPath,needs=a.needs,event='push')=>{
    writeFileSync(preload,`const rows=${JSON.stringify(fixtureResponses)};globalThis.fetch=async url=>{const suffix=url.replace('https://api.github.com/repos/${repo.full_name}','');return {ok:Object.hasOwn(rows,suffix),text:async()=>JSON.stringify(rows[suffix])};};`);
    return spawnSync(process.execPath,['--import',preload,new URL('../scripts/release-qualification.ts',import.meta.url).pathname,mode],{
     cwd:f.directory,encoding:'utf8',timeout:5000,
     env:{NODE_ENV:'test',PATH:process.env.PATH,SOURCE_SHA:head,GITHUB_SHA:head,GITHUB_WORKFLOW_SHA:head,GITHUB_WORKFLOW_REF:repo.full_name+'/'+resolvedWorkflow+'@refs/heads/main',
-     GITHUB_EVENT_NAME:'push',GITHUB_EVENT_PATH:eventFile,GITHUB_REPOSITORY:repo.full_name,GITHUB_REPOSITORY_ID:String(repo.id),
-     GITHUB_REF:'refs/heads/main',GITHUB_RUN_ID:'51',GITHUB_RUN_ATTEMPT:'1',GITHUB_OUTPUT:output,CI_NEEDS:JSON.stringify(a.needs)},
+     GITHUB_EVENT_NAME:event,GITHUB_EVENT_PATH:eventFile,GITHUB_REPOSITORY:repo.full_name,GITHUB_REPOSITORY_ID:String(repo.id),
+     GITHUB_REF:'refs/heads/main',GITHUB_RUN_ID:'51',GITHUB_RUN_ATTEMPT:'1',GITHUB_OUTPUT:output,CI_NEEDS:JSON.stringify(needs),
+     RUNNER_TEMP:runnerTemp},
    });
   };
   const classifyResult=run('--classify',{});
@@ -354,11 +363,91 @@ test('real CLI classifies first as full with browser disabled and retains exact-
   assert.match(readFileSync(output,'utf8'),/^profile=full\naudit=true\nidentity=/);
   const good=run('--verify',responses);
   assert.equal(good.status,0,good.stderr);
-  assert.equal(JSON.parse(good.stdout).visual,'not-scheduled');
+  assert.deepEqual(JSON.parse(good.stdout),{sourceSha:head,runId:51,runAttempt:1,profile:'full',visual:'not-scheduled'});
+  const custody={
+   format:'lifeos-ci-image-custody-v1',
+   identity:{repository:repo.full_name,repositoryId:repo.id,sourceSha:head,runId:'51',runAttempt:'1',
+    workflowId:404768741,workflowPath,workflowSha256:createHash('sha256').update(workflowBytes).digest('hex')},
+   event:'push',ref:'refs/heads/main',
+   artifact:{id:602,name:a.image.name,digest:a.image.digest,bytes:a.image.size_in_bytes},
+   manifestSha256:'e'.repeat(64),image:{id:'sha256:'+'d'.repeat(64),buildId:'synthetic_build'},
+   deploymentAuthorization:'none',
+  };
+  assert.deepEqual(JSON.parse(readFileSync(receipt,'utf8')),custody);
+  assert.equal(run('--verify',responses).status,1,'an existing custody file must never be overwritten');
+  assert.deepEqual(JSON.parse(readFileSync(receipt,'utf8')),custody);
+  unlinkSync(receipt);
+  const manual=attempt('full',{sha:head,event:'workflow_dispatch'});
+  const manualResult=run('--verify',{[attemptUrl(51,1)]:manual.response,'/actions/artifacts/601':manual.compiled},workflowPath,manual.needs,'workflow_dispatch');
+  assert.equal(manualResult.status,0,manualResult.stderr);
+  assert.equal(existsSync(receipt),false);
+  const wrongArtifact={...responses,'/actions/artifacts/602':{...a.image,name:a.image.name.replace(/-1$/,'-2')}};
+  assert.match(run('--verify',wrongArtifact).stderr,/NAMED_ARTIFACT_UNCONFIRMED/);
+  assert.equal(existsSync(receipt),false);
   assert.match(run('--verify',responses,'.github/workflows/other.yml').stderr,/SOURCE_IDENTITY_UNCONFIRMED/);
   a.rendered.status='in_progress';
   const rejected=run('--verify',responses);
   assert.equal(rejected.status,1);
   assert.match(rejected.stderr,/REQUIRED_JOB_UNCONFIRMED/);
+  assert.equal(existsSync(receipt),false);
  }finally{f.close();}
+});
+
+for(const profile of ['routine','full'] as const){
+ test(profile+' rejects missing, malformed and contradictory immutable image outputs',async()=>{
+  for(const field of ['identity','build-id','compiled-id','image-id','image-artifact-id','manifest-sha256']){
+   for(const value of [undefined,'',true,[],{},'not valid!','\n']){
+    const a=attempt(profile),outputs=a.needs.rendered.outputs as Record<string,unknown>;
+    if(value===undefined)delete outputs[field];else outputs[field]=value;
+    await assert.rejects(a.verify(),field+':'+String(value));
+   }
+  }
+  for(const [field,value] of [['build-id','synthetic_build'+String.fromCharCode(10)],['image-id','sha256:'+'d'.repeat(64)+String.fromCharCode(10)],['manifest-sha256','e'.repeat(64)+String.fromCharCode(10)],['image-artifact-id','601'],['image-artifact-id','0602'],['image-artifact-id','9007199254740992']]){
+   const a=attempt(profile);a.needs.rendered.outputs[field]=value;await assert.rejects(a.verify());
+  }
+ });
+ test(profile+' rejects failed, skipped, missing or duplicate export/upload/cleanup evidence',async()=>{
+  for(const name of ['Export immutable image bundle from the canonical Actions attempt','Publish exact immutable image bundle','Clean exported image archive after artifact handoff']){
+   for(const mutation of ['failed','skipped','missing','duplicate']){
+    const a=attempt(profile),step=a.rendered.steps.find(row=>row.name===name)!;
+    assert.ok(step,'fixture must use actual workflow step');
+    if(mutation==='missing')a.rendered.steps=a.rendered.steps.filter(row=>row!==step);
+    else if(mutation==='duplicate')a.rendered.steps.push({...step});
+    else step.conclusion=mutation==='failed'?'failure':'skipped';
+    await assert.rejects(a.verify(),/NAMED_STEP_EVIDENCE_UNCONFIRMED/);
+   }
+  }
+ });
+ test(profile+' rejects image artifact identity, expiry, digest and exact-attempt mismatches',async()=>{
+  const changes=[{id:601},{id:'602'},{name:'other'},{expired:true},{expired:'false'},{size_in_bytes:0},{digest:'sha256:bad'},{digest:'sha256:'+'a'.repeat(64)+String.fromCharCode(10)},
+   {name:'lifeos-ci-image-v2-'+sha+'-51-1'}];
+  for(const change of changes){const a=attempt(profile,{attempt:2});Object.assign(a.image,change);await assert.rejects(a.verify(),/NAMED_ARTIFACT_UNCONFIRMED/);}
+  for(const change of [{id:52},{head_sha:'b'.repeat(40)},{head_branch:'feature'},{repository_id:1},{head_repository_id:1}]){
+   const a=attempt(profile);Object.assign(a.image.workflow_run,change);await assert.rejects(a.verify(),/NAMED_ARTIFACT_UNCONFIRMED/);
+  }
+ });
+}
+
+test('manual main full qualification retains image ID and compiled proof but never an image handoff',async()=>{
+ const a=attempt('full',{event:'workflow_dispatch'});await a.verify();
+ assert.deepEqual(a.calls,[attemptUrl(51,1),'/actions/artifacts/601']);
+ await assert.rejects(attempt('routine',{event:'workflow_dispatch'}).verify(),/POLICY_EVIDENCE_UNCONFIRMED/);
+ for(const field of ['image-artifact-id','manifest-sha256']){
+  const changed=attempt('full',{event:'workflow_dispatch'});changed.needs.rendered.outputs[field]='forbidden';
+  await assert.rejects(changed.verify(),/UNEXPECTED_IMAGE_EVIDENCE/);
+ }
+ for(const name of ['Export immutable image bundle from the canonical Actions attempt','Publish exact immutable image bundle']){
+  const changed=attempt('full',{event:'workflow_dispatch'});changed.rendered.steps.find(row=>row.name===name)!.conclusion='success';
+  await assert.rejects(changed.verify(),/NAMED_STEP_EVIDENCE_UNCONFIRMED/);
+ }
+ for(const field of ['image-artifact-id','manifest-sha256'])for(const value of [false,0,null,[],{}]){
+  const changed=attempt('full',{event:'workflow_dispatch'});(changed.needs.rendered.outputs as Record<string,unknown>)[field]=value;
+  await assert.rejects(changed.verify(),/UNEXPECTED_IMAGE_EVIDENCE/);
+ }
+ const cleanup=attempt('full',{event:'workflow_dispatch'});
+ cleanup.rendered.steps.find(row=>row.name==='Clean exported image archive after artifact handoff')!.conclusion='skipped';
+ await assert.rejects(cleanup.verify(),/NAMED_STEP_EVIDENCE_UNCONFIRMED/);
+ const noBuild=attempt('full',{event:'workflow_dispatch'});delete noBuild.needs.rendered.outputs['compiled-id'];await assert.rejects(noBuild.verify());
+ const unsupported=attempt('full');
+ await assert.rejects(gate.verifyAttempt(unsupported.identity,unsupported.needs,unsupported.api,async()=>{},'pull_request' as any),/ATTEMPT_EVENT_UNCONFIRMED/);
 });

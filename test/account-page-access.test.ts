@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 
-type Runtime={readPlatformPagePrincipal?:()=>Promise<unknown>;readPlatformPasswordCapability?:()=>Promise<boolean>;readPlatformMfaState?:()=>Promise<unknown>};
+type Runtime={readPlatformLoginCapability?:()=>Promise<{ownerAlias?:string}>;readPlatformPagePrincipal?:()=>Promise<unknown>;readPlatformPasswordCapability?:()=>Promise<boolean>;readPlatformMfaState?:()=>Promise<unknown>};
 function page(path:string,runtime:Runtime) {
  const module={exports:{} as {default:()=>Promise<any>}};
  const jsx={jsx:(type:unknown,props:unknown)=>({type,props})};
@@ -23,16 +23,18 @@ function page(path:string,runtime:Runtime) {
 }
 
 test('legacy password entrance builds disabled progressive fallback only after the server owner check',async()=>{
- let capabilities=0;
+ let capabilities=0,aliases=0;
  for(const identity of [null,new Error('synthetic identity unavailable'),{id:'synthetic-owner'}]){
   const render=page('app/account/password/page.tsx',{
    readPlatformPagePrincipal:async()=>{if(identity instanceof Error)throw identity;return identity;},
    readPlatformPasswordCapability:async()=>{capabilities++;return true;},
+   readPlatformLoginCapability:async()=>{aliases++;return{ownerAlias:'fixture_alias'};},
   });
   if(!identity||identity instanceof Error)await assert.rejects(render(),{message:'redirect /login'});
-  else{const tree=await render();assert.equal(tree.type,'legacy-password-entry');assert.equal(tree.props.enabled,true);}
+  else{const tree=await render();assert.equal(tree.type,'legacy-password-entry');assert.equal(tree.props.enabled,true);assert.equal(tree.props.ownerAlias,'fixture_alias');}
  }
  assert.equal(capabilities,1,'unauthorized requests must not initialize fallback capability');
+ assert.equal(aliases,1,'unauthorized requests must not initialize alias capability');
 });
 
 test('API key account shell preserves anonymous and incomplete MFA redirects',async()=>{

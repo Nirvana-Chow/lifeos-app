@@ -42,10 +42,10 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
  const topicEditor=join(root,'app/personal/edit');
  await mkdir(topicEditor,{recursive:true});
  const editorSource=await readFile(join(source,'app/personal/edit/page.tsx'),'utf8');
- const editorImport="import {readPlatformPagePrincipal,readPlatformPasswordCapability} from '../../../src/platform/runtime';";
+ const editorImport="import {readPlatformPagePrincipal,readPlatformPasswordCapability,readPlatformLoginCapability} from '../../../src/platform/runtime';";
  assert.ok(editorSource.includes(editorImport));
  await writeFile(join(topicEditor,'page.tsx'),editorSource.replace(editorImport,
-  "const readPlatformPagePrincipal=async (headers: Pick<Headers,'get'>)=>headers.get('x-fixture-owner')==='confirmed'?{}:null; const readPlatformPasswordCapability=async()=>false;"
+  "const readPlatformPagePrincipal=async (headers: Pick<Headers,'get'>)=>headers.get('x-fixture-owner')==='confirmed'?{}:null; const readPlatformPasswordCapability=async()=>false; const readPlatformLoginCapability=async()=>({});"
  ));
  const server=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],{cwd:root,env:{PATH:process.env.PATH,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe']});
  const stopped=once(server,'exit');let log='';server.stderr.on('data',chunk=>{log+=String(chunk);});t.after(async()=>{server.kill('SIGTERM');await stopped;await rm(root,{recursive:true,force:true});});

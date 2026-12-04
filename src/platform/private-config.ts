@@ -1,3 +1,4 @@
+import{readDeploymentProfile}from'./deployment-profile.ts';
 import{keyManagementFlag}from'../agent-api/key-management-config.ts';
 import{agentRuntimeKeys,readAgentRuntimeConfig,readAgentBusinessModules}from'../agent-api/config.ts';
 import{personalConfigKeys,readPersonalConfig}from'../personal-candidate/config.ts';
@@ -25,7 +26,7 @@ export function validateReviewConfig(value:Record<string,unknown>):Record<string
   if(value[sessionDurationFlag]!==undefined)keys.push(sessionDurationFlag);
   if(Object.keys(value).length!==keys.length||keys.some(k=>k!=='LIFEOS_PERSONAL_RECOVERY_APPROVAL'&&typeof value[k]!=='string'))throw Error();
   const env={...value} as Record<string,string>;if(typeof value.LIFEOS_PERSONAL_RECOVERY_APPROVAL!=='string')delete env.LIFEOS_PERSONAL_RECOVERY_APPROVAL;const config=readPlatformConfig(env);if(!config)throw Error();
-  const personal=readPersonalConfig(env,config);const agent=readAgentRuntimeConfig(env,config,personal);
+  const personal=readPersonalConfig(env,config),deployment=readDeploymentProfile(env);if(deployment&&!personal)throw Error();const agent=readAgentRuntimeConfig(env,config,personal);
   if(env[sessionDurationFlag]!==undefined&&(env[sessionDurationFlag]!=='native-device-v1'||!personal))throw Error();
   readAgentBusinessModules(env,personal);
   if(env[keyManagementFlag]!==undefined&&(env[keyManagementFlag]!=='1'||!agent))throw Error();
@@ -34,7 +35,7 @@ export function validateReviewConfig(value:Record<string,unknown>):Record<string
    if([...aiSettingsRuntimeKeys,'LIFEOS_CALENDAR_CANDIDATE','LIFEOS_CHAT_CANDIDATE','LIFEOS_CAPTURE_RUNS_CANDIDATE'].some(k=>value[k]!==undefined))throw Error();
   }else if(personalConfigKeys.some(k=>value[k]!==undefined)||env.LIFEOS_PLATFORM_TRANSPORT!=='https-origin'&&config.baseURL!=='http://127.0.0.1:3002'||config.ownerId!=='fixture-owner-a'||config.ownerEmail!=='fixture@example.invalid')throw Error();
   readAISettingsRuntimeConfig(env,config.baseURL);readCalendarCandidateFlag(env);readChatCandidateFlag(env);readCaptureRunCandidateFlag(env);
-  const db=new URL(config.databaseURL);if(db.pathname!=='/'+reviewDatabase||db.port!=='55432')throw Error();return Object.freeze(env);
+  const db=new URL(config.databaseURL);if(db.pathname!=='/'+(deployment?.databaseName??reviewDatabase)||db.port!=='55432')throw Error();return Object.freeze(env);
  }catch{throw Error('Isolated review configuration unavailable');}
 }
 

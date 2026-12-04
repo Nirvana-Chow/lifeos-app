@@ -37,17 +37,17 @@ export function recoveryArtifactPaths(cwd=process.cwd()):{proofPath:string;build
  return {proofPath:resolve(cwd,standalone?'../../.image-source-proof.json':'.image-source-proof.json'),buildPath:resolve(cwd,dist,'BUILD_ID')};
 }
 /** Re-read the existing protected runtime file and image-local proof on every capability check. */
-export async function readRecoveryCapability(pool:QueryPool,expected:PersonalConfig,paths:{runtimePath:string;proofPath:string;buildPath:string}={runtimePath:'/run/lifeos-platform/runtime.json',...recoveryArtifactPaths()}):Promise<{enabled:boolean;ownerAlias?:'owner'}>{
+export async function readRecoveryCapability(pool:QueryPool,expected:PersonalConfig,paths:{runtimePath:string;proofPath:string;buildPath:string}={runtimePath:'/run/lifeos-platform/runtime.json',...recoveryArtifactPaths()}):Promise<{enabled:boolean;ownerAlias?:string}>{
  try{
   const snapshot=()=>{
    const env=readReviewConfig(paths.runtimePath);if(!env.LIFEOS_PERSONAL_RECOVERY_APPROVAL||!readOwnerAccountAccess(env))return null;
-   const platform=readPlatformConfig(env),personal=platform&&readPersonalConfig(env,platform);if(!personal||personal.ownerId!==expected.ownerId||personal.ownerEmail!==expected.ownerEmail||personal.spaceId!==expected.spaceId||personal.baseURL!==expected.baseURL||personal.databaseName!==expected.databaseName)return null;
+   const platform=readPlatformConfig(env),personal=platform&&readPersonalConfig(env,platform);if(!personal||personal.ownerId!==expected.ownerId||personal.ownerEmail!==expected.ownerEmail||personal.spaceId!==expected.spaceId||personal.baseURL!==expected.baseURL||personal.databaseName!==expected.databaseName||(personal.ownerAlias??'owner')!==(expected.ownerAlias??'owner'))return null;
    const raw=readFileSync(paths.proofPath);if(raw.length>2*1024*1024)return null;const proof=JSON.parse(raw.toString('utf8'));const buildId=readFileSync(paths.buildPath,'utf8').trim();
    if(!checkRecoveryApproval(JSON.parse(env.LIFEOS_PERSONAL_RECOVERY_APPROVAL),personal,proof,buildId))return null;
    return createHash('sha256').update(JSON.stringify([env,proof,buildId])).digest('hex');
   };
   const before=snapshot();if(!before||!await verifyRecoveryPermissions(pool))return{enabled:false};
   if(snapshot()!==before)return{enabled:false};
-  return{enabled:true,ownerAlias:'owner'};
+  return{enabled:true,ownerAlias:expected.ownerAlias??'owner'};
  }catch{return{enabled:false};}
 }

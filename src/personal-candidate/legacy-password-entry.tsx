@@ -5,7 +5,7 @@ import {PasswordPage} from './password-page';
 import styles from './password-page.module.css';
 
 /** Disabled progressive fallback only. The existing modal owns interactive edits. */
-export function LegacyPasswordEntry({enabled=false}:{enabled?:boolean}){
+export function LegacyPasswordEntry({enabled=false,ownerAlias}:{enabled?:boolean;ownerAlias?:string}){
  const fallback=useRef<HTMLFieldSetElement>(null),started=useRef(false);
  useEffect(()=>{
   if(started.current)return;
@@ -18,7 +18,7 @@ export function LegacyPasswordEntry({enabled=false}:{enabled?:boolean}){
  return <main data-lifeos-surface="auth" className={styles.page}><div style={{maxWidth:640,margin:'0 auto'}}>
   <h1>修改密码</h1>
   <fieldset ref={fallback} disabled data-legacy-password-entry style={{border:0,margin:0,padding:0,minWidth:0}}>
-   <PasswordPage enabled={enabled} changeOnly embedded/>
+   <PasswordPage enabled={enabled} ownerAlias={ownerAlias} changeOnly embedded/>
   </fieldset>
  </div></main>;
 }

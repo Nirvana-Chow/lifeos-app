@@ -2,7 +2,7 @@
 import {useEffect,useState,type FormEvent} from 'react';
 import s from './password-page.module.css';
 /** Default-closed UI: no public recovery-code issuance. */
-export function OwnerRecoveryFinishPanel({enabled=false,ownerAlias}:{enabled?:boolean;ownerAlias?:'owner'}){
+export function OwnerRecoveryFinishPanel({enabled=false,ownerAlias}:{enabled?:boolean;ownerAlias?:string}){
  const[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[hydrated,setHydrated]=useState(false);
  useEffect(()=>{setHydrated(true);},[]);
  async function submit(event:FormEvent<HTMLFormElement>){event.preventDefault();if(!enabled||!hydrated||busy)return;const form=event.currentTarget,data=new FormData(form);if(data.get('newPassword')!==data.get('confirmation')){setMessage('两次密码不一致。');return;}setBusy(true);try{const response=await fetch('/api/platform/personal/recover-password',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify({action:'finish',otp:data.get('otp'),newPassword:data.get('newPassword')})});form.reset();setMessage(response.ok?'密码已更新，旧会话已撤销。请返回登录。':response.status===429?'尝试过于频繁，请稍后再试。':'结果未确认，请先返回登录核对，不要反复重试。');}catch{form.reset();setMessage('结果未确认，请先返回登录核对，不要反复重试。');}finally{setBusy(false);}}

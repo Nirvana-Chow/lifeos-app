@@ -54,7 +54,7 @@ test('OPT-IN project review uses existing private route and read-only snapshot',
     writeFile(join(root,workspacePath),syntheticWorkspace),
   ]);
   await writeFile(join(root,'src/reports-fixture-principal.ts'),
-    "export async function readPlatformPagePrincipal(){return {userId:'synthetic-report-owner'};} export async function readPlatformPasswordCapability(){return false;}");
+    "export async function readPlatformPagePrincipal(){return {userId:'synthetic-report-owner'};} export async function readPlatformPasswordCapability(){return false;} export async function readPlatformLoginCapability(){return {mode:'closed' as const,enabled:false,ownerAlias:undefined};}");
   const server=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],{
     cwd:root,env:{PATH:process.env.PATH,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe'],
   });

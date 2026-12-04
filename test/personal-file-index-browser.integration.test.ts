@@ -31,7 +31,7 @@ test('OPT-IN owner file map opens the exact project and conceals rows on revocat
     await writeFile(join(root,'next.config.mjs'),'export default {devIndicators:false};\n');
     await writeFile(join(root,'app/login/page.tsx'),'export default function Page(){return <h1>Fixture login</h1>;}\n');
     await writeFile(join(root,'src/platform/runtime.ts'),
-      'export const readPlatformPagePrincipal=async(h:Headers)=>h.get("cookie")?.split(/;\\s*/).includes("fixture-file-owner=yes")?{id:"file-index-fixture-owner"}:null; export const readPlatformPasswordCapability=async()=>false;\n');
+      'export const readPlatformPagePrincipal=async(h:Headers)=>h.get("cookie")?.split(/;\\s*/).includes("fixture-file-owner=yes")?{id:"file-index-fixture-owner"}:null; export const readPlatformPasswordCapability=async()=>false;export const readPlatformLoginCapability=async()=>({mode:"closed" as const,enabled:false,ownerAlias:undefined});\n');
     const processHandle = spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],{
       cwd:root,env:{PATH:process.env.PATH,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1'},
       stdio:['ignore','pipe','pipe'],detached:true,

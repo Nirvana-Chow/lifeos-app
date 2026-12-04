@@ -2,12 +2,13 @@
 
 import {useEffect,useState,useRef,type FormEvent} from 'react';
 import Link from 'next/link';
+import {isOwnerLoginAlias} from '../platform/deployment-profile';
 import {OwnerEmailResetPanel} from './owner-email-reset-panel';
 import {Button} from '../ui-review/ui/button';
 import s from './password-page.module.css';
 
-export function PasswordPage({enabled=false,changeOnly=false,embedded=false,closeGuard}: {
- enabled?:boolean;changeOnly?:boolean;embedded?:boolean;closeGuard?:{current:(()=>boolean)|null};
+export function PasswordPage({enabled=false,changeOnly=false,embedded=false,closeGuard,ownerAlias}: {
+ ownerAlias?:string;enabled?:boolean;changeOnly?:boolean;embedded?:boolean;closeGuard?:{current:(()=>boolean)|null};
 }) {
  const formRef=useRef<HTMLFormElement|null>(null);
  const busyRef=useRef(false);
@@ -63,7 +64,7 @@ export function PasswordPage({enabled=false,changeOnly=false,embedded=false,clos
    </select></label>}
    <form ref={formRef} method="post" action="/account/password" onSubmit={submit}>
     <fieldset disabled={!enabled||!hydrated||busy}>
-     <label>本人账号<input name="username" type={changeOnly?'text':'email'} autoComplete="username" value={changeOnly?'owner':'owner@lifeos.local'} readOnly/></label>
+     <label>本人账号<input name="username" type={changeOnly?'text':'email'} autoComplete="username" value={changeOnly?(isOwnerLoginAlias(ownerAlias)?ownerAlias:'owner'):'owner@lifeos.local'} readOnly/></label>
      <label>原密码<input name="currentPassword" type="password" autoComplete="current-password" required/></label>
      <label>新密码<input name="newPassword" type="password" minLength={12} maxLength={128} autoComplete="new-password" required/></label>
      <label>确认新密码<input name="confirmation" type="password" autoComplete="new-password" required/></label>

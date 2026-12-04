@@ -18,7 +18,7 @@ export function isWorkspaceRoute(path:string,query?:URLSearchParams):path is Wor
 }
 export type OpenTaskProject=(projectId:string,taskId:string,trigger:HTMLAnchorElement)=>boolean;
 export type WorkspaceRoute={path:WorkspaceRoutePath;push:(href:string)=>void;openTaskProject?:RefObject<OpenTaskProject|null>};
-export type TaskShellFrame=LifeOSWorkspaceProps&{showApiKeys?:boolean;passwordEnabled?:boolean;taskStatusBatch?:TaskStatusBatchAccess|null};
+export type TaskShellFrame=LifeOSWorkspaceProps&{showApiKeys?:boolean;passwordEnabled?:boolean;ownerAlias?:string;taskStatusBatch?:TaskStatusBatchAccess|null};
 export const WorkspaceRouteContext=createContext<{
  activeContentGuard:RefObject<(()=>boolean)|null>;
  openTaskProject:RefObject<OpenTaskProject|null>;
