@@ -23,7 +23,7 @@ export function verifiedNamedTopicApprovalResult(input:NamedTopicApprovalRead|Na
 const manager='lifeos_agent_key_manager';
 const functions=[
  ['lifeos_agent.read_managed_named_todo_topic_approval(text,text,text,text,text,text,uuid)',['817ffc5842254fccd3cc6d1ceed6207cc86ba6ad33e7085bcafd6aa22091882b']],
- ['lifeos_agent.set_managed_named_todo_topic_approval(text,text,text,text,text,text,text,integer,boolean,uuid)',['507440d6cb9a65da91c8b5ea5ab9468e5688f5b840a47edbf4d2f03a798ddd2b']],
+ ['lifeos_agent.set_managed_named_todo_topic_approval(text,text,text,text,text,text,text,integer,boolean,uuid)',['2f3176a05271163a44d9fa7fbdb5f6b928fb73e8256474cf873daf9d6f6f6f9e']],
  ['lifeos_agent.verify_management_session(text,text,text)',reviewedSessionBodyDigests('verify_management_session',legacyManagementSessionDigest)],
 ] as const;
 type ApprovalTarget={databaseName:string;ownerId:string;ownerEmail:string;spaceId:string};
