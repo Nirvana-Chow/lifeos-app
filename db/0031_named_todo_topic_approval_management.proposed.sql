@@ -96,7 +96,7 @@ BEGIN
  IF NOT FOUND THEN RAISE EXCEPTION 'Grant unavailable' USING ERRCODE='LG404'; END IF;
  PERFORM 1 FROM lifeos_platform.platform_session ss JOIN lifeos_platform.platform_user u ON u.id=ss."userId"
   JOIN lifeos_platform.platform_two_factor f ON f."userId"=u.id
- WHERE ss.token=session_token AND ss."expiresAt">clock_timestamp() AND u.id=o AND lower(u.email)=email
+ WHERE ss.token=session_token AND ss."expiresAt">clock_timestamp() AND u.id=o AND lower(u.email)=$4
  FOR SHARE OF ss,u,f;
  IF NOT FOUND OR lifeos_agent.verify_management_session(session_token,o,email) IS NOT TRUE
  THEN RAISE EXCEPTION 'Current owner MFA required' USING ERRCODE='LG401'; END IF;
