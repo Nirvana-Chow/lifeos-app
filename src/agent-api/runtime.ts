@@ -1,4 +1,7 @@
 import {recipeSelectionFenceReady,recipeSelectionGrantScopes} from '../cooking/recipe-selection-permission.ts';
+import {readCookingPlanAgentApproval,type CookingPlanAgentApproval} from '../cooking/plan-agent.ts';
+import {readPostgresCookingPlanEvidence} from '../cooking/plan-postgres.ts';
+import {cookingPlanCalendarFenceReady} from '../cooking/plan-calendar-fence.ts';
 import {assertLearningWriteFence,learningFenceReady,learningGrantScopes} from '../personal-learning/agent-permission.ts';
 import {PostgresLearningRepository,verifyLearningPostgres} from '../personal-learning/postgres.ts';
 import {LearningService} from '../personal-learning/service.ts';
@@ -29,6 +32,7 @@ import {agentVerifierRole, readAgentRuntimeConfig, readAgentBusinessModules,type
 import {decodeAgentPermissions} from './scopes.ts';
 import {resolveBusinessPolicyGrant,type PolicyResolutionOptions,type PolicyGrantRow} from './business-policy.ts';
 import {readBusinessPolicyCatalog} from './business-policy-postgres.ts';
+import {createNamedTodoTopicApprovalReader} from './named-todo-topics-postgres.ts';
 import {createAgentHandler} from './http.ts';
 import {organizationTypes} from './organization.ts';
 import {agentOperations,agentCapabilityOperations} from './capabilities.ts';
@@ -36,7 +40,7 @@ import {agentOperations,agentCapabilityOperations} from './capabilities.ts';
 type AgentConfig = NonNullable<ReturnType<typeof readAgentRuntimeConfig>>;
 type Handler = ReturnType<typeof createAgentHandler>;
 
-type AgentRuntime={handler:Handler;readCurrentGrant:(id:string)=>ReturnType<typeof readCurrentAgentGrant>};
+type AgentRuntime={handler:Handler;cookingPlanApproval?:CookingPlanAgentApproval;readCurrentGrant:(id:string)=>ReturnType<typeof readCurrentAgentGrant>};
 let pending: Promise<AgentRuntime> | undefined;
 
 function failure(status: 403 | 404 | 503, code: string): Response {
@@ -182,6 +186,7 @@ async function initialize(platform: PlatformConfig, personal: PersonalConfig, co
   try {
     await verifyRestrictedPool(business as SqlPool);
     const modules=readAgentBusinessModules(process.env,personal);
+    const cookingPlanApproval=readCookingPlanAgentApproval(process.env,personal,modules);
     if(modules.organization||modules.businessDataPolicy)await verifyAgentBusinessReadiness(business);
     if(modules.businessDataPolicy)await readBusinessPolicyCatalog(verifier);
     const {rows: fences} = await business.query(`SELECT
@@ -225,7 +230,9 @@ async function initialize(platform: PlatformConfig, personal: PersonalConfig, co
     const eventReady=async()=>{await verifyRequirementEventReadiness(business);};
     const openEventNotifications=singleRequirementNotifications(async()=>{await eventReady();notifications??=new Pool({...limits,max:1,connectionString:platform.databaseURL,options:'-c search_path=pg_catalog,lifeos_platform'});return openRequirementNotifications(notifications as SqlPool);});
     const eventService=modules.requirementEvents?new RequirementEventService(new PostgresRequirementEventStore(business as SqlPool,true)):undefined;
-    const repository=new PostgresPlatformRepository(business as SqlPool,true,true,modules,modules.requirementEvents===true,personal.recipeSelectionEnabled===true&&modules.recipeSelection===true);
+    const repository=new PostgresPlatformRepository(business as SqlPool,true,true,modules,modules.requirementEvents===true,
+      personal.recipeSelectionEnabled===true&&modules.recipeSelection===true,modules.namedTodoTopics===true);
+    const namedApproval=modules.namedTodoTopics?createNamedTodoTopicApprovalReader(verifier as SqlPool,business as SqlPool,personal.databaseName):undefined;
     let fileHandoff:FileHandoffRuntime|undefined;
     if(modules.fileHandoff)try{const fileConfig=readFileHandoffConfig(process.env);if(fileConfig)fileHandoff=await createFileHandoffRuntime(business as SqlPool,personal,fileConfig,modules.businessDataPolicy,async()=>requirePersonalBusinessWrite(personal,process.env.LIFEOS_REVIEW_GIT_SHA??''));}catch{/* Optional file readiness never substitutes for legacy business authority. */}
     const classificationReady=async()=>{await verifyAgentBusinessReadiness(business);await verifyClassificationPool(business as SqlPool);};
@@ -247,12 +254,23 @@ async function initialize(platform: PlatformConfig, personal: PersonalConfig, co
     };
     const handler=createAgentHandler({
       enabled: true,
+      ...(cookingPlanApproval?{cookingPlans:{approval:cookingPlanApproval,readEvidence:readPostgresCookingPlanEvidence(business as SqlPool),
+        ready:()=>cookingPlanCalendarFenceReady(business as SqlPool,personal.databaseName).catch(()=>false),
+      }}:{}),
       ...(fileHandoff?{fileHandoff}:{}),
       ...(modules.learning?{learning:{ready:learningReady,forAgent:(grant,operation,scopes)=>
         new LearningService(new PostgresLearningRepository(business as SqlPool,(client,binding)=>
           assertLearningWriteFence(client,binding,grant.grantId,operation,scopes)))}}:{}),
       ...(eventService?{requirementEvents:{service:eventService,ready:async()=>{try{await eventReady();return true;}catch{return false;}},openNotifications:openEventNotifications}}:{}),
       ...(modules.recipeSelection?{recipeSelectionReady:()=>recipeSelectionFenceReady(business)}:{}),
+      ...(namedApproval?{namedTodoTopics:{
+        readApproval:namedApproval.readApproval,
+        ready:async()=>{
+          if(!readAgentBusinessModules(process.env,personal).namedTodoTopics)return false;
+          await verifyAgentRequirementsReadiness(business);
+          return namedApproval.ready();
+        },
+      }}:{}),
       modules,
       fenceWrites: true,
       mountPath: '/api/platform/agent',
@@ -282,21 +300,22 @@ async function initialize(platform: PlatformConfig, personal: PersonalConfig, co
       },
       assertWritable: async () => requirePersonalBusinessWrite(personal, process.env.LIFEOS_REVIEW_GIT_SHA ?? ''),
     });
-    return{handler:modules.organization||modules.businessDataPolicy?async request=>{await verifyAgentBusinessReadiness(business);return handler(request);}:handler,readCurrentGrant:id=>readCurrentAgentGrant(verifier,id,policyOptions,!!fileHandoff)};
+    return{handler:modules.organization||modules.businessDataPolicy?async(request,origin)=>{await verifyAgentBusinessReadiness(business);return handler(request,origin);}:handler,
+      ...(cookingPlanApproval?{cookingPlanApproval}:{}),readCurrentGrant:id=>readCurrentAgentGrant(verifier,id,policyOptions,!!fileHandoff)};
   } catch (error) {
     await Promise.allSettled([business.end(), verifier.end(),...(notifications?[notifications.end()]:[])]);
     throw error;
   }
 }
 
-export async function handleAgentRequest(request: Request): Promise<Response> {
+async function dispatchAgentRequest(request:Request,origin:'direct'|'internal'):Promise<Response>{
   if (process.env.LIFEOS_AGENT_API_ENABLED !== '1') return failure(404, 'NOT_FOUND');
   try {
     const platform = readPlatformConfig(process.env);
     const personal = platform ? readPersonalConfig(process.env, platform) : null;
     const config = platform ? readAgentRuntimeConfig(process.env, platform, personal) : null;
     if (!platform || !personal || !config) return failure(503, 'AGENT_API_UNAVAILABLE');
-    readAgentBusinessModules(process.env, personal);
+    const modules=readAgentBusinessModules(process.env, personal);
 
     // Reject a mismatched host before opening either pool.
     assertLocalRequest(request, platform.baseURL);
@@ -304,12 +323,21 @@ export async function handleAgentRequest(request: Request): Promise<Response> {
       pending = undefined;
       throw error;
     });
-    return await (await pending).handler(request);
+    const runtime=await pending;
+    const current=origin==='direct'?readCookingPlanAgentApproval(process.env,personal,modules):null;
+    const approved=runtime.cookingPlanApproval;
+    const direct=!!current&&approved?.grantId===current.grantId&&approved.ownerId===current.ownerId&&approved.spaceId===current.spaceId;
+    return await runtime.handler(request,direct?'direct':'internal');
   } catch (error) {
     if (error instanceof PlatformError && error.code === 'ORIGIN_DENIED') return failure(403, 'ORIGIN_DENIED');
     return failure(503, 'AGENT_API_UNAVAILABLE');
   }
 }
+
+export function handleAgentRequest(request:Request){return dispatchAgentRequest(request,'internal');}
+
+/** The Next HTTP boundary supplies provenance. Headers do not grant direct-only capabilities. */
+export function handleDirectAgentRequest(request:Request){return dispatchAgentRequest(request,'direct');}
 
 /** Reuse the existing verifier pool lazily; owner-origin plans never call this reader. */
 export async function getAgentGrantReader():Promise<AgentRuntime['readCurrentGrant']|null>{

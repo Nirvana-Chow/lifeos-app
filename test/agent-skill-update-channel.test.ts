@@ -102,10 +102,48 @@ test('release advances beyond the previous published source sequence',()=>{
   assert.ok(Number.isSafeInteger(manifest.releaseSequence)&&manifest.releaseSequence>2026111404);
 });
 
-test('the media compatibility and write releases share a fixed Skill package',()=>{
+test('the current Skill declares the discoverable named Todo operations in a new release',()=>{
  const release=buildSkillRelease();
  const manifest=JSON.parse(release.manifestBytes.toString());
- assert.equal(manifest.releaseSequence,2026120201);
- assert.equal(manifest.releaseId,'sha256:fee05b2c081dbdbbfd6478b875adbd21e53491d55d1cb800a5415fbcdcba3bdc');
- assert.equal(release.manifestSha256,'52a0beb0a6c86ce016893ac9b69c60bddec2d389d675af2975b57ae24d6e4cd0');
+ assert.equal(manifest.releaseSequence,2026120302);
+ const {documents}=verifySkillRelease(release.manifestBytes,release.archive,options(release.manifestSha256));
+ assert.match(documents['SKILL.md'],/current v2 capability discovery.*named Todo/i);
+ assert.match(documents['references/operations.md'],/createTodoWithTopicNames.*POST.*\/v1\/todos\/named-topics/);
+ assert.match(documents['references/operations.md'],/updateTodoWithTopicNames.*PATCH.*\/v1\/todos\/\{id\}\/named-topics/);
+});
+
+test('the current allowlisted Skill documents the qualified direct-only cooking plan and recovery',()=>{
+ const release=buildSkillRelease();
+ const {documents}=verifySkillRelease(release.manifestBytes,release.archive,options(release.manifestSha256));
+ assert.match(documents['SKILL.md'],/Cooking plans through the direct Agent API.*references\/credential-runtime\.md/);
+ const contract=documents['references/credential-runtime.md'];
+ assert.match(contract,/fresh direct REST `GET \/api\/platform\/agent\/v2\/capabilities`/);
+ assert.match(contract,/`getCookingPlan` \| GET \| `\/v1\/cooking-plans\/\{id\}` \| `calendar:read`/);
+ assert.match(contract,/`createCookingPlan` \| POST \| `\/v1\/cooking-plans` \| `calendar:read`, `calendar:write`/);
+ assert.match(contract,/both original Calendar permissions in the same transaction/);
+ assert.match(contract,/exact original key and complete body/);
+ assert.match(contract,/`rejected\.state:"not-created"`/);
+ assert.doesNotMatch(documents['references/operations.md'],/createCookingPlan|getCookingPlan/);
+});
+
+test('the published 2026120201 archive remains downloadable at its exact immutable address',async()=>{
+ const {GET}=await import('../app/api/platform/agent-skill/releases/[digest]/route.ts');
+ const digest='fee05b2c081dbdbbfd6478b875adbd21e53491d55d1cb800a5415fbcdcba3bdc';
+ const filename=digest+'.tar.gz';
+ const url='https://lifeos.nirvanachow.com/api/platform/agent-skill/releases/'+filename;
+ const response=await GET(new Request(url),{params:Promise.resolve({digest:filename})});
+ assert.equal(response.status,200);
+ assert.equal(response.headers.get('cache-control'),'public, max-age=31536000, immutable');
+ assert.equal(sha(new Uint8Array(await response.arrayBuffer())),digest);
+});
+
+test('the prior 2026120301 candidate archive retains its exact bytes after the cooking plan update',async()=>{
+ const {GET}=await import('../app/api/platform/agent-skill/releases/[digest]/route.ts');
+ const digest='5a167f270fb87f7b0328abe8752df234e1b499e10e56048236234f1731fa58dd';
+ const filename=digest+'.tar.gz';
+ assert.notEqual(buildSkillRelease().archiveSha256,digest);
+ const response=await GET(new Request('https://lifeos.nirvanachow.com/api/platform/agent-skill/releases/'+filename),{params:Promise.resolve({digest:filename})});
+ assert.equal(response.status,200);
+ assert.equal(response.headers.get('cache-control'),'public, max-age=31536000, immutable');
+ assert.equal(sha(new Uint8Array(await response.arrayBuffer())),digest);
 });

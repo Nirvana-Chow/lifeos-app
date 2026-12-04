@@ -4,6 +4,7 @@ import {readPlatformConfig} from '../platform/config.ts';
 import {assertLocalRequest, readJSONBody} from '../platform/request-boundary.ts';
 
 import {keyManagementFlag, keyManagementSocket} from './key-management-config.ts';
+import {namedTopicApprovalChangeBodySchema,namedTopicApprovalReadSchema} from './named-todo-topic-management.ts';
 
 const basePath = '/api/platform/account/api-keys';
 const headers = {'Cache-Control': 'private, no-store', Vary: 'Cookie', 'X-Content-Type-Options': 'nosniff'};
@@ -20,20 +21,37 @@ export function createKeyManagementHandler(baseURL: string, issuer: Issuer) {
     const match = /^\/api\/platform\/account\/api-keys\/([A-Za-z0-9_-]{1,128})$/.exec(url.pathname);
     const scopeMatch = /^\/api\/platform\/account\/api-keys\/([A-Za-z0-9_-]{1,80})\/scopes$/.exec(url.pathname);
     const fileMatch = /^\/api\/platform\/account\/api-keys\/([A-Za-z0-9_-]{1,80})\/file-handoff$/.exec(url.pathname);
+    const namedMatch=/^\/api\/platform\/account\/api-keys\/([A-Za-z0-9_-]{1,80})\/named-todo-topics\/([A-Za-z]{1,80})$/.exec(url.pathname);
+    const namedOperation=namedMatch&&(request.method==='GET'?'readNamedTodoTopicApproval':request.method==='PATCH'?'setNamedTodoTopicApproval':null);
     const operation = url.pathname === basePath
       ? request.method === 'GET' ? 'list' : request.method === 'POST' ? 'create' : null
-      : match && request.method === 'DELETE' ? 'revoke' : scopeMatch && request.method === 'PATCH' ? 'setScopes' : fileMatch && request.method==='PATCH'?'setFileHandoff':null;
+      : match && request.method === 'DELETE' ? 'revoke' : scopeMatch && request.method === 'PATCH' ? 'setScopes' : fileMatch && request.method==='PATCH'?'setFileHandoff':namedOperation;
     const cursor = url.searchParams.get('cursor');
-    if (!operation || (url.search && (operation !== 'list' || url.searchParams.size !== 1 || !cursor || cursor.length > 128)))
+    const validQuery=operation==='readNamedTodoTopicApproval'?url.searchParams.size===1&&url.searchParams.has('commandId'):
+      operation==='list'&&url.searchParams.size===1&&!!cursor&&cursor.length<=128;
+    if (!operation || url.search&&!validQuery)
       return failure(404, 'NOT_FOUND');
     try {
       assertLocalRequest(request, baseURL);
-      if (operation !== 'list' && request.headers.get('origin') !== new URL(baseURL).origin)
+      const origin=request.headers.get('origin');
+      if (operation === 'readNamedTodoTopicApproval'&&(request.headers.get('sec-fetch-site')==='cross-site'||origin!==null&&origin!==new URL(baseURL).origin)
+        ||operation !== 'list'&&operation!=='readNamedTodoTopicApproval'&&origin !== new URL(baseURL).origin)
         return failure(403, 'ORIGIN_DENIED');
       const cookie = request.headers.get('cookie');
       if (request.headers.has('authorization') || !cookie || cookie.length > 8192)
         return failure(401, 'AUTH_REQUIRED');
       let body = operation === 'create' || operation === 'setScopes'||operation==='setFileHandoff' ? await readJSONBody(request) : operation === 'revoke' ? {id: match![1]} : cursor ? {cursor} : {};
+      if(namedOperation&&namedMatch){
+        const commandId=url.searchParams.get('commandId');
+        const binding=namedTopicApprovalReadSchema.safeParse({id:namedMatch[1],operationId:namedMatch[2],...(commandId===null?{}:{commandId})});
+        if(!binding.success)return failure(400,'INVALID_KEY_REQUEST');
+        if(namedOperation==='readNamedTodoTopicApproval')body=binding.data;
+        else{
+          const change=namedTopicApprovalChangeBodySchema.safeParse(await readJSONBody(request));
+          if(!change.success)return failure(400,'INVALID_KEY_REQUEST');
+          body={...binding.data,...change.data};
+        }
+      }
       if(operation==='setFileHandoff'){
         if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(key=>!['version','expectedGrantDigest','expectedFileRevision','scopes','consumer'].includes(key)))return failure(400,'INVALID_KEY_REQUEST');
         body={...body,id:fileMatch![1]};
@@ -46,7 +64,7 @@ export function createKeyManagementHandler(baseURL: string, issuer: Issuer) {
       }
       const response = await issuer(operation, cookie, body);
       if (response.status === 204 && operation === 'revoke') return new Response(null, {status: 204, headers});
-      if ((response.status === 200 && (operation === 'list' || operation === 'setScopes'||operation==='setFileHandoff')) || (response.status === 201 && operation === 'create'))
+      if ((response.status === 200 && (operation === 'list' || operation === 'setScopes'||operation==='setFileHandoff'||namedOperation)) || (response.status === 201 && operation === 'create'))
         return Response.json(await response.json(), {status: response.status, headers});
       const safeErrors: Record<number, string> = {
         400: 'INVALID_KEY_REQUEST', 401: 'AUTH_REQUIRED', 403: 'ACCESS_DENIED',

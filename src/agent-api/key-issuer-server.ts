@@ -15,6 +15,7 @@ async function main() {
   const routes=new Map<string,KeyOperation>([
     ['/v1/keys/list','list'], ['/v1/keys/create','create'], ['/v1/keys/revoke','revoke'], ['/v1/keys/setScopes','setScopes'],
     ['/v1/keys/setFileHandoff','setFileHandoff'],
+    ['/v1/keys/readNamedTodoTopicApproval','readNamedTodoTopicApproval'], ['/v1/keys/setNamedTodoTopicApproval','setNamedTodoTopicApproval'],
   ]);
   const server=createServer({maxHeaderSize:16384,requestTimeout:5000},async (request,response)=>{
     response.setHeader('Cache-Control','private, no-store');

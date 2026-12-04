@@ -2,6 +2,8 @@ import {createHash} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
 import {buildSkillArtifact} from './skill-artifact.ts';
 import {skillArtifactFiles} from './skill-artifact-content.generated.ts';
+import {skill2026120201ArchiveBase64,skill2026120201ArchiveSha256} from './skill-release-2026120201.generated.ts';
+import {skill2026120301ArchiveBase64,skill2026120301ArchiveSha256} from './skill-release-2026120301.generated.ts';
 
 // Shared public release format. Download/install transport lives in the trusted local host adapter.
 export const skillUpdateOrigin='https://lifeos.nirvanachow.com';
@@ -11,7 +13,11 @@ const maxExpanded=512*1024;
 const maxManifest=16*1024;
 const origin=skillUpdateOrigin;
 const paths=skillDocumentPaths;
-export const skillReleaseSequence=2026120201;
+export const skillReleaseSequence=2026120302;
+const retainedSkillArchives:Readonly<Record<string,string>>={
+  [skill2026120201ArchiveSha256]:skill2026120201ArchiveBase64,
+  [skill2026120301ArchiveSha256]:skill2026120301ArchiveBase64,
+};
 const hash=(bytes:Uint8Array)=>createHash('sha256').update(bytes).digest('hex');
 const hex=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const bounded=(value:unknown,limit:number):value is number=>Number.isSafeInteger(value)&&Number(value)>0&&Number(value)<=limit;
@@ -32,7 +38,19 @@ export function buildSkillRelease() {
     files:paths.map(path=>{const bytes=Buffer.from(skillArtifactFiles[path]);return {path,sha256:hash(bytes),bytes:bytes.length};}),
   };
   const manifestBytes=Buffer.from(JSON.stringify(manifest)+'\n');
-  return {manifestBytes,archive,manifestSha256:hash(manifestBytes)};
+  return {manifestBytes,archive,archiveSha256:digest,manifestSha256:hash(manifestBytes)};
+}
+
+export function findSkillArchive(filename:string) {
+  if(!/^[a-f0-9]{64}\.tar\.gz$/.test(filename))return null;
+  const digest=filename.slice(0,64);
+  const retained=retainedSkillArchives[digest];
+  if(retained){
+    const archive=Uint8Array.from(Buffer.from(retained,'base64'));
+    return hash(archive)===digest?archive:null;
+  }
+  const release=buildSkillRelease();
+  return digest===release.archiveSha256?release.archive:null;
 }
 
 export type SkillReleaseManifest={schemaVersion:1;releaseSequence:number;skill:'lifeos-agent';origin:string;releaseId:string;apiVersions:number[];archive:{path:string;format:'tar.gz';sha256:string;bytes:number};files:{path:string;sha256:string;bytes:number}[]};

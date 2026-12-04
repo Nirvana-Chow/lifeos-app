@@ -92,6 +92,15 @@ Read [the credential-runtime guide](credential-runtime.md) for server MCP versus
 | `createOrganization` | `POST` | `/v1/organization/{type}` | `organization:read, organization:write` | Create one project, domain or topic with fields and an idempotency key; project personal metadata accepts optional plannedStartOn/plannedEndOn; identical names remain independent records. |
 | `updateOrganization` | `PATCH` | `/v1/organization/{type}/{id}` | `organization:read, organization:write` | Update one project, domain or topic with expectedRevision, all four fields (title, text, occurredOn, personal) and an idempotency key; omitted optional project planning dates preserve saved dates, explicit null clears. |
 
+## Named Todo operations for qualified direct API credentials
+
+Each operation requires current v2 discovery, the original four scopes and an active approval for this credential and operation. These rows describe the direct REST contract. Use MCP only for operations in its own current discovery.
+
+| ID | Method | Path | Required scopes | Purpose |
+| --- | --- | --- | --- | --- |
+| `createTodoWithTopicNames` | `POST` | `/v1/todos/named-topics` | `todo:read, todo:write, organization:read, organization:write` | With explicit confirmation, resolve or create same-space labels and create one todo atomically. |
+| `updateTodoWithTopicNames` | `PATCH` | `/v1/todos/{id}/named-topics` | `todo:read, todo:write, organization:read, organization:write` | With explicit confirmation and expectedRevision, resolve or create same-space labels and update one todo atomically. |
+
 ## Native event transports — not JSON operations
 
 | ID | Transport | Method | Path | Required scopes |

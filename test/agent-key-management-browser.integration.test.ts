@@ -694,6 +694,138 @@ test('OPT-IN API dialogs preserve one-time secrets, expiry, focus, uncertain res
 
 });
 
+test('OPT-IN named Todo label permissions recover the original account command', {
+  skip: process.env.RUN_AGENT_KEY_BROWSER_TESTS !== '1' && 'Requires local Chromium and a synthetic Next.js fixture',
+  timeout: 100_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'lifeos-named-label-key-browser-'));
+  const fixture = await startFixture(root).catch(async error => {
+    await rm(root, {recursive:true,force:true});
+    throw error;
+  });
+  const stopped=once(fixture,'exit');
+  t.after(async()=>{
+    fixture.kill('SIGTERM');
+    await stopped;
+    await rm(root,{recursive:true,force:true});
+  });
+  const origin=await new Promise<string>((accept,reject)=>{
+    const timer=setTimeout(()=>reject(Error('Synthetic named label key UI did not start')),30_000);
+    fixture.once('exit',code=>{clearTimeout(timer);reject(Error('Synthetic named label key UI exited: '+code));});
+    fixture.stdout.on('data',data=>{
+      const match=String(data).match(/http:\/\/127\.0\.0\.1:\d+/);
+      if(match){clearTimeout(timer);accept(match[0]);}
+    });
+  });
+  const browser=await chromium.launch({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:390,height:844}});
+  const selected='createTodoWithTopicNames', other='updateTodoWithTopicNames';
+  const scopes=['todo:read','todo:write','organization:read','organization:write'];
+  const grant={id:'fixture-label-key',name:'标签专用',scopes,status:'active',grantDigest:'a'.repeat(64),createdAt:'2030-01-01T00:00:00Z',expiresAt:null};
+  const another={...grant,id:'fixture-other-key',name:'另一把密钥',grantDigest:'b'.repeat(64)};
+  type Command={commandId:string;approved:boolean;confirmed:true;expectedGrantDigest:string;expectedApprovalRevision:number};
+  const patches:Command[]=[];
+  const recoveryReads:string[]=[];
+  let advertised=false, namedReads=0, loseResponse=true, wrongReceipt=true, rejectNext=false;
+  let approval={id:grant.id,operationId:selected,grantDigest:grant.grantDigest,revision:0,approved:false};
+  await page.route(url=>url.pathname.startsWith(keyEndpoint),async route=>{
+    const request=route.request(), url=new URL(request.url());
+    if(url.pathname===keyEndpoint)return route.fulfill({json:{keys:[grant,another],availableScopes:scopes,
+      ...(advertised?{availableNamedTodoTopics:'named-todo-topic-approval-v1'}:{})}});
+    const [id,operationId]=url.pathname.slice(keyEndpoint.length+1).split('/named-todo-topics/');
+    assert.ok(id&&operationId);
+    const state=id===grant.id&&operationId===selected?approval:
+      {id,operationId,grantDigest:id===grant.id?grant.grantDigest:another.grantDigest,revision:0,approved:false};
+    if(request.method()==='PATCH'){
+      assert.equal(id,grant.id);
+      assert.equal(operationId,selected);
+      const body=request.postDataJSON() as Command;
+      patches.push(body);
+      if(rejectNext)return route.fulfill({status:409,json:{error:'KEY_CONFLICT'}});
+      approval={...approval,revision:approval.revision+1,approved:body.approved};
+      if(loseResponse){loseResponse=false;return route.abort('failed');}
+      return route.fulfill({json:{approval,receipt:null}});
+    }
+    namedReads++;
+    const commandId=url.searchParams.get('commandId');
+    if(commandId)recoveryReads.push(commandId);
+    const record=patches.find(item=>item.commandId===commandId);
+    const receipt=record&&{id,operationId,commandId,approved:record.approved,expectedGrantDigest:wrongReceipt?another.grantDigest:grant.grantDigest,
+      expectedApprovalRevision:record.expectedApprovalRevision,revision:record.expectedApprovalRevision+1};
+    return route.fulfill({json:{approval:state,receipt:receipt??null}});
+  });
+  const openLabel='标签权限 标签专用', dialog=page.getByRole('dialog',{name:'待办标签权限 · 标签专用'});
+  await page.goto(origin+'/account/api-keys');
+  await expect(page.getByText('标签专用',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:openLabel,exact:true})).toHaveCount(0);
+  assert.equal(namedReads,0);
+  advertised=true;
+  await page.reload();
+  await page.getByRole('button',{name:openLabel,exact:true}).click();
+  await dialog.getByRole('button',{name:'批准 新建待办时按名称匹配或创建标签',exact:true}).click();
+  assert.equal(patches.length,0,'choosing the operation does not approve it');
+  await dialog.getByRole('button',{name:'确认批准',exact:true}).click();
+  await expect(dialog.getByRole('button',{name:'核对原请求',exact:true})).toBeVisible();
+  assert.equal(patches.length,1);
+  assert.equal(patches[0].confirmed,true);
+  assert.equal(patches[0].expectedApprovalRevision,0);
+  await page.reload();
+  await page.getByRole('button',{name:'标签权限 另一把密钥',exact:true}).click();
+  const otherDialog=page.getByRole('dialog',{name:'待办标签权限 · 另一把密钥'});
+  await expect(otherDialog.getByRole('button',{name:'核对原请求',exact:true})).toHaveCount(0);
+  await otherDialog.getByRole('button',{name:'关闭',exact:true}).click();
+  await page.getByRole('button',{name:openLabel,exact:true}).click();
+  await dialog.getByRole('button',{name:'核对原请求',exact:true}).click();
+  await expect.poll(()=>recoveryReads.length).toBe(1);
+  await expect(dialog.getByRole('status')).toContainText('保留原请求');
+  wrongReceipt=false;
+  await dialog.getByRole('button',{name:'核对原请求',exact:true}).click();
+  await expect(dialog.getByRole('status')).toContainText('已核对本次变更');
+  await expect(dialog.getByRole('button',{name:'撤回 新建待办时按名称匹配或创建标签',exact:true})).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'批准 编辑待办时按名称匹配或创建标签',exact:true})).toBeVisible();
+  assert.deepEqual(recoveryReads,[patches[0].commandId,patches[0].commandId]);
+  assert.equal(patches.length,1,'recovery uses GET and does not repeat the PATCH');
+  await dialog.getByRole('button',{name:'撤回 新建待办时按名称匹配或创建标签',exact:true}).click();
+  await dialog.getByRole('button',{name:'确认撤回',exact:true}).click();
+  await expect(dialog.getByRole('button',{name:'批准 新建待办时按名称匹配或创建标签',exact:true})).toBeVisible();
+  assert.equal(patches.length,2);
+  assert.equal(patches[1].expectedApprovalRevision,1);
+  assert.equal(patches[1].approved,false);
+  assert.notEqual(patches[1].commandId,patches[0].commandId);
+  assert.equal(recoveryReads.at(-1),patches[1].commandId,'successful PATCH also requires an independent GET');
+  await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+  await expect(page.getByRole('button',{name:openLabel,exact:true})).toBeFocused();
+  rejectNext=true;
+  await page.getByRole('button',{name:openLabel,exact:true}).click();
+  await dialog.getByRole('button',{name:'批准 新建待办时按名称匹配或创建标签',exact:true}).click();
+  await dialog.getByRole('button',{name:'确认批准',exact:true}).click();
+  await expect(dialog.getByRole('status')).toContainText('权限已变化，未保存');
+  await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+  await page.reload();
+  await page.getByRole('button',{name:openLabel,exact:true}).click();
+  await expect(dialog.getByRole('button',{name:'批准 新建待办时按名称匹配或创建标签',exact:true})).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'核对原请求',exact:true})).toHaveCount(0);
+  rejectNext=false;
+  loseResponse=true;
+  await dialog.getByRole('button',{name:'批准 新建待办时按名称匹配或创建标签',exact:true}).click();
+  await dialog.getByRole('button',{name:'确认批准',exact:true}).click();
+  await expect(dialog.getByRole('status')).toContainText('已保留原请求');
+  await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+  grant.status='revoked';
+  another.status='expired';
+  await page.reload();
+  await expect(page.getByRole('button',{name:'标签权限 另一把密钥',exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:openLabel,exact:true}).click({timeout:6000});
+  await dialog.getByRole('button',{name:'核对原请求',exact:true}).click();
+  await expect(dialog.getByRole('status')).toContainText('已核对本次变更');
+  await expect(dialog.getByRole('button',{name:/确认批准|确认撤回|重新发送原请求/})).toHaveCount(0);
+  assert.equal(patches.length,4);
+  await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+  await expect(page.getByRole('button',{name:openLabel,exact:true})).toHaveCount(0);
+  await expect(page.getByText('标签专用',{exact:true})).toBeFocused();
+});
+
 test('OPT-IN actual Settings device lock releases key dialogs for password and MFA', {
   skip: process.env.RUN_AGENT_KEY_BROWSER_TESTS !== '1' && 'Requires local Chromium and a synthetic Next.js fixture',
   timeout: 90_000,

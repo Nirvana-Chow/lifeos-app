@@ -10,6 +10,7 @@ import{clonePersonalJSON,editorFromEntry}from'./editor';
 import type{PersonalRelations,PersonalReference}from'./business';
 import{taskStatusLabels,taskReceiptMatchesSubmission,type TaskTarget,type TaskIdentity}from'./task-editor-state';
 import{todoCaptureSource}from'./todo-capture';
+import{confirmedTopicNames,topicNameKey}from'./todo-topic-names';
 import styles from'./task-editor.module.css';
 const empty:PersonalEditorFields={title:'',text:'',date:'',status:'open'};
 type CloseGuard={current:(()=>boolean)|null};
@@ -36,7 +37,7 @@ type TaskEditorProps={
  saving:boolean;
  uncertain:boolean;
  error:string|null;
- onSave:(task:TaskIdentity|null,fields:PersonalEditorFields)=>Promise<PublicEntry|null>;
+ onSave:(task:TaskIdentity|null,fields:PersonalEditorFields,topicNames?:readonly string[])=>Promise<PublicEntry|null>;
  onClose:()=>void;
  onRetry:()=>Promise<PublicEntry|null>;
  onStopWaiting:()=>void;
@@ -47,13 +48,15 @@ type TaskEditorProps={
  inPlaceDetail?:boolean;
  initialFields?:PersonalEditorFields;
  LabelSuggestionAction?:TaskLabelSuggestionAction;
+ canCreateTopic?:boolean;
+ onRefreshTopics?:()=>void;
 };
 function confirmClose(busy:boolean,dirty:boolean){
  return !busy&&(!dirty||window.confirm('放弃尚未保存的修改？'));
 }
 export function TaskEditor({
  target,entry,spaceId,relations,writable,saving,uncertain,error,onSave,onClose,onRetry,onStopWaiting,
- concealed=false,closeGuard,onBatch,onRestoreFocus,inPlaceDetail=false,initialFields,LabelSuggestionAction,
+ concealed=false,closeGuard,onBatch,onRestoreFocus,inPlaceDetail=false,initialFields,LabelSuggestionAction,canCreateTopic=false,onRefreshTopics,
 }:TaskEditorProps){
  const [openingEdit]=useState(()=>{
   if(concealed||target.mode!=='edit'||!entry||!spaceId||
@@ -62,12 +65,14 @@ export function TaskEditor({
  });
  const initial=useRef<PersonalEditorFields>(openingEdit?.fields??(target.mode==='create' ? initialFields : undefined)??empty);
  const submitted=useRef<PersonalEditorFields|null>(null);
+ const submittedNamed=useRef(false);
  const approvedDocumentLeave=useRef(false);
  const closeButton=useRef<HTMLButtonElement>(null);
  const suggestionTarget=useRef<string|null>(null);
  const[editTask,setEditTask]=useState<TaskIdentity|null>(openingEdit?.task??null);
  const[fields,setFields]=useState(()=>clonePersonalJSON(initial.current)),[localError,setLocalError]=useState<string|null>(null),[submitting,setSubmitting]=useState(false);
- const busy=saving||uncertain||submitting,dirty=JSON.stringify(fields)!==JSON.stringify(initial.current);
+ const[labelInput,setLabelInput]=useState(''),[topicNames,setTopicNames]=useState<string[]>([]);
+ const busy=saving||uncertain||submitting,dirty=labelInput.trim().length>0||topicNames.length>0||JSON.stringify(fields)!==JSON.stringify(initial.current);
  const viewing=target.mode==='edit'&&!writable&&!dirty;
  const detailFields=viewing&&!concealed&&entry&&spaceId?editorFromEntry(entry,spaceId).fields:null;
  const sourceEntryId=target.mode==='edit'?target.task.id:null;
@@ -134,6 +139,33 @@ export function TaskEditor({
   approvedDocumentLeave.current=true;
  }}>{projectName}</a>:projectName;
  const topicOptions=(relations.topic??[]).flatMap(value=>'title'in value.draft?[{...reference(value),title:value.draft.title}]:[]);
+ const labelKey=topicNameKey(labelInput);
+ const labelMatches=labelKey?topicOptions.filter(option=>topicNameKey(option.title)===labelKey):[];
+ const labelSelected=labelMatches.length===1&&relation.topics.some(pin=>pin.id===labelMatches[0].id);
+ const nameStaged=topicNames.some(name=>topicNameKey(name)===labelKey);
+ const labelLimit=relation.topics.length+topicNames.length>=20;
+ async function retrySubmission(){
+  const saved=await onRetry();
+  if(!saved)return;
+  let expected=submitted.current;
+  if(submittedNamed.current&&expected&&'status'in saved.draft&&saved.draft.personal&&!('type'in saved.draft.personal))
+   expected={...expected,personal:{...related(expected),topics:saved.draft.personal.topics}};
+  if(taskReceiptMatchesSubmission(editTask?{mode:'edit',task:editTask}:target,expected,saved,spaceId))onClose();
+ }
+ function chooseExistingLabel(option:LabelOption){
+  setTopicNames(current=>current.filter(name=>topicNameKey(name)!==topicNameKey(option.title)));
+  if(!relation.topics.some(pin=>pin.id===option.id&&pin.sourceId===option.sourceId&&pin.revision===option.revision))
+   toggleLabel(option.id,{id:option.id,sourceId:option.sourceId,revision:option.revision});
+  setLabelInput('');
+ }
+ function stageTopicName(){
+  try{
+   const [name]=confirmedTopicNames([labelInput]).values();
+   if(name&&!labelLimit&&!nameStaged)setTopicNames(current=>[...current,name]);
+   setLabelInput('');
+   setLocalError(null);
+  }catch(error){setLocalError(error instanceof Error?error.message:'请核对标签名称。');}
+ }
  const stageLabels=(requested:readonly PersonalReference[])=>{
   if(!suggestionKey||suggestionTarget.current!==suggestionKey)return;
   const candidates=topicOptions.filter(option=>requested.some(ref=>ref.id===option.id&&ref.sourceId===option.sourceId&&ref.revision===option.revision));
@@ -145,7 +177,27 @@ export function TaskEditor({
   });
  };
  const labels=<details className={styles.disclosure}>
-  <summary>标签（可选）{relation.topics.length>0&&<span className={styles.labelCount}>{relation.topics.length}</span>}</summary>
+  <summary>标签（可选）{relation.topics.length+topicNames.length>0&&<span className={styles.labelCount}>{relation.topics.length+topicNames.length}</span>}</summary>
+  {(canCreateTopic||topicOptions.length>0)&&<label>输入标签名称<input value={labelInput} maxLength={240}
+   onChange={event=>setLabelInput(event.target.value)} onKeyDown={event=>{
+    if(event.key!=='Enter'||event.nativeEvent.isComposing)return;
+    event.preventDefault();
+    if(labelMatches.length===1){chooseExistingLabel(labelMatches[0]);return;}
+    if(!labelMatches.length&&labelKey&&canCreateTopic&&!nameStaged&&!labelLimit)stageTopicName();
+   }}/></label>}
+  {labelMatches.length>1&&<p role="status">有多个同名标签，请明确选择。</p>}
+  {labelMatches.map(option=><button key={option.id} type="button" onClick={()=>chooseExistingLabel(option)}>
+   {labelMatches.length===1?'加入已有标签：'+option.title:'选用 '+option.title+' · '+option.id}
+  </button>)}
+  {labelSelected&&<p role="status">此标签已选。</p>}
+  {labelKey&&!labelMatches.length&&canCreateTopic&&!nameStaged&&!labelLimit&&
+   <button type="button" onClick={stageTopicName}>加入新标签草稿</button>}
+  {nameStaged&&<button type="button" onClick={()=>setLabelInput('')}>此名称已加入草稿</button>}
+  {error?.includes('有多个同名标签')&&onRefreshTopics&&
+   <button type="button" onClick={onRefreshTopics}>重新核对标签</button>}
+  {topicNames.map(name=><div key={topicNameKey(name)}><span>待新建：{name}</span>{' '}
+   <button type="button" onClick={()=>setTopicNames(current=>current.filter(item=>item!==name))}>移除 {name}</button>
+  </div>)}
   <fieldset aria-label="选择已有标签">
    {!topicOptions.length&&<p>暂无可选标签</p>}
    {relation.topics.filter(pin=>!topicOptions.some(option=>option.id===pin.id&&option.sourceId===pin.sourceId)).map(pin=>
@@ -201,7 +253,7 @@ export function TaskEditor({
     {association}
     {provenance}
    </div>
-  </div>:<form className={styles.form} onSubmit={async event=>{event.preventDefault();if(blocked)return;submitted.current=clonePersonalJSON(fields);setSubmitting(true);setLocalError(null);try{const saved=await onSave(editTask,fields);if(saved)onClose();}catch{setLocalError('保存失败，请保留内容后重试。');}finally{setSubmitting(false);}}}>
+  </div>:<form className={styles.form} onSubmit={async event=>{event.preventDefault();if(blocked)return;submitted.current=clonePersonalJSON(fields);submittedNamed.current=topicNames.length>0;setSubmitting(true);setLocalError(null);try{const saved=await onSave(editTask,fields,topicNames);if(saved)onClose();}catch{setLocalError('保存失败，请保留内容后重试。');}finally{setSubmitting(false);}}}>
    <div className={styles.body}><fieldset disabled={blocked}>
     <label>标题<input autoFocus={!inPlaceDetail} required maxLength={240} value={fields.title} onChange={e=>setFields({...fields,title:e.target.value})}/></label>
     <label>正文<textarea rows={inPlaceDetail?4:6} maxLength={16384} value={fields.text} onChange={e=>setFields({...fields,text:e.target.value})}/></label>
@@ -212,7 +264,7 @@ export function TaskEditor({
     {provenance}
    </fieldset></div>
    {(localError||error)&&<p role="alert">{localError||error}</p>}{uncertain&&<p role="alert">结果尚未确认，请保留输入并重试原请求。</p>}
-   <footer className={styles.footer}>{target.mode==='create'&&onBatch&&<button type="button" disabled={busy||dirty||!writable} onClick={onBatch}>多行录入</button>}{uncertain&&<button type="button" disabled={saving} onClick={async()=>{const saved=await onRetry();if(saved&&taskReceiptMatchesSubmission(editTask?{mode:'edit',task:editTask}:target,submitted.current,saved,spaceId))onClose();}}>重试同一请求</button>}{saving&&<button type="button" onClick={onStopWaiting}>停止等待并保留请求</button>}<button type="button" disabled={busy} onClick={close}>{dirty?'取消':'关闭'}</button><button type="submit" disabled={blocked}>{saving||submitting?'正在保存…':'保存待办'}</button></footer>
+   <footer className={styles.footer}>{target.mode==='create'&&onBatch&&<button type="button" disabled={busy||dirty||!writable} onClick={onBatch}>多行录入</button>}{uncertain&&<button type="button" disabled={saving} onClick={retrySubmission}>重试同一请求</button>}{saving&&<button type="button" onClick={onStopWaiting}>停止等待并保留请求</button>}<button type="button" disabled={busy} onClick={close}>{dirty?'取消':'关闭'}</button><button type="submit" disabled={blocked}>{saving||submitting?'正在保存…':'保存待办'}</button></footer>
   </form>;
  return <div data-lifeos-surface="personal"><Dialog open onOpenChange={open=>{if(!open)close();}}><DialogContent className={`${styles.editor}${inPlaceDetail?' '+styles.inlineDetail:''}`}
   overlayClassName={inPlaceDetail?styles.detailBackdrop:undefined} data-lifeos-surface="personal" data-task-detail-focus

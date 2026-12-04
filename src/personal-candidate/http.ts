@@ -27,6 +27,14 @@ export async function handlePersonalRequest(request:Request,owner:string,baseURL
  }
  const allowed=type==='export'||history?['GET']:id?['GET','PATCH']:['GET','POST'];
  if(!allowed.includes(request.method))return respond({error:{code:'METHOD_NOT_ALLOWED',message:'此本人空间操作不支持该方法。'}},405,{Allow:allowed.join(', ')});
+ if(type==='topic'&&id&&history&&url.searchParams.has('revision')){
+  const params=url.searchParams,revision=params.get('revision')!,sourceId=params.get('sourceId');
+  if([...params.keys()].length!==2||sourceId===null||!/^[1-9]\d{0,9}$/.test(revision))
+   throw new PlatformError(400,'INVALID_QUERY','标签版本查询参数无效。');
+  const entry=await service.topicRevision(owner,id,sourceId,Number(revision));
+  await guard();
+  return respond({scope:'topic-record-revision-v1',entry});
+ }
  if(type==='project'&&id&&history&&request.method==='GET'&&url.searchParams.get('view')==='review-evidence'){
   if([...url.searchParams.keys()].length!==1||request.body!==null)throw new PlatformError(400,'INVALID_QUERY','查询参数无效。');
   const current=await service.get(owner,'project',id);
@@ -44,7 +52,10 @@ export async function handlePersonalRequest(request:Request,owner:string,baseURL
  if(request.method==='GET'){const value=history&&id?await service.history(owner,personalType,id,limit):id?{entry:await service.get(owner,personalType,id)}:await service.list(owner,personalType,limit);await guard();return respond(value);}
  if(request.headers.get('origin')!==new URL(baseURL).origin)throw new PlatformError(403,'ORIGIN_DENIED','本人空间保存需要相同来源。');
  await guard(true);const input=await readJSONBody(request),key=request.headers.get('idempotency-key')??'';
- const result=await service.mutate(owner,personalType,id,input,key,()=>guard(true),undefined,personalType==='todo'&&!id?'owner-web':undefined);
+ const namedTodo=personalType==='todo'&&input!==null&&typeof input==='object'&&Object.hasOwn(input,'topicNames');
+ const result=namedTodo
+  ?await service.mutateTodoWithTopicNames(owner,id,input,key,()=>guard(true),'owner-web')
+  :await service.mutate(owner,personalType,id,input,key,()=>guard(true),undefined,personalType==='todo'&&!id?'owner-web':undefined);
  // A historical receipt or committed result still requires the current owner before disclosure.
  await guard();return respond(result,!id&&!result.duplicate?201:200);
 }

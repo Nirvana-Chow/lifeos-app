@@ -1,5 +1,6 @@
 import type {OperationScope} from '../agent-api/personal-operation-registry.ts';
 import type {AgentGrantBinding} from '../agent-api/grant-fence.ts';
+import type {NamedTodoTopicApproval} from '../agent-api/named-todo-topics.ts';
 import type {WindowMode,WindowPosition,WindowRow} from './window-contracts.ts';
 import type {TodoDraft,FinanceDraft,InboxDraft} from './domain.ts';
 export type Kind='todo'|'finance'|'inbox';
@@ -7,7 +8,7 @@ export type Principal={userId:string;email:string};
 export type SourceEvidence={id:string;system:'website';externalId:string;version:number;asOf:string;original:unknown};
 export type StoredEntry={id:string;ownerId:string;kind:Kind;inboxId?:string;draft:TodoDraft|FinanceDraft|InboxDraft;source:SourceEvidence;revision:number;createdAt:string;updatedAt:string;syncState:'draft';externalStatus:null};
 export type PublicEntry=Omit<StoredEntry,'ownerId'>;
-export type MutationResult={entry:PublicEntry;duplicate:boolean};
+export type MutationResult={entry:PublicEntry;duplicate:boolean;topicNamesReceipt?:import('../personal-candidate/todo-topic-names.ts').TodoTopicNamesReceipt};
 export type Receipt={digest:string;result:MutationResult};
 export interface Transaction {
  /** Fixed event commands/projection on this original owner transaction only. */
@@ -18,9 +19,16 @@ export interface Transaction {
  assertRequirementExecutionLease?(binding:import('../requirement-events/transaction.ts').LeaseWriteBinding):Promise<void>;
  /** Serialize deterministic identities even before the first record exists. */
  lockRecordIdentity?(kind:Kind,id:string):Promise<void>;
+ /** Serialize topic-name resolution and explicit topic writes in one owner space. */
+ lockPersonalTopicCatalog?(spaceId:string):Promise<void>;
+ readPersonalTopicCatalog?(spaceId:string):Promise<StoredEntry[]>;
  lockRecipeSelectionAgentGrant?(grant:AgentGrantBinding,requiredScopes:readonly OperationScope[]):Promise<boolean>;
  lockArticleAgentGrant?(grant:AgentGrantBinding,requiredScopes:readonly OperationScope[]):Promise<boolean>;
  lockAgentGrant?(grant:AgentGrantBinding,requiredScopes:readonly OperationScope[]):Promise<boolean>;
+ /** Lock the policy control, required original operations, actual grant and exact approval through this transaction. */
+ lockNamedTodoTopicApproval?(approval:NamedTodoTopicApproval):Promise<boolean>;
+ /** Hold both original Calendar operations and the original grant on this connection. */
+ lockCookingPlanCalendarGrant?(grant:Readonly<{grantId:string;ownerId:string;spaceId:string}>):Promise<boolean>;
  /** OAuth keeps its current authorization and original grant on this connection. */
  lockOAuthAgentGrant?(grant:AgentGrantBinding,requiredScopes:readonly OperationScope[]):Promise<boolean>;
  /** Agent-only capability, held until this same transaction ends. */
@@ -44,6 +52,9 @@ export interface PlatformRepository {
  readWindow?(owner:string,mode:WindowMode,position:WindowPosition,limit:number):Promise<WindowRow[]>;
  list(owner:string,kind:Kind):Promise<StoredEntry[]>;
  history(owner:string,kind:Kind,id:string):Promise<StoredEntry[]>;
+ readRecordRevision?(owner:string,kind:Kind,id:string,sourceId:string,revision:number):Promise<StoredEntry|null>;
+ /** Internal migration verification: exact first revision of a currently bound imported journal. */
+ readImportedJournalOriginal?(owner:string,spaceId:string,id:string,sourceId:string):Promise<StoredEntry|null>;
  exportSnapshot(owner:string):Promise<{entries:StoredEntry[];history:StoredEntry[]}>;
  get(owner:string,kind:Kind,id:string):Promise<StoredEntry|null>;
  transaction<T>(owner:string,key:string,fn:(tx:Transaction)=>Promise<T>):Promise<T>;

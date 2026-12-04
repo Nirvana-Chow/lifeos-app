@@ -10,6 +10,7 @@ import {useOwnerModules} from '../ui-review/owner-module-navigation';
 import {Button} from '../ui-review/ui/button';
 import {useDeviceSessionActive} from '../session-duration/guard';
 import {PersonalRecordWorkbench} from '../personal-candidate/record-workbench';
+import type {JournalBinding} from './history';
 import {JournalHistoryPanel} from './history-panel';
 import s from './history.module.css';
 
@@ -33,6 +34,7 @@ function RecordsContent({guard,mayLeave}:{guard:RefObject<(()=>boolean)|null>;ma
  const {links}=useOwnerModules(ownerVerified===true&&deviceActive,null);
  const articleAvailable=links.some(link=>link.id==='article');
  const [notesOpen,setNotesOpen]=useState(false);
+ const [memoSource,setMemoSource]=useState<JournalBinding|null>(null);
  const [recordLink,setRecordLink]=useState(record);
  const acceptedHref=useRef<string|null>(null);
  const observedRecord=useRef(record);
@@ -45,10 +47,15 @@ function RecordsContent({guard,mayLeave}:{guard:RefObject<(()=>boolean)|null>;ma
   return()=>{if(guard.current===leave)guard.current=null;};
  },[guard,selectedGuard]);
  const consumeThoughtLink=useCallback(()=>{
+  setMemoSource(null);
   const url=new URL(window.location.href);
+  if(url.searchParams.get('compose')!=='thought')return;
   url.searchParams.delete('compose');
   window.history.replaceState(window.history.state,'',url.pathname+url.search+url.hash);
  },[]);
+ useEffect(()=>{
+  if(!deviceActive||ownerVerified===false)setMemoSource(null);
+ },[deviceActive,ownerVerified]);
  useEffect(()=>{
   if(composeThought&&notesOpen&&mayLeave())setNotesOpen(false);
  },[composeThought,notesOpen,mayLeave]);
@@ -63,6 +70,7 @@ function RecordsContent({guard,mayLeave}:{guard:RefObject<(()=>boolean)|null>;ma
    return;
   }
   acceptedHref.current=url.href;
+  setMemoSource(null);
   setRecordLink(record);
   if(record)setNotesOpen(false);
  },[mayLeave,record]);
@@ -77,6 +85,7 @@ function RecordsContent({guard,mayLeave}:{guard:RefObject<(()=>boolean)|null>;ma
  function selectNotes(open:boolean){
   if(notesOpen===open||!mayLeave())return;
   if(open)acceptedHref.current=window.location.href;
+  setMemoSource(null);
   setNotesOpen(open);
  }
  return <div className={s.page}>
@@ -86,7 +95,13 @@ function RecordsContent({guard,mayLeave}:{guard:RefObject<(()=>boolean)|null>;ma
      disabled={!articleAvailable||composeThought} onClick={()=>selectNotes(true)}>长文笔记</Button>
   </div>}
   {notesOpen?<LongNotes embedded navigationGuard={notesGuard}/>:
-   <JournalHistoryPanel recordLink={recordLink} onRecordLinkClose={closeRecordLink} onBeforeOpen={mayLeave} renderEditor={(onSaved,journalDay)=><PersonalRecordWorkbench type="journal" navigationGuard={journalGuard} writeJournal journalDay={journalDay} onJournalSaved={onSaved} composeThought={composeThought} onThoughtLaunch={consumeThoughtLink}/>} activityLink={<Link href="/personal/activity" onNavigate={event=>{if(!mayLeave())event.preventDefault();}}>查看每日活动 · 记录与开发</Link>}/>}
+   <JournalHistoryPanel recordLink={recordLink} onRecordLinkClose={closeRecordLink} onBeforeOpen={mayLeave}
+    onComposeMemo={deviceActive&&ownerVerified!==false&&!composeThought?binding=>{if(mayLeave())setMemoSource(binding);}:undefined}
+    renderEditor={(onSaved,journalDay,binding)=><PersonalRecordWorkbench type="journal" navigationGuard={journalGuard} writeJournal
+     journalDay={journalDay} onJournalSaved={onSaved} onThoughtLaunch={consumeThoughtLink}
+     composeThought={composeThought||Boolean(deviceActive&&ownerVerified!==false&&memoSource&&binding&&
+      memoSource.ownerId===binding.ownerId&&memoSource.spaceId===binding.spaceId)}/>}
+    activityLink={<Link href="/personal/activity" onNavigate={event=>{if(!mayLeave())event.preventDefault();}}>查看每日活动 · 记录与开发</Link>}/>}
  </div>;
 }
 
