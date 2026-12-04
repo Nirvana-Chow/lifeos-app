@@ -17,8 +17,10 @@ import stat
 
 MAX_IMAGE_BYTES = 1536 * 1024 * 1024
 MAX_MANIFEST_BYTES = 65536
+MAX_CUSTODY_BYTES = 65536
 # V1 was an unshipped dual-repository experiment; never reinterpret its claims.
 FORMAT = 'lifeos-ci-image-v2'
+CUSTODY_FORMAT = 'lifeos-ci-image-custody-v1'
 IDENTITY_KEYS = {'repository', 'repositoryId', 'sourceSha', 'runId', 'runAttempt',
                  'workflowId', 'workflowPath', 'workflowSha256'}
 IMAGE_KEYS = {'id', 'os', 'architecture', 'runtimeUser', 'buildId', 'sourceTreeDigest'}
@@ -116,6 +118,43 @@ def open_verified_image(directory, expected, manifest_sha256):
         yield manifest['image'], stream
     finally:
         stack.close()
+
+def validate_custody_artifact(artifact, name):
+    require(type(artifact) is dict and set(artifact) == {'id', 'name', 'digest', 'bytes'})
+    require(artifact['name'] == name and matches('sha256:[0-9a-f]{64}', artifact['digest']))
+    for key in ('id', 'bytes'):
+        # Match the producer's JavaScript safe integer contract.
+        require(type(artifact[key]) is int and 0 < artifact[key] < 2**53)
+
+@contextmanager
+def open_verified_image_with_custody(directory, *, expected, expected_artifact, custody):
+    """Bind authenticated Actions custody bytes to an already staged image.
+
+    The receiver qualifies the exact run and authenticates the custody download.
+    It supplies expected_artifact (id, name, digest, bytes) from independent
+    GitHub metadata and verifies the downloaded image ZIP against those values
+    before staging it. Site authorization stays with the receiver.
+    """
+    identity_valid(expected)
+    name = '-'.join([FORMAT, expected['sourceSha'], expected['runId'], expected['runAttempt']])
+    validate_custody_artifact(expected_artifact, name)
+    require(type(custody) is bytes and 0 < len(custody) <= MAX_CUSTODY_BYTES)
+    try:
+        receipt = json.loads(custody.decode('utf-8'), object_pairs_hook=unique_object)
+    except (ValueError, RecursionError):
+        raise Rejected('CI_IMAGE_BUNDLE_REJECTED') from None
+    require(type(receipt) is dict and set(receipt) == {
+        'format', 'identity', 'event', 'ref', 'artifact', 'manifestSha256', 'image', 'deploymentAuthorization',
+    })
+    require(receipt['format'] == CUSTODY_FORMAT and receipt['event'] == 'push'
+            and receipt['ref'] == 'refs/heads/main' and receipt['deploymentAuthorization'] == 'none')
+    identity_valid(receipt['identity'])
+    require(receipt['identity'] == expected)
+    validate_custody_artifact(receipt['artifact'], name)
+    require(receipt['artifact'] == expected_artifact)
+    with open_verified_image(directory, expected, receipt['manifestSha256']) as (image, stream):
+        require(receipt['image'] == {key: image[key] for key in ('id', 'buildId')})
+        yield image, stream
 
 def write_manifest(directory, identity, image):
     """Called after CI export; emits data only, never self-authorizes a release."""

@@ -141,4 +141,83 @@ class BundleTests(unittest.TestCase):
         with self.assertRaisesRegex(bundle.Rejected, '^CI_IMAGE_BUNDLE_REJECTED$'):
             with self.open(): pass
 
+class CustodyTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.identity = dict(repository='Nirvana-Chow/lifeos-app', repositoryId=1443243170,
+            sourceSha='a'*40, runId='123', runAttempt='1', workflowId=404768741,
+            workflowPath='.github/workflows/ci.yml', workflowSha256='b'*64)
+        self.image = dict(id='sha256:'+'d'*64, os='linux', architecture='amd64',
+            runtimeUser='node', buildId='fixture-build', sourceTreeDigest='e'*64)
+        self.artifact = dict(id=1, name='lifeos-ci-image-v2-'+'a'*40+'-123-1',
+            digest='sha256:'+'c'*64, bytes=1)
+        (self.root/'image.tar.gz').write_bytes(b'synthetic archive')
+        bundle.write_manifest(self.root, self.identity, self.image)
+        self.custody = dict(format='lifeos-ci-image-custody-v1', identity=self.identity.copy(),
+            event='push', ref='refs/heads/main', artifact=self.artifact.copy(),
+            manifestSha256=hashlib.sha256((self.root/'manifest.json').read_bytes()).hexdigest(),
+            image=dict(id=self.image['id'], buildId=self.image['buildId']),
+            deploymentAuthorization='none')
+
+    def open(self, raw=None, *, artifact=None):
+        return bundle.open_verified_image_with_custody(self.root, expected=self.identity,
+            expected_artifact=self.artifact if artifact is None else artifact,
+            custody=json.dumps(self.custody).encode() if raw is None else raw)
+
+    def assert_rejected(self, raw=None, *, artifact=None):
+        with self.assertRaisesRegex(bundle.Rejected, '^CI_IMAGE_BUNDLE_REJECTED$'):
+            with self.open(raw, artifact=artifact):
+                self.fail('invalid custody yielded a Docker input')
+
+    def test_matching_custody_yields_original_metadata_and_archive_descriptor(self):
+        with self.open() as (image, stream):
+            self.assertEqual(image, self.image)
+            (self.root/'image.tar.gz').rename(self.root/'previous')
+            (self.root/'image.tar.gz').write_bytes(b'replacement')
+            self.assertEqual(stream.read(), b'synthetic archive')
+        self.assertTrue(stream.closed)
+
+    def test_custody_cannot_change_scope_or_authorize_deployment(self):
+        for change in [dict(format='lifeos-ci-image-custody-v2'), dict(event='workflow_dispatch'),
+                       dict(ref='refs/heads/preview'), dict(deploymentAuthorization='approved'),
+                       dict(approval='ignored'), dict(identity={**self.identity, 'runAttempt': '2'}),
+                       dict(identity={**self.identity, 'repository': 'Nirvana-Chow/lifeos-web'}),
+                       dict(identity={**self.identity, 'workflowSha256': '1'*64})]:
+            with self.subTest(change=change):
+                self.assert_rejected(json.dumps({**self.custody, **change}).encode())
+
+    def test_artifact_metadata_must_match_independent_api_identity(self):
+        for change in [dict(id=2), dict(name=self.artifact['name'][:-1]+'2'),
+                       dict(digest='sha256:'+'f'*64), dict(bytes=2), dict(expired=False),
+                       dict(id=True), dict(bytes=1.0)]:
+            with self.subTest(change=change):
+                raw = json.dumps({**self.custody, 'artifact': {**self.artifact, **change}}).encode()
+                self.assert_rejected(raw)
+        wrong_name = {**self.artifact, 'name': self.artifact['name'][:-1]+'2'}
+        raw = json.dumps({**self.custody, 'artifact': wrong_name}).encode()
+        self.assert_rejected(raw, artifact=wrong_name)
+        self.assert_rejected(artifact={**self.artifact, 'bytes': True})
+
+    def test_malformed_oversized_and_duplicate_keys_are_rejected(self):
+        raw = json.dumps(self.custody)
+        malformed = [b'', b'\xff', b'[]', b' ' * (65_536 + 1),
+                     raw.replace('{"format":', '{"format":"duplicate","format":', 1).encode(),
+                     raw.replace('"id": 1', '"id": 2, "id": 1', 1).encode()]
+        for receipt in malformed:
+            with self.subTest(prefix=receipt[:50]):
+                self.assert_rejected(receipt)
+        self.assert_rejected(raw)
+        del self.custody['manifestSha256']
+        self.assert_rejected()
+
+    def test_manifest_and_image_must_match_custody(self):
+        for change in [dict(manifestSha256='f'*64), dict(image={**self.custody['image'], 'id': 'sha256:'+'f'*64}),
+                       dict(image={**self.custody['image'], 'buildId': 'another'}), dict(image={**self.custody['image'], 'extra': True})]:
+            with self.subTest(change=change):
+                self.assert_rejected(json.dumps({**self.custody, **change}).encode())
+        (self.root/'image.tar.gz').write_bytes(b'tampered archive')
+        self.assert_rejected()
+
 if __name__ == '__main__': unittest.main()
