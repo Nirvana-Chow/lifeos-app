@@ -15,8 +15,14 @@ import s from './history.module.css';
 
 type TimelineRow={record:JournalHistoryRow;source:'diary'|'memos'};
 type OpenTimelineOriginal=(event:MouseEvent<HTMLAnchorElement>,id:string,requireTopicAccess:boolean)=>void;
-type JournalSnapshot=Awaited<ReturnType<typeof readJournalHistory>>;
+type JournalSnapshot=Awaited<ReturnType<typeof readJournalHistory>>&{memoPreviewsStale?:boolean};
 const timelinePageSize=20;
+
+function memoExcerpt(body:string){
+ const compact=body.trim().replace(/\s+/g,' ');
+ const excerpt=compact.match(/^.{0,160}/u)?.[0]??'';
+ return excerpt.length<compact.length?excerpt.trimEnd()+'…':excerpt;
+}
 
 function withRecheckedAccess(snapshot:JournalSnapshot,access:JournalAccess):JournalSnapshot{
  if(!access.canReadTopics)return snapshot.canComposeMemo||snapshot.tagGroups!==null||snapshot.similarDays?.state!=='unauthorized'
@@ -186,6 +192,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
   catch(reason){
    if(token!==generation.current)return;
    if(reason instanceof JournalAccessError&&reason.kind==='topic-stale'){
+    setSnapshot(current=>current?.history===snapshot.history?{...current,memoPreviewsStale:true}:current);
     setTagState('unavailable');setCheckedTags([]);
    }else if(!(reason instanceof JournalAccessError&&reason.kind==='topic-denied')){
     setSnapshot(null);setPeriodDate(null);
@@ -225,9 +232,15 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
  const todayList=(rows:typeof today)=><ul className={s.titles}>{rows.map(row=>
   <li key={row.id}><a href={row.href} onClick={event=>void open(event,row.id)}>{row.title}</a></li>
  )}</ul>;
- const datedList=(rows:typeof today,topic?:JournalReference)=><ul className={s.matches}>{rows.map(row=><li key={row.id}>
-  <span className={s.date}>{row.occurredOn??'日期未知'}</span><a href={row.href} onClick={event=>void open(event,row.id,!!topic,topic)}>{row.title}</a>
- </li>)}</ul>;
+ const memoListOptions={showMemoExcerpts:verified!==false&&!!snapshot&&snapshot.tagGroups!==null&&!snapshot.memoPreviewsStale};
+ const datedList=(rows:typeof today,{topic,showMemoExcerpts=false}:{topic?:JournalReference;showMemoExcerpts?:boolean}={})=>
+  <ul className={s.matches}>{rows.map(row=>{
+   const excerpt=showMemoExcerpts?memoExcerpt(row.text):'';
+   return <li key={row.id}>
+    <span className={s.date}>{row.occurredOn??'日期未知'}</span><a href={row.href} onClick={event=>void open(event,row.id,!!topic,topic)}>{row.title}</a>
+    {excerpt&&<p className={s.memoExcerpt}>{excerpt}</p>}
+   </li>;
+  })}</ul>;
  const visibleTags=tagState==='ready'&&verified!==false&&snapshot?.tagGroups?checkedTags:null;
  const selectedTag=visibleTags?.find(group=>group.id===tagId);
  const tagNames=new Map<string,number>();
@@ -284,12 +297,12 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
       </select>
      </label>:<p className={s.meta}>当前记录还没有已核验的标签。</p>}
     {selectedTag&&<>
-     {datedList(selectedTag.rows.slice(0,tagLimit),selectedTag)}
+     {datedList(selectedTag.rows.slice(0,tagLimit),{topic:selectedTag})}
      {selectedTag.rows.length>tagLimit&&<Button type="button" variant="outline" onClick={()=>setTagLimit(limit=>limit+20)}>显示更多匹配记录</Button>}
     </>}
    </section>}
-   {recentMemos.length>0?datedList(recentMemos.slice(0,3)):<p className={s.meta} role="status">{busy?'正在读取随手记…':!memos?'随手记暂时无法核对。':snapshot?.sources.unclassified.length?'部分记录分类待核对。':'当前库内暂无已核对的随手记或思考。'}</p>}
-   {recentMemos.length>3&&<details className={s.disclosure}><summary>更多随手记</summary>{datedList(recentMemos.slice(3))}</details>}
+   {recentMemos.length>0?datedList(recentMemos.slice(0,3),memoListOptions):<p className={s.meta} role="status">{busy?'正在读取随手记…':!memos?'随手记暂时无法核对。':snapshot?.sources.unclassified.length?'部分记录分类待核对。':'当前库内暂无已核对的随手记或思考。'}</p>}
+   {recentMemos.length>3&&<details className={s.disclosure}><summary>更多随手记</summary>{datedList(recentMemos.slice(3),memoListOptions)}</details>}
    {memoDetail&&original}
   </section>
   <section className={s.panel} aria-labelledby="records-journal">

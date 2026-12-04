@@ -490,13 +490,21 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
   id:tag.id,sourceId:tag.source.id,revision:revised.revision,
  }]);
  assert.equal(JSON.parse(commands[12].body).fields.title,thoughtTitle);
+ const savedThoughtLink=page.getByRole('link',{name:thoughtTitle,exact:true});
+ const savedThought=memos.getByRole('listitem').filter({has:savedThoughtLink});
+ const shortPreview=savedThought.getByText(thoughtBody,{exact:true});
+ const beforePreviewRead=detailReadCount;
  await page.reload({waitUntil:'domcontentloaded'});
  await expect(thoughtEditor).toHaveCount(0);
  await expect(newMemo).toBeVisible();
+ await expect(savedThought).toBeVisible();
+ await expect(shortPreview).toBeVisible();
+ assert.equal(detailReadCount,beforePreviewRead);
  writable=false;
  await memos.getByRole('link',{name:thoughtTitle,exact:true}).click();
  await expect(memos.getByRole('article',{name:'随手记原文'})).toContainText('Synthetic thought body');
  await expect(newMemo).toHaveCount(0);
+ await expect(shortPreview).toBeVisible();
  assert.equal(commands.length,13);
  writable=true;
  await journal.getByRole('button',{name:'重新读取历史',exact:true}).click();
@@ -505,10 +513,15 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  await memos.getByRole('link',{name:thoughtTitle,exact:true}).click();
  await expect(memos.getByRole('article',{name:'随手记原文'})).toContainText('Synthetic thought body');
  await expect(newMemo).toHaveCount(0);
+ await expect(shortPreview).toHaveCount(0);
+ await expect(memos.getByRole('heading',{name:'随手记原文',exact:true})).toBeFocused();
+ await memos.getByRole('button',{name:'关闭原文',exact:true}).click();
+ await expect(savedThoughtLink).toBeFocused();
  assert.equal(commands.length,13);
  topicsAllowed=true;
  await journal.getByRole('button',{name:'重新读取历史',exact:true}).click();
  await expect(newMemo).toBeVisible();
+ await expect(shortPreview).toBeVisible();
  await memos.getByRole('link',{name:thoughtTitle,exact:true}).click();
  await expect(memos.getByRole('article',{name:'随手记原文'})).toContainText('Synthetic thought body');
 
@@ -517,7 +530,9 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  await newMemo.click();
  await expect(page).toHaveURL(url);
  const retainedTitle='Synthetic unfinished thought for the draft list';
- const retainedBody='\n \n  Synthetic unfinished thought\t for the draft list  \nKeep the complete second line.';
+ const retainedEnding='Read this only in the complete original.';
+ const retainedMarkup='<img data-memo-preview=synthetic>';
+ const retainedBody='\n \n  Synthetic unfinished thought\t for the draft list  \n'+retainedMarkup+' '+'长'.repeat(200)+' '+retainedEnding;
  await thoughtBodyInput.fill(retainedBody);
  await expect(thoughtTitleInput).toHaveValue('');
  await expect(thoughtTitleInput).toHaveAttribute('placeholder',retainedTitle);
@@ -543,6 +558,16 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  await expect(journal.getByRole('button',{name:'未命名思考',exact:true})).toHaveCount(0);
  const untitled=memos.getByRole('link',{name:retainedTitle,exact:true});
  await expect(untitled).toBeVisible();
+ const retainedRow=memos.getByRole('listitem').filter({has:page.getByRole('link',{name:retainedTitle,exact:true})});
+ const retainedPreview=retainedRow.getByText(retainedMarkup);
+ await expect(retainedPreview).toBeVisible();
+ const previewText=(await retainedPreview.textContent())??'';
+ assert.ok(previewText.startsWith(retainedTitle+' '+retainedMarkup));
+ assert.ok(previewText.endsWith('…')&&Array.from(previewText).length<=161);
+ await expect(retainedRow).not.toContainText(retainedEnding);
+ await expect(retainedRow.locator('img')).toHaveCount(0);
+ await expect(retainedRow.getByRole('link')).toHaveCount(1);
+ assert.equal(await retainedRow.evaluate(row=>row.scrollWidth<=row.clientWidth),true);
  assert.equal(commands.length,15);
  assert.deepEqual(commands[14],commands[13]);
  assert.ok(detailReadCount>beforeUntitledRead);
@@ -553,6 +578,8 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  assert.equal(untitledFields.title,retainedTitle);
  assert.equal(untitledFields.text,retainedBody);
  assert.deepEqual(untitledFields.personal.links.topics,[{id:tag.id,sourceId:tag.source.id,revision:revised.revision}]);
+ await untitled.click();
+ await expect(memos.getByRole('article',{name:'随手记原文'})).toContainText(retainedEnding);
 
  await write.click();
  const retainedJournal=page.getByRole('dialog',{name:'新增日记',exact:true});
@@ -584,5 +611,62 @@ test('OPT-IN actual records entry keeps journal drafts and verifies manual saves
  assert.equal(commands.length,17);
  assert.deepEqual(commands[16],commands[15]);
  await expect(journal.getByRole('button',{name:retainedJournalTitle,exact:true})).toHaveCount(0);
+
+ const extraMemos=[{title:'Synthetic earlier memo',occurredOn:'2000-01-01'},{title:'Synthetic undated memo',occurredOn:null}];
+ for(const [i,fields] of extraMemos.entries()){
+  const saved=await handler(new Request(origin+'/api/platform/personal/journal',{
+   method:'POST',headers:{origin,host:new URL(origin).host,'content-type':'application/json','idempotency-key':'synthetic-more-memos-'+i},
+   body:JSON.stringify({spaceId:config.spaceId,confirmed:true,fields:{...untitledFields,...fields,text:fields.title+' body'}}),
+  }));
+  assert.equal(saved.status,201);
+ }
+ const beforeDisclosureRead=detailReadCount;
+ await journal.getByRole('button',{name:'重新读取历史',exact:true}).click();
+ const moreMemos=memos.getByText('更多随手记',{exact:true});
+ await expect(moreMemos).toBeVisible();
+ await expect(memos.getByRole('listitem')).toHaveCount(3);
+ const undatedPreview=memos.getByText('Synthetic undated memo body',{exact:true});
+ await expect(undatedPreview).toBeHidden();
+ await moreMemos.click();
+ await expect(memos.getByRole('listitem')).toHaveCount(4);
+ await expect(memos.getByText('日期未知',{exact:true})).toBeVisible();
+ await expect(undatedPreview).toBeVisible();
+ assert.equal(detailReadCount,beforeDisclosureRead);
+
+ await showTags.click();
+ const taggedMemos=memos.getByRole('region',{name:'已核验的记录标签'});
+ await taggedMemos.getByRole('combobox',{name:'标签',exact:true}).selectOption({label:'思考（4 条）'});
+ const taggedThought=taggedMemos.getByRole('link',{name:thoughtTitle,exact:true});
+ await expect(taggedThought).toBeVisible();
+ const renewedTopic=await handler(new Request(origin+'/api/platform/personal/topic/'+tag.id,{
+  method:'PATCH',headers:{origin,host:new URL(origin).host,'content-type':'application/json','idempotency-key':'synthetic-revise-preview-topic'},
+  body:JSON.stringify({spaceId:config.spaceId,confirmed:true,expectedRevision:revised.revision,
+   fields:{title:'思考',text:'Synthetic newer topic for previews',occurredOn:null,personal:{type:'topic'}}}),
+ }));
+ assert.equal(renewedTopic.status,200);
+ const {entry:currentTopic}=await renewedTopic.json();
+ await taggedThought.press('Enter');
+ await expect(journal.getByRole('alert')).toHaveText('标签已变化，请重新读取历史。');
+ await expect(shortPreview).toHaveCount(0);
+ await expect(undatedPreview).toHaveCount(0);
+ assert.equal(detailReadCount,beforeDisclosureRead);
+ await showTags.click();
+ await expect(savedThoughtLink).toBeVisible();
+ await savedThoughtLink.press('Enter');
+ await expect(memos.getByRole('article',{name:'随手记原文'})).toContainText(thoughtBody);
+ await expect(shortPreview).toHaveCount(0);
+
+ const refreshedMemo=await handler(new Request(origin+'/api/platform/personal/journal',{
+  method:'POST',headers:{origin,host:new URL(origin).host,'content-type':'application/json','idempotency-key':'synthetic-newly-verified-memo'},
+  body:JSON.stringify({spaceId:config.spaceId,confirmed:true,fields:{...untitledFields,title:'Synthetic newly verified thought',text:'Synthetic newly verified preview',
+   personal:{...untitledFields.personal,links:{...untitledFields.personal.links,topics:[{id:tag.id,sourceId:tag.source.id,revision:currentTopic.revision}]}}}}),
+ }));
+ assert.equal(refreshedMemo.status,201);
+ const beforeFreshSnapshot=detailReadCount;
+ await journal.getByRole('button',{name:'重新读取历史',exact:true}).click();
+ await expect(memos.getByText('Synthetic newly verified preview',{exact:true})).toBeVisible();
+ await expect(shortPreview).toHaveCount(0);
+ assert.equal(detailReadCount,beforeFreshSnapshot);
+ assert.equal(commands.length,17);
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
 });

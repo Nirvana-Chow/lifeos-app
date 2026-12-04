@@ -98,6 +98,39 @@ test('OPT-IN cold editor, schedule and finance retain safe login destinations', 
     }
    }finally{await page.close();await context.clearCookies();}
   });
+  await t.test('a held sign-in returns to the existing manual recovery without replay',async()=>{
+   const page=await context.newPage(),signIn='/api/platform/auth/sign-in/email',attempts:string[]=[];
+   let releaseRequest!:()=>void;
+   const hold=new Promise<void>(resolve=>{releaseRequest=resolve;});
+   try{
+    await page.route('**/*',async route=>{
+     const url=new URL(route.request().url());
+     if(url.origin!==origin)return route.abort();
+     if(!url.pathname.startsWith('/api/platform/auth/'))return route.continue();
+     attempts.push(url.pathname);
+     await hold;
+     return route.abort().catch(()=>{});
+    });
+    await page.clock.install();
+    await page.goto(origin+'/login',{waitUntil:'domcontentloaded'});
+    await page.getByLabel('密码',{exact:true}).fill('synthetic-only-password');
+    await page.getByLabel('验证器动态码',{exact:true}).fill('123456');
+    const posted=page.waitForRequest(request=>request.url()===origin+signIn&&request.method()==='POST');
+    await page.getByRole('button',{name:'登录',exact:true}).click();
+    await posted;
+    await expect(page.getByRole('button',{name:'正在登录…',exact:true})).toBeDisabled();
+    await page.clock.fastForward(15_000);
+    await expect(page.getByRole('status')).toContainText('登录结果未确认');
+    await expect(page.getByRole('link',{name:'重新开始登录',exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'登录',exact:true})).toBeDisabled();
+    await expect(page.getByLabel('密码',{exact:true})).toHaveValue('');
+    await expect(page).toHaveURL(origin+'/login');
+    assert.deepEqual(attempts,[signIn]);
+   }finally{
+    releaseRequest();
+    await page.close();
+   }
+  });
   await t.test('real password and MFA return to each private page without changing other segments',async()=>{
    assert.equal((await get('/personal/search?q=fixture')).headers().location,'/login');
    assert.equal((await get('/personal/schedule/extra')).headers().location,'/login');

@@ -87,6 +87,14 @@
   border-block-start: 1px solid var(--border);
 }
 
+.matches li:has(> .memoExcerpt) { row-gap: var(--lo-space-1); }
+
+.memoExcerpt {
+  grid-column: -2 / -1;
+  margin-block: 0;
+  color: var(--muted-foreground);
+}
+
 .panel a {
   color: var(--lo-link);
   overflow-wrap: anywhere;
