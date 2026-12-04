@@ -2,8 +2,8 @@
 import Link from 'next/link';
 import {useCallback,useEffect,useMemo,useRef,useState,type MouseEvent,type ReactNode} from 'react';
 import {Button} from '../ui-review/ui/button';
-import {JournalAccessError,readJournalHistory,readJournalOriginal,rereadJournalTags,verifyJournalTopics,
- type JournalBinding,type JournalHistory,type JournalHistoryRow,type JournalOriginal,type JournalReference,type JournalTagGroup} from './history';
+import {JournalAccessError,readJournalHistory,readJournalOriginal,rereadJournalTags,verifyJournalAccess,
+ type JournalAccess,type JournalBinding,type JournalHistory,type JournalHistoryRow,type JournalOriginal,type JournalReference,type JournalTagGroup} from './history';
 import {JournalCoveragePanel} from './coverage-panel';
 import {JournalGallery} from './gallery';
 import {useOwnerPageVerification} from '../personal-candidate/privacy';
@@ -18,8 +18,10 @@ type OpenTimelineOriginal=(event:MouseEvent<HTMLAnchorElement>,id:string,require
 type JournalSnapshot=Awaited<ReturnType<typeof readJournalHistory>>;
 const timelinePageSize=20;
 
-function withoutJournalTopics(snapshot:JournalSnapshot):JournalSnapshot{
- return {...snapshot,canComposeMemo:false,tagGroups:null,similarDays:{state:'unauthorized'}};
+function withRecheckedAccess(snapshot:JournalSnapshot,access:JournalAccess):JournalSnapshot{
+ if(!access.canReadTopics)return snapshot.canComposeMemo||snapshot.tagGroups!==null||snapshot.similarDays?.state!=='unauthorized'
+  ?{...snapshot,canComposeMemo:false,tagGroups:null,similarDays:{state:'unauthorized'}}:snapshot;
+ return !access.writable&&snapshot.canComposeMemo?{...snapshot,canComposeMemo:false}:snapshot;
 }
 
 function TimelineList({rows,label,moreLabel,onOpen}:{rows:TimelineRow[];label:string;moreLabel:string;onOpen:OpenTimelineOriginal}){
@@ -113,7 +115,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
   originalTrigger.current=null;returnFocus.current=null;
   const token=++generation.current;setBusy(true);setError('');setSnapshot(null);setDetail(null);setPeriodDate(null);
   try{
-   const result=await readJournalHistory(fetch,{includeSimilarDays:true});
+   let result=await readJournalHistory(fetch,{includeSimilarDays:true});
    const id=requestedRecord.current;
    const reference=id?result.history.rows.find(row=>row.id===id):null;
    if(id&&!reference){
@@ -122,9 +124,11 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
     setError('日记已不在当前快照中，可从下方选择其他记录。');
     return;
    }
-   const original=id?await readJournalOriginal(fetch,id,result.binding,reference!):null;
+   const original=id?await readJournalOriginal(fetch,id,result.binding,reference!,{
+    onAccess:access=>{result=withRecheckedAccess(result,access);},
+   }):null;
    if(token!==generation.current)return;
-   setSnapshot(original&&!original.topicAccessVerified?withoutJournalTopics(result):result);
+   setSnapshot(result);
    setDetail(original);
   }catch(reason){if(token===generation.current)setError(reason instanceof Error?reason.message:'日记暂时无法读取，请重试。');}
   finally{if(token===generation.current)setBusy(false);}
@@ -145,21 +149,25 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
   if(verified!==false)void load();
  },[load,recordLink,verified]);
  useEffect(()=>{if(verified===false)hide();else void load();},[verified,hide,load]);
+ const historyBinding=snapshot?.binding,loadedHistory=snapshot?.history;
+ const applyAccess=useCallback((history:JournalHistory,access:JournalAccess)=>{
+  setSnapshot(current=>current?.history===history?withRecheckedAccess(current,access):current);
+ },[]);
  const verifySimilarDayTopics=useCallback(async(signal:AbortSignal)=>{
-  if(!snapshot)return;
+  if(!historyBinding||!loadedHistory)return;
   const token=generation.current;
   try{
-   const allowed=await verifyJournalTopics(fetch,snapshot.binding,signal);
+   const access=await verifyJournalAccess(fetch,historyBinding,signal);
    if(signal.aborted||token!==generation.current)return;
-   if(!allowed)setSnapshot(current=>current===snapshot?withoutJournalTopics(current):current);
-   return allowed;
+   applyAccess(loadedHistory,access);
+   return access.canReadTopics;
   }catch(reason){
    if(signal.aborted||token!==generation.current)return;
    if(!(reason instanceof JournalAccessError)||reason.kind!=='binding-invalid')throw reason;
    hide();
    setError(reason.message);
   }
- },[snapshot,hide]);
+ },[historyBinding,loadedHistory,applyAccess,hide]);
  async function open(event:MouseEvent<HTMLAnchorElement>,id:string,requireTopicAccess=false,topic?:JournalReference){
   if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||event.button!==0)return;
   event.preventDefault();if(busy||!snapshot||guard.current?.()===false)return;
@@ -168,9 +176,10 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
   try{
    const reference=snapshot.history.rows.find(row=>row.id===id);
    if(!reference)throw Error('日记已不在当前快照中，请重新读取历史。');
-   const original=await readJournalOriginal(fetch,id,snapshot.binding,reference,{requireTopicAccess,topic});
+   const original=await readJournalOriginal(fetch,id,snapshot.binding,reference,{requireTopicAccess,topic,
+    onAccess:access=>{if(token===generation.current)applyAccess(snapshot.history,access);},
+   });
    if(token===generation.current){
-    if(!original.topicAccessVerified)setSnapshot(withoutJournalTopics(snapshot));
     originalTrigger.current=trigger;setDetail(original);
    }
   }
@@ -178,9 +187,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
    if(token!==generation.current)return;
    if(reason instanceof JournalAccessError&&reason.kind==='topic-stale'){
     setTagState('unavailable');setCheckedTags([]);
-   }else if(reason instanceof JournalAccessError&&reason.kind==='topic-denied'){
-    setSnapshot(withoutJournalTopics(snapshot));
-   }else{
+   }else if(!(reason instanceof JournalAccessError&&reason.kind==='topic-denied')){
     setSnapshot(null);setPeriodDate(null);
    }
    setError(reason instanceof Error?reason.message:'原文暂时无法读取，请重试。');
@@ -194,10 +201,11 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
   tagCheck.current=controller;
   setTagState('checking');
   try{
-   const tags=await rereadJournalTags(fetch,snapshot.binding,snapshot.tagGroups,controller.signal);
+   const tags=await rereadJournalTags(fetch,snapshot.binding,snapshot.tagGroups,controller.signal,access=>{
+    if(!controller.signal.aborted&&tagCheck.current===controller)applyAccess(snapshot.history,access);
+   });
    if(controller.signal.aborted||tagCheck.current!==controller)return;
    setCheckedTags(tags??[]);setTagState(tags?'ready':'unavailable');
-   if(!tags)setSnapshot(current=>current===snapshot?withoutJournalTopics(current):current);
   }catch(reason){
    if(controller.signal.aborted||tagCheck.current!==controller)return;
    if(reason instanceof JournalAccessError&&reason.kind==='binding-invalid'){
