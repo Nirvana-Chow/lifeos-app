@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {setImmediate} from 'node:timers/promises';
 // Synthetic credentials only. The injected transport replaces the external HTTP boundary.
 import {submitLogin} from '../src/personal-candidate/login-flow.ts';
 const credentials={personal:true,challenge:false,email:'fixture@example.invalid',password:'synthetic-password',code:'123456',backup:false};
@@ -49,6 +50,39 @@ test('unknown transport or malformed response never automatically replays authen
  }
  const t=transport([new Response('not-json')]),result=await submitLogin(credentials,t.fetcher);
  assert.equal(result.kind,'unknown');assert.equal(t.calls.length,1);
+});
+test('a stalled password, response body or second factor becomes unknown without replay',async t=>{
+ const signIn='/api/platform/auth/sign-in/email';
+ const totp='/api/platform/auth/two-factor/verify-totp';
+ const backup='/api/platform/auth/two-factor/verify-backup-code';
+ for(const stage of ['password','password-body','totp','backup'] as const)await t.test(stage,async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let respond!:(value:Response)=>void;
+  const waiting=new Promise<Response>(resolve=>{respond=resolve;});
+  const {readable,writable}=new TransformStream<Uint8Array>();
+  const calls:Array<{url:string;signal:AbortSignal|null|undefined}>=[];
+  const result=submitLogin({...credentials,challenge:stage==='backup',backup:stage==='backup'},async(url,init)=>{
+   calls.push({url,signal:init.signal});
+   if(url===signIn&&stage==='password-body')return new Response(readable);
+   if(url===signIn&&stage==='totp')return json({twoFactorRedirect:true});
+   return waiting;
+  });
+  await setImmediate();
+  const expected=stage==='totp'?[signIn,totp]:stage==='backup'?[backup]:[signIn];
+  assert.deepEqual(calls.map(call=>call.url),expected);
+  t.mock.timers.tick(15_000);
+  const settled=await Promise.race([result,setImmediate('still waiting')]);
+  assert.ok(typeof settled==='object'&&settled.kind==='unknown','the attempt must leave its busy state');
+  assert.equal(settled.challenge,stage==='totp'||stage==='backup');
+  assert.ok(calls.every(({signal})=>signal?.aborted),'the deadline cancels the active transport');
+  if(stage==='password-body'){
+   const writer=writable.getWriter();
+   await writer.write(new TextEncoder().encode('{"twoFactorRedirect":true}')).catch(()=>{});
+   await writer.close().catch(()=>{});
+  }else respond(json({twoFactorRedirect:true}));
+  await setImmediate();
+  assert.deepEqual(calls.map(call=>call.url),expected,'a late response must not submit another credential');
+ });
 });
 test('synthetic capability retains its existing private review destination',async()=>{
  const t=transport([json({user:{id:'fixture-owner-a'}})]);
