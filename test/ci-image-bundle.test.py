@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
+import warnings
+import zipfile
 
 spec = importlib.util.spec_from_file_location('bundle', Path(__file__).resolve().parents[1] / 'scripts/ci_image_bundle.py')
 bundle = importlib.util.module_from_spec(spec)
@@ -141,7 +144,7 @@ class BundleTests(unittest.TestCase):
         with self.assertRaisesRegex(bundle.Rejected, '^CI_IMAGE_BUNDLE_REJECTED$'):
             with self.open(): pass
 
-class CustodyTests(unittest.TestCase):
+class CustodyFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -161,6 +164,8 @@ class CustodyTests(unittest.TestCase):
             image=dict(id=self.image['id'], buildId=self.image['buildId']),
             deploymentAuthorization='none')
 
+
+class CustodyTests(CustodyFixture):
     def open(self, raw=None, *, artifact=None):
         return bundle.open_verified_image_with_custody(self.root, expected=self.identity,
             expected_artifact=self.artifact if artifact is None else artifact,
@@ -219,5 +224,97 @@ class CustodyTests(unittest.TestCase):
                 self.assert_rejected(json.dumps({**self.custody, **change}).encode())
         (self.root/'image.tar.gz').write_bytes(b'tampered archive')
         self.assert_rejected()
+
+
+class ActionsDownloadTests(CustodyFixture):
+    def setUp(self):
+        super().setUp()
+        self.image_zip = self.root/'image.zip'
+        self.custody_zip = self.root/'custody.zip'
+        self.image_members = [(name, (self.root/name).read_bytes()) for name in ('manifest.json', 'image.tar.gz')]
+        self.zip(self.image_zip, self.image_members)
+        self.image_metadata = self.metadata(self.image_zip, self.artifact['name'], 11)
+        self.custody['artifact'] = self.image_metadata.copy()
+        self.custody_name = 'lifeos-ci-image-custody-v1-'+'a'*40+'-123-1'
+        self.custody_metadata = self.write_custody()
+
+    def zip(self, path, members):
+        with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
+            for name, data in members:
+                archive.writestr(name, data)
+
+    def metadata(self, path, name, artifact_id):
+        raw = path.read_bytes()
+        return dict(id=artifact_id, name=name, bytes=len(raw), digest='sha256:'+hashlib.sha256(raw).hexdigest())
+
+    def write_custody(self, receipt=None):
+        self.zip(self.custody_zip, [('lifeos-ci-image-custody.json', json.dumps(self.custody if receipt is None else receipt))])
+        return self.metadata(self.custody_zip, self.custody_name, 12)
+
+    def downloaded(self, image_metadata=None, custody_metadata=None):
+        return bundle.open_verified_actions_downloads(self.image_zip, self.custody_zip,
+            self.root, expected=self.identity,
+            expected_artifact=self.image_metadata if image_metadata is None else image_metadata,
+            expected_custody_artifact=self.custody_metadata if custody_metadata is None else custody_metadata)
+
+    def assert_bad_download(self, **kwargs):
+        before = set(self.root.iterdir())
+        with self.assertRaisesRegex(bundle.Rejected, '^CI_IMAGE_BUNDLE_REJECTED$'):
+            with self.downloaded(**kwargs):
+                self.fail('invalid downloads yielded an image')
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_two_downloads_yield_one_verified_stream_then_clean_staging(self):
+        before = set(self.root.iterdir())
+        with self.downloaded() as (image, stream):
+            self.assertEqual(image, self.image)
+            self.assertEqual(stream.read(), b'synthetic archive')
+        self.assertTrue(stream.closed)
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_one_changed_byte_or_wrong_metadata_rejects(self):
+        self.assert_bad_download(image_metadata={**self.image_metadata, 'bytes': self.image_metadata['bytes']+1})
+        self.assert_bad_download(custody_metadata={**self.custody_metadata, 'name': self.custody_name[:-1]+'2'})
+        raw = self.image_zip.read_bytes()
+        self.image_zip.write_bytes(bytes([raw[0]^1])+raw[1:])
+        self.assert_bad_download()
+
+    def test_receipt_cannot_substitute_another_image_zip(self):
+        receipt = {**self.custody, 'artifact': {**self.image_metadata, 'id': 19}}
+        with mock.patch.object(bundle, 'open_actions_zip', wraps=bundle.open_actions_zip) as opening:
+            self.assert_bad_download(custody_metadata=self.write_custody(receipt))
+        self.assertEqual([call.args[0] for call in opening.call_args_list], [self.custody_zip])
+
+    def test_invalid_deflate_data_has_the_fixed_diagnostic(self):
+        with zipfile.ZipFile(self.image_zip) as archive:
+            member = archive.getinfo('image.tar.gz')
+        offset = member.header_offset+30+len(member.filename)+len(member.extra)
+        raw = bytearray(self.image_zip.read_bytes())
+        raw[offset] = (raw[offset] & ~7) | 7
+        self.image_zip.write_bytes(raw)
+        metadata = self.metadata(self.image_zip, self.artifact['name'], 11)
+        self.assert_bad_download(image_metadata=metadata,
+            custody_metadata=self.write_custody({**self.custody, 'artifact': metadata}))
+
+    def test_extra_paths_duplicate_zip_names_and_symlinks_reject(self):
+        symlink = zipfile.ZipInfo('image.tar.gz')
+        symlink.create_system = 3
+        symlink.external_attr = 0o120777 << 16
+        for members in [self.image_members+[('../extra', b'outside')],
+                        self.image_members+[self.image_members[0]],
+                        [self.image_members[0], (symlink, b'outside')]]:
+            with self.subTest(members=[name for name, _ in members]), warnings.catch_warnings():
+                warnings.simplefilter('ignore', UserWarning)
+                self.zip(self.image_zip, members)
+                metadata = self.metadata(self.image_zip, self.artifact['name'], 11)
+                custody_metadata = self.write_custody({**self.custody, 'artifact': metadata})
+                self.assert_bad_download(image_metadata=metadata, custody_metadata=custody_metadata)
+
+    def test_verified_receipt_does_not_allow_replacement_image_content(self):
+        self.zip(self.image_zip, [self.image_members[0], ('image.tar.gz', b'replaced archive')])
+        metadata = self.metadata(self.image_zip, self.artifact['name'], 11)
+        self.assert_bad_download(image_metadata=metadata,
+            custody_metadata=self.write_custody({**self.custody, 'artifact': metadata}))
+
 
 if __name__ == '__main__': unittest.main()

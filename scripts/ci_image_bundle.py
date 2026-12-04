@@ -14,10 +14,15 @@ import os
 from pathlib import Path
 import re
 import stat
+import tempfile
+import zipfile
+import zlib
 
 MAX_IMAGE_BYTES = 1536 * 1024 * 1024
 MAX_MANIFEST_BYTES = 65536
 MAX_CUSTODY_BYTES = 65536
+MAX_IMAGE_ZIP_BYTES = MAX_IMAGE_BYTES + 1024 * 1024
+MAX_CUSTODY_ZIP_BYTES = MAX_CUSTODY_BYTES + 65536
 # V1 was an unshipped dual-repository experiment; never reinterpret its claims.
 FORMAT = 'lifeos-ci-image-v2'
 CUSTODY_FORMAT = 'lifeos-ci-image-custody-v1'
@@ -79,6 +84,16 @@ def open_member(directory_fd, name, limit):
         os.close(fd)
         raise
 
+def open_private_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        require(info.st_uid == os.geteuid() and not stat.S_IMODE(info.st_mode) & 0o077)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
 @contextmanager
 def open_verified_image(directory, expected, manifest_sha256):
     """Yield (image metadata, verified open archive), without Docker or extraction."""
@@ -86,10 +101,8 @@ def open_verified_image(directory, expected, manifest_sha256):
     try:
         identity_valid(expected)
         require(matches('[0-9a-f]{64}', manifest_sha256))
-        directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        directory_fd = open_private_directory(directory)
         stack.callback(os.close, directory_fd)
-        info = os.fstat(directory_fd)
-        require(info.st_uid == os.geteuid() and not stat.S_IMODE(info.st_mode) & 0o077)
         manifest_stream = stack.enter_context(open_member(directory_fd, 'manifest.json', MAX_MANIFEST_BYTES))
         raw = manifest_stream.read(MAX_MANIFEST_BYTES + 1)
         require(hashlib.sha256(raw).hexdigest() == manifest_sha256)
@@ -126,15 +139,7 @@ def validate_custody_artifact(artifact, name):
         # Match the producer's JavaScript safe integer contract.
         require(type(artifact[key]) is int and 0 < artifact[key] < 2**53)
 
-@contextmanager
-def open_verified_image_with_custody(directory, *, expected, expected_artifact, custody):
-    """Bind authenticated Actions custody bytes to an already staged image.
-
-    The receiver qualifies the exact run and authenticates the custody download.
-    It supplies expected_artifact (id, name, digest, bytes) from independent
-    GitHub metadata and verifies the downloaded image ZIP against those values
-    before staging it. Site authorization stays with the receiver.
-    """
+def validated_custody(expected, expected_artifact, custody):
     identity_valid(expected)
     name = '-'.join([FORMAT, expected['sourceSha'], expected['runId'], expected['runAttempt']])
     validate_custody_artifact(expected_artifact, name)
@@ -152,9 +157,89 @@ def open_verified_image_with_custody(directory, *, expected, expected_artifact, 
     require(receipt['identity'] == expected)
     validate_custody_artifact(receipt['artifact'], name)
     require(receipt['artifact'] == expected_artifact)
+    return receipt
+
+
+@contextmanager
+def open_custody_image(directory, expected, receipt):
     with open_verified_image(directory, expected, receipt['manifestSha256']) as (image, stream):
         require(receipt['image'] == {key: image[key] for key in ('id', 'buildId')})
         yield image, stream
+
+
+@contextmanager
+def open_verified_image_with_custody(directory, *, expected, expected_artifact, custody):
+    """Bind authenticated Actions custody bytes to an already staged image.
+
+    The receiver qualifies the exact run, authenticates custody and verifies the
+    downloaded image ZIP against independent metadata before staging. Site
+    authorization stays with the receiver.
+    """
+    receipt = validated_custody(expected, expected_artifact, custody)
+    with open_custody_image(directory, expected, receipt) as verified:
+        yield verified
+
+
+@contextmanager
+def open_actions_zip(path, metadata, archive_limit, member_limits):
+    path = Path(path)
+    with ExitStack() as stack:
+        fd = open_private_directory(path.parent)
+        stack.callback(os.close, fd)
+        stream = stack.enter_context(open_member(fd, path.name, archive_limit))
+        before = os.fstat(stream.fileno())
+        require(before.st_size == metadata['bytes'] and digest(stream) == metadata['digest'][7:])
+        require(snapshot(before) == snapshot(os.fstat(stream.fileno())))
+        stream.seek(0)
+        archive = stack.enter_context(zipfile.ZipFile(stream))
+        members = archive.infolist()
+        require(len(members) == len(member_limits) and {member.filename for member in members} == set(member_limits))
+        for member in members:
+            require(member.orig_filename == member.filename and not member.flag_bits & 1
+                    and stat.S_IFMT(member.external_attr >> 16) in (0, stat.S_IFREG)
+                    and member.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                    and 0 < member.file_size <= member_limits[member.filename])
+        yield archive
+        require(snapshot(before) == snapshot(os.fstat(stream.fileno())))
+
+
+@contextmanager
+def open_verified_actions_downloads(image_zip, custody_zip, staging_parent, *, expected,
+                                    expected_artifact, expected_custody_artifact):
+    """Validate exact Actions ZIPs before yielding the already verified Docker input.
+
+    The caller independently qualifies the run and obtains both metadata records
+    and ZIPs through authenticated GitHub requests. Staging is owned by this call.
+    """
+    identity_valid(expected)
+    suffix = '-'.join(expected[key] for key in ('sourceSha', 'runId', 'runAttempt'))
+    validate_custody_artifact(expected_artifact, f'{FORMAT}-{suffix}')
+    validate_custody_artifact(expected_custody_artifact, f'{CUSTODY_FORMAT}-{suffix}')
+    require(expected_artifact['id'] != expected_custody_artifact['id'])
+    custody_name = 'lifeos-ci-image-custody.json'
+    limits = {'manifest.json': MAX_MANIFEST_BYTES, 'image.tar.gz': MAX_IMAGE_BYTES}
+    with ExitStack() as stack:
+        try:
+            stack.callback(os.close, open_private_directory(staging_parent))
+            with open_actions_zip(custody_zip, expected_custody_artifact, MAX_CUSTODY_ZIP_BYTES,
+                                  {custody_name: MAX_CUSTODY_BYTES}) as archive:
+                custody = archive.read(custody_name)
+            receipt = validated_custody(expected, expected_artifact, custody)
+            staging = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=staging_parent, prefix='ci-image-')))
+            with open_actions_zip(image_zip, expected_artifact, MAX_IMAGE_ZIP_BYTES, limits) as archive:
+                for member in archive.infolist():
+                    with archive.open(member) as source, (staging/member.filename).open('xb') as output:
+                        count = 0
+                        for block in iter(lambda: source.read(1024 * 1024), b''):
+                            count += len(block)
+                            require(count <= member.file_size)
+                            output.write(block)
+                        require(count == member.file_size)
+            resolved = stack.enter_context(open_custody_image(staging, expected, receipt))
+        except (OSError, ValueError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
+            raise Rejected('CI_IMAGE_BUNDLE_REJECTED') from None
+        yield resolved
+
 
 def write_manifest(directory, identity, image):
     """Called after CI export; emits data only, never self-authorizes a release."""
