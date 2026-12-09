@@ -28,6 +28,7 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
  export const readPlatformLoginCapability=async()=>({mode:'personal',enabled:true,sessionDuration:true,ownerAlias:'owner'});
  export const readPlatformPasswordCapability=async()=>false;
  export const readPlatformPagePrincipal=async(headers)=>{
+  if(headers.get('x-synthetic-first-entry')==='principal-count')console.log('SYNTHETIC_FIRST_ENTRY_PRINCIPAL');
   const cookies=headers.get('cookie')??'';
   if(cookies.includes('synthetic-deny=1'))return null;
   return cookies.includes('synthetic-owner=switch')?{userId:'synthetic-owner-switch'}:
@@ -46,6 +47,9 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
   if(match&&/Ready in\b/.test(output)){origin=match;break;}
  }
  assert.ok(origin);
+ let principalReads=0;
+ child.stdout.on('data',chunk=>{principalReads+=String(chunk).split('SYNTHETIC_FIRST_ENTRY_PRINCIPAL').length-1;});
+ child.stdout.resume();
  browserServer=await chromium.launchServer({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});
  browserProcess=trackAuthThemeProcess(browserServer.process());
  browser=await chromium.connect(browserServer.wsEndpoint());
@@ -58,6 +62,9 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
   const documents:string[]=[],errors:string[]=[],writes:string[]=[],authPosts:string[]=[];
   let ownerId='synthetic-owner',spaceId=journalStatus.spaceId,mfaVerified=true,thoughtOverview=false;
   let resumeReads:number|null=null;
+  const firstOwnerStatus=Promise.withResolvers<void>();
+  const entryReads:string[]=[];
+  let traceEntry=true;
   page.on('request',request=>{if(request.resourceType()==='document')documents.push(new URL(request.url()).pathname);});
   page.on('pageerror',error=>errors.push(error.message));
   const fixture=journalFixture(25,'2030-11-26','Synthetic journal body');
@@ -82,6 +89,8 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
    }
    if(request.method()!=='GET'){writes.push(request.method());return route.fulfill({status:405,json:{}});}
    const path=url.pathname;
+   if(traceEntry)entryReads.push(path);
+   if(traceEntry&&path==='/api/platform/status')await firstOwnerStatus.promise;
    if(path.endsWith('/availability'))return route.fulfill({json:{configured:true,loginAllowed:true,transport:'ssh-loopback',origin}});
    if(path.endsWith('/auth/get-session'))return route.fulfill({json:{user:{id:ownerId},session:{mfaVerified,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+600000).toISOString()}}});
    const access={...journalStatus,ownerId,spaceId,scope:'personal-manual-candidate',writable:true,allowedTypes:thoughtOverview?['todo','journal','topic']:['todo','journal']};
@@ -110,7 +119,24 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
    return route.fulfill({status:404,json:{}});
   });
   const coldStart=performance.now();
+  const priorPrincipalReads=principalReads;
+  await page.setExtraHTTPHeaders({'x-synthetic-first-entry':'principal-count'});
   await page.goto(origin+'/personal?page=tasks',{waitUntil:'domcontentloaded',timeout:60000});
+  try {
+   await expect.poll(()=>entryReads.includes('/api/platform/status')).toBe(true);
+   await expect.poll(()=>entryReads.includes('/api/platform/personal/todo/workspace-snapshot')).toBe(true);
+   await expect(page.getByRole('heading',{name:'正在核对登录状态…'})).toBeVisible();
+   await expect(page.getByRole('heading',{name:'待办',exact:true,level:1})).toBeHidden();
+   assert.ok(entryReads.indexOf('/api/platform/auth/get-session')<entryReads.indexOf('/api/platform/status'));
+   assert.equal(authPosts.length,0);
+   await expect.poll(()=>principalReads-priorPrincipalReads).toBeGreaterThan(0);
+   assert.equal(principalReads-priorPrincipalReads,1,'the layout and page share one server identity read');
+   t.diagnostic('Cold /personal: '+entryReads.join(' → '));
+  } finally {
+   traceEntry=false;
+   firstOwnerStatus.resolve();
+   await page.setExtraHTTPHeaders({});
+  }
   const menuButton=page.getByRole('button',{name:'打开导航',exact:true});
   const openNav=async()=>{
    if(await menuButton.isVisible()){
