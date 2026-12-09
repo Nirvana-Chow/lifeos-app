@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {cp,mkdir,mkdtemp,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -8,7 +8,7 @@ import test from 'node:test';
 import {chromium,expect} from '@playwright/test';
 
 test('mobile shell keeps readable content, existing navigation and saved layout across reopened pages',{
- skip:process.env.RUN_WORKSPACE_MOBILE_SHELL_BROWSER_TESTS!=='1'&&'Requires isolated Next and Chromium',timeout:240000,
+ skip:process.env.RUN_WORKSPACE_MOBILE_SHELL_BROWSER_TESTS!=='1'&&'Requires isolated Next and Chromium',timeout:300000,
 },async t=>{
  const source=resolve(import.meta.dirname,'..'),root=await mkdtemp(join(tmpdir(),'lifeos-mobile-shell-'));
  await mkdir(join(root,'app','personal'),{recursive:true});
@@ -23,7 +23,10 @@ test('mobile shell keeps readable content, existing navigation and saved layout 
   export const readPlatformPasswordCapability=async()=>false;
   export const readPlatformLoginCapability=async()=>({sessionDuration:false});
  `);
- await writeFile(join(root,'next.config.mjs'),'export default {devIndicators:false};\n');
+ const production=process.env.LIFEOS_MOBILE_SHELL_MODE==='production';
+ await writeFile(join(root,'next.config.mjs'),production
+  ?'export default {devIndicators:false,experimental:{cpus:2},typescript:{ignoreBuildErrors:true}};\n'
+  :'export default {devIndicators:false};\n');
  await writeFile(join(root,'app','personal','page.tsx'),`import {LifeOSWorkspace} from '../../src/ui-review/workspace';
  import {readWorkspaceLocation} from '../../src/workbench/private-navigation';
  import {cookies} from 'next/headers';
@@ -34,19 +37,48 @@ test('mobile shell keeps readable content, existing navigation and saved layout 
   return <LifeOSWorkspace desktopNavigation syncUrl initialPage={location.page} initialSettingsPanel={location.panel} state={params.idle?{status:'unknown',message:'此页面未配置数据来源。'}:{status:'ready',data:{tasks:[],projects:[],areas:[],today:'2026-11-25',asOf:'2026-11-25T00:00:00Z',coverage:'complete'}}}
   access={{authenticated:owner,writable:false,loginAllowed:true}} availableSettingsPanels={['security']} viewPreferenceScope={owner?JSON.stringify(['overview-owner','overview-space']):null}/>;
  }`);
- const child=spawn(process.execPath,[join(source,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port','0'],{
-  cwd:root,env:{PATH:process.env.PATH,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe'],
+ const next=join(source,'node_modules/next/dist/bin/next');
+ const env:NodeJS.ProcessEnv={PATH:process.env.PATH,NODE_ENV:production?'production':'development',NEXT_TELEMETRY_DISABLED:'1'};
+ if(production){
+  try{execFileSync(process.execPath,[next,'build','--webpack'],{cwd:root,env,timeout:170000,stdio:'inherit'});}
+  catch(error){await rm(root,{recursive:true,force:true});throw error;}
+ }else{
+  // In this disposable dev fixture, keep readers on the previous complete font manifest
+  // until Webpack has finished writing its replacement.
+  const writer=join(root,'atomic-font-manifest.cjs');
+  await writeFile(writer,`
+const fs=require('node:fs');
+const path=require('node:path');
+const target=path.join(__dirname,'.next/dev/server/next-font-manifest.json');
+const write=fs.writeFile;
+let sequence=0;
+fs.writeFile=function(file,...args){
+ if(file!==target)return write.call(this,file,...args);
+ const callback=args.pop();
+ const staging=target+'.'+process.pid+'.'+(++sequence)+'.tmp';
+ const done=error=>error?fs.unlink(staging,()=>callback(error)):callback(null);
+ return write.call(this,staging,...args,error=>{
+  if(error)return done(error);
+  fs.rename(staging,target,done);
+ });
+};
+`);
+  env.NODE_OPTIONS='--require='+writer;
+ }
+ const child=spawn(process.execPath,[next,...(production?['start']:['dev','--webpack']),'--hostname','127.0.0.1','--port','0'],{
+  cwd:root,env,stdio:['ignore','pipe','pipe'],
  });
  const stopped=once(child,'exit');
  t.after(async()=>{child.kill('SIGTERM');await stopped;await rm(root,{recursive:true,force:true});});
  let output='';const collect=(chunk:Buffer)=>{output=(output+String(chunk)).slice(-4000);};
  child.stdout.on('data',collect);child.stderr.on('data',collect);
+ t.after(()=>t.diagnostic(output));
  const origin=await new Promise<string>((accept,reject)=>{
   const timer=setTimeout(()=>reject(Error('Fixture startup timeout '+output)),30000);
   child.once('exit',()=>{clearTimeout(timer);reject(Error('Fixture exited '+output));});
   child.stdout.on('data',()=>{
    const match=output.match(/http:\/\/127\.0\.0\.1:\d+/);
-   if(match){clearTimeout(timer);accept(match[0]);}
+   if(match&&/Ready in\b/.test(output)){clearTimeout(timer);accept(match[0]);}
   });
  });
  const browser=await chromium.launch({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH});
