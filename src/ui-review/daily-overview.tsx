@@ -185,7 +185,6 @@ export function DailyOverview({state,scope,showTasks,checking,readRevision,canAd
           {calendar.value.rows.length ? <ul className={s.rows}>{calendar.value.rows.map(row=><li key={row.id}><a id={'overview-calendar-'+row.recordId}
             href={scheduleHref+'?'+new URLSearchParams({record:row.recordId,from:'overview'})}>{row.title}</a><time dateTime={row.day}>{row.day} · {row.label}</time></li>)}</ul>
             : <p className="lo-empty-compact">未来 7 天暂无已读取的日程</p>}
-          {calendar.value.appleMissing && <p className={s.note}>Apple 日历尚未连接</p>}
         </> : <p className="lo-empty-compact" role="status">{calendar.state === 'loading'?'正在读取日程…':calendar.state==='rate-limited'?rateLimitMessage:'近期日程暂不可用'}</p>}
       </OverviewPanel>
     </div>
