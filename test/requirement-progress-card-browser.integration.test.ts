@@ -261,7 +261,7 @@ async function verifyOverview(t:TestContext,scenario:'daily'|'calendar'|'resume'
  await expect(tasks.getByText(/待办示例 (done|cancelled)/)).toHaveCount(0);
  await expect(schedule.getByText('合成明日日程')).toBeVisible();
  await expect(schedule.getByText('合成已过期日程')).toHaveCount(0);
- await expect(schedule.getByText('Apple 日历尚未连接')).toBeVisible();
+ await expect(schedule.getByText('Apple 日历尚未连接',{exact:true})).toHaveCount(0);
  await expect(schedule.getByRole('link',{name:'查看日程'})).toHaveAttribute('href','/personal/schedule');
  await expect(thoughts.getByRole('link',{name:'合成思考近期'})).toHaveAttribute('href','/personal/journal?record='+journalId);
  assert.ok(journalReads.length>0&&journalReads.every(path=>path.endsWith('/journal/recent-memos')));
