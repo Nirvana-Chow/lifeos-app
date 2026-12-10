@@ -162,6 +162,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   const [copied, setCopied] = useState(false);
   const creator = useRef<HTMLButtonElement | null>(null);
   const creatorGrant = useRef<string | null>(null);
+  const listHeading = useRef<HTMLHeadingElement>(null);
   const newKeyButton = useRef<HTMLButtonElement>(null);
   const replacementButtons = useRef(new Map<string,HTMLButtonElement>());
   const [message, setMessage] = useState('');
@@ -576,7 +577,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
     <p>完整密钥只在创建成功时显示一次。列表显示名称、权限、状态和到期时间。</p>
     {message && !dialogOpen && <p role="status">{message}</p>}
     <section className={styles.section} aria-labelledby="key-list-title" aria-busy={list.kind === 'loading' || refreshing}>
-      <div className={styles.sectionHeading}><h2 id="key-list-title">已签发的密钥</h2>
+      <div className={styles.sectionHeading}><h2 ref={listHeading} id="key-list-title" tabIndex={-1}>已签发的密钥</h2>
         {canCreate && <Button ref={newKeyButton} type="button" disabled={busy || uncertain || refreshing} onClick={event=>prepareCreate(event.currentTarget)}>新建密钥</Button>}
       </div>
       {(list.kind === 'loading' || refreshing) && <p role="status">正在读取密钥…</p>}
@@ -585,7 +586,10 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
       {list.kind === 'denied' && <p role="status">当前会话无权管理密钥。请确认你使用的是 LifeOS 本人账号。</p>}
       {list.kind === 'error' && !refreshing && <div className={styles.actions}>
         <p role="alert">{listErrors[list.reason]}</p>
-        <Button type="button" variant="outline" onClick={reload}>重新读取</Button>
+        <Button type="button" variant="outline" onClick={()=>{
+          listHeading.current?.focus({preventScroll:true});
+          reload();
+        }}>重新读取</Button>
       </div>}
       {list.kind === 'error' && !!list.previous?.grants.length && <p>以下是上次读取的列表，当前状态待核对。</p>}
       {displayList && <>
