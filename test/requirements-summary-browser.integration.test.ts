@@ -152,6 +152,56 @@ test('OPT-IN native requirements route shows complete owner counts, filters and 
   await expect(all).toHaveAttribute('aria-pressed','true');
   const list=pool.getByRole('list',{name:'需求清单'});
   await expect(list.getByRole('listitem')).toHaveCount(58);
+  const releaseRow=list.getByRole('listitem').filter({hasText:'合成需求 已上线待验收'});
+  const releaseLink=releaseRow.getByRole('link',{name:'打开正式站结果'});
+  await expect(releaseLink).toBeVisible();
+  await page.getByRole('button',{name:'返回总览',exact:true}).click();
+  await expect(pool).toHaveCount(0);
+  await page.waitForLoadState('networkidle');
+  const template=items.at(-1)!;
+  const reopenedItems=items.map((item,index)=>index===2?{...item,requirement:{...item.requirement,
+   evidence:publishedEvidence.map(evidence=>({...evidence,at:'2026-11-26T02:00:00Z'})),
+  }}:item);
+  currentItems=[...reopenedItems,...Array.from({length:442},(_,index)=>{
+   const id='30000000-0000-4000-8000-'+String(index+1).padStart(12,'0');
+   const title='合成大列表需求 '+(index+1);
+   return {...template,id,sourceId:id,fields:{...template.fields,title},
+    requirement:{...template.requirement,id,title}};
+  })];
+  const readsBeforeReturn=snapshotReads;
+  const returnSnapshot=Promise.withResolvers<void>();
+  holdSnapshot=returnSnapshot;
+  try{
+   await page.getByRole('button',{name:'后退',exact:true}).click();
+   await expect.poll(()=>snapshotReads).toBe(readsBeforeReturn+1);
+   await expect(counts).toHaveCount(0);
+   await expect(list).toHaveCount(0);
+   // A return can bring both a route mount and window focus while the first read is pending.
+   await page.evaluate(async()=>{
+    for(let event=0;event<2;event++){
+     window.dispatchEvent(new Event('focus'));
+     await new Promise(resolve=>setTimeout(resolve,100));
+    }
+   });
+  }finally{
+   holdSnapshot=null;
+   returnSnapshot.resolve();
+  }
+  await expect(counts.getByRole('button',{name:'总需求 500',exact:true})).toBeVisible();
+  await expect(list.getByRole('listitem')).toHaveCount(500);
+  await expect(releaseRow).toBeVisible();
+  await expect(releaseLink).toHaveCount(0);
+  await page.waitForLoadState('networkidle');
+  console.log('REQUIREMENTS_POOL_RETURN width='+width+' rows=500 snapshots='+(snapshotReads-readsBeforeReturn));
+  assert.equal(snapshotReads-readsBeforeReturn,1,'navigation and overlapping focus share one requirements snapshot');
+  currentItems=items;
+  const readsBeforeManual=snapshotReads;
+  await pool.getByRole('button',{name:'管理视图',exact:true}).click();
+  await pool.getByRole('button',{name:'刷新需求',exact:true}).click();
+  await expect(pool.getByText('53 / 58 项',{exact:true})).toBeVisible();
+  assert.equal(snapshotReads,readsBeforeManual+1,'manual refresh issues a fresh snapshot');
+  await pool.getByRole('button',{name:'返回需求清单',exact:true}).click();
+  await expect(all).toBeVisible();
   const row=(title:string)=>list.getByRole('listitem').filter({has:page.getByRole('button',{name:'合成需求 '+title,exact:true})});
   await expect(row('开发完成待上线').getByText(items[0].id,{exact:true})).toBeVisible();
   await expect(row('待工程审查').getByText(privateRequirementId,{exact:true})).toBeVisible();
