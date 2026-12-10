@@ -16,6 +16,18 @@ test('bootstrap connection gate requires exact auth INSERT/SELECT grants and rej
  }
 });
 function driver(){const calls:{sql:string;values:unknown[]}[]=[];let released=0;const client:SqlClient={query:async(sql,values=[])=>{calls.push({sql,values});return{rows:[],rowCount:0};},release:()=>{released++;}};return{repo:new PostgresPlatformRepository({connect:async()=>client}),calls,released:()=>released};}
+test('scoped current snapshot filters source marker and space before the row limit',async()=>{
+ const d=driver(),owner='fixture-owner',source={spaceId:'fixture-space',marker:'personal-requirement-v2'};
+ assert.deepEqual(await d.repo.readCurrentSnapshotBySource(owner,source),[]);
+ const [begin,scope,read,commit]=d.calls;
+ assert.equal(begin.sql,'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+ assert.match(scope.sql,/set_config\('lifeos.owner_id',\$1,true\)/);
+ assert.deepEqual(scope.values,[owner]);
+ assert.match(read.sql,/WHERE r.owner_id=\$1 AND s.original->>'spaceId'=\$2 AND s.original->>'marker'=\$3\s+ORDER BY r.id LIMIT 10001$/);
+ assert.deepEqual(read.values,[owner,source.spaceId,source.marker]);
+ assert.equal(commit.sql,'COMMIT');
+ assert.equal(d.released(),1);
+});
 test('owner scope and command lock are bound values inside a READ COMMITTED transaction',async()=>{
  const d=driver(),owner="fixture-owner'; DROP TABLE nope;--",key='fixture-command-001';
  assert.equal(await d.repo.transaction(owner,key,async tx=>{assert.equal(await tx.receipt(),null);return 'ok';}),'ok');

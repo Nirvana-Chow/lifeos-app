@@ -13,7 +13,7 @@ import type {WindowMode,WindowPosition,WindowRow} from './window-contracts.ts';
 import {windowKey} from './window-domain.ts';
 import {ownerMaintenanceKey} from '../deployment-candidate/owner-maintenance-key.ts';
 import {filePermissionSchema} from '../file-handoff/authorization.ts';
-import type{ClassificationRepository,ClassificationTransaction,Kind,StoredEntry,Receipt,Transaction}from'./contracts.ts';import{PlatformError}from'./domain.ts';
+import type{ClassificationRepository,ClassificationTransaction,CurrentSnapshotSource,Kind,StoredEntry,Receipt,Transaction}from'./contracts.ts';import{PlatformError}from'./domain.ts';
 export interface SqlClient{query(sql:string,values?:unknown[]):Promise<{rows:Record<string,unknown>[];rowCount:number|null}>;release():void}
 export interface SqlPool{connect():Promise<SqlClient>}
 type Purpose='runtime'|'synthetic-bootstrap';
@@ -94,6 +94,14 @@ export class PostgresPlatformRepository implements ClassificationRepository{
   },true);
  }
  async readCurrentSnapshot(owner:string):Promise<StoredEntry[]>{return this.scoped(owner,async c=>(await c.query(select+' WHERE r.owner_id=$1 ORDER BY r.id LIMIT 10001',[owner])).rows.map(decode),true);}
+ async readCurrentSnapshotBySource(owner:string,source:CurrentSnapshotSource):Promise<StoredEntry[]>{
+  return this.scoped(owner,async client=>{
+   const {rows}=await client.query(select+`
+    WHERE r.owner_id=$1 AND s.original->>'spaceId'=$2 AND s.original->>'marker'=$3
+    ORDER BY r.id LIMIT 10001`,[owner,source.spaceId,source.marker]);
+   return rows.map(decode);
+  },true);
+ }
  async readRecipeSelectionSnapshot(owner:string,spaceId:string):Promise<StoredEntry[]>{
   if(!this.personalOwnerGate||!this.recipeSelectionEnabled)throw new PlatformError(503,'RECIPE_SELECTION_UNAVAILABLE','暂时无法核对个人菜谱。');
   return this.scoped(owner,async client=>(await client.query(select+`

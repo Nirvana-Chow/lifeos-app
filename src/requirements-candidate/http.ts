@@ -23,7 +23,7 @@ export async function handleRequirementsRequest(request:Request,owner:string,ser
  if(url.search&&!includeUpdatedAt)throw new PlatformError(400,'INVALID_QUERY','需求操作不支持额外查询参数。');
  if(progress){
   if(!guards.storageVerified)throw new PlatformError(503,'PERSONAL_STORAGE_UNAVAILABLE','本人记录存储尚未核验。');
-  const result=readLifeOSDevelopmentProgress(await service.snapshot(owner));
+  const result=readLifeOSDevelopmentProgress(await service.snapshot(owner,{storageScope:'requirement-sources'}));
   await guard();
   return respond(result);
  }
