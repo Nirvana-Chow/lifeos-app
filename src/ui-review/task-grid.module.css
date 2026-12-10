@@ -118,6 +118,12 @@
       padding: 0 4px;
       border: 0;
     }
+    /* Mobile cells have no block padding for the resize wrapper to offset.
+       Its negative margins would extend into the neighboring title row. */
+    &[data-flat-labels] .row .tableCell > :global(.truncate) {
+      margin-block: 0;
+      padding-block: 0;
+    }
     .row .tableCell[data-col-id="complete"] { grid-area: 1 / 1; padding: 0; }
     .row .tableCell[data-col-id="title"] { grid-area: 1 / 2 / 2 / -1; }
     .row .tableCell[data-col-id="status"] { grid-area: 2 / 2; }
