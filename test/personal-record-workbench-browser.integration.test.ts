@@ -71,7 +71,7 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
   let writable=true,denyPersonStatus=false;
   const repo=new MemoryPort();repo.readCurrentSnapshot=async owner=>structuredClone([...repo.rows.values()].filter(row=>row.ownerId===owner));const service=new PersonalService(repo,config);
   const resumeIds:string[]=[];if(type==='career')for(const variant of ['A','B']){const result=await service.mutate(config.ownerId,'career',null,{spaceId:config.spaceId,confirmed:true,fields:{title:'Synthetic resume '+variant,text:'Internal saved resume '+variant,occurredOn:null,personal:emptyCareerPersonal('resume')}},'resume-fixture-'+variant);resumeIds.push(result.entry.id);}
-  if(type==='media'){
+  async function seedMedia(){
    const topic=(await service.mutate(config.ownerId,'topic',null,{spaceId:config.spaceId,confirmed:true,fields:{
     title:'网文',text:'Synthetic topic',occurredOn:null,personal:{type:'topic'},
    }},'catalog-novel-topic')).entry;
@@ -132,12 +132,19 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    await expect(add).toBeVisible();
   }
   if(type==='media'){
+   const filter=page.getByRole('combobox',{name:'筛选作品',exact:true});
+   await expect(filter).toBeEnabled();
+   const tableView=page.getByRole('button',{name:'表格',exact:true});
+   await tableView.press('Enter');
+   await expect(page.getByText('还没有书影音记录，点击“新增书影音”开始记录。',{exact:true})).toBeVisible();
+   await seedMedia();
+   await page.getByRole('button',{name:'刷新',exact:true}).press('Enter');
+   await page.getByRole('button',{name:'看板',exact:true}).press('Enter');
    if(width>1000){
     const navigation=page.getByRole('navigation',{name:'主导航',exact:true});
     await expect(navigation.getByRole('link',{name:'书影音',exact:true})).toHaveAttribute('aria-current','page');
     await expect(navigation.getByRole('group',{name:'兴趣学习',exact:true})).toBeVisible();
    }
-   const filter=page.getByRole('combobox',{name:'筛选作品',exact:true});
    const board=page.getByRole('region',{name:'阅读与观影书架'});
    const card=(kind:string)=>board.getByRole('button',{name:'打开作品：Synthetic catalog '+kind,exact:true});
    await expect(card('book')).toBeVisible();
@@ -186,15 +193,39 @@ test('OPT-IN record workbenches use native persistence and shell styles',{
    await workType.selectOption('series');
    await expect(workType).toHaveValue('series');
    await page.getByRole('button',{name:'关闭',exact:true}).click();
-   await page.getByRole('button',{name:'表格',exact:true}).click();
+   await tableView.press('Enter');
    await expect(page.getByRole('button',{name:'Synthetic catalog series',exact:true})).toBeVisible();
    await expect(page.getByRole('button',{name:'Synthetic catalog book',exact:true})).toHaveCount(0);
    await filter.selectOption('film');
    await expect(page.getByRole('button',{name:'Synthetic catalog film',exact:true})).toBeVisible();
    await expect(page.getByRole('button',{name:'Synthetic catalog series',exact:true})).toHaveCount(0);
    await filter.selectOption('series');
-   await expect(page.getByRole('button',{name:'Synthetic catalog series',exact:true})).toBeVisible();
+   const seriesRow=page.getByRole('button',{name:'Synthetic catalog series',exact:true});
+   await expect(seriesRow).toBeVisible();
    await expect(page.getByRole('button',{name:'Synthetic catalog film',exact:true})).toHaveCount(0);
+   await mediaSearch.fill('No such synthetic work');
+   const noMatchingWork=page.getByText('没有匹配的作品，试试其他类型或关键词。',{exact:true});
+   await expect(noMatchingWork).toBeVisible();
+   await expect(seriesRow).toHaveCount(0);
+   await expect(mediaSearch).toBeFocused();
+   await mediaSearch.press('ControlOrMeta+a');
+   await page.keyboard.type('catalog series');
+   await expect(noMatchingWork).toHaveCount(0);
+   await expect(seriesRow).toBeVisible();
+   const beforeOpen=reads.length;
+   await seriesRow.press('Enter');
+   const seriesEditor=page.getByRole('dialog',{name:'编辑书影音',exact:true});
+   const seriesTitle=seriesEditor.getByLabel('标题',{exact:true});
+   await expect(seriesTitle).toHaveValue('Synthetic catalog series');
+   await expect(seriesTitle).toBeFocused();
+   const seriesEntry=[...repo.rows.values()].find(row=>'title'in row.draft&&row.draft.title==='Synthetic catalog series')!;
+   assert.ok(reads.slice(beforeOpen).includes('/api/platform/personal/media/'+seriesEntry.id));
+   await page.keyboard.press('Escape');
+   await expect(seriesEditor).toHaveCount(0);
+   await expect(seriesRow).toBeFocused();
+   await expect(mediaSearch).toHaveValue('catalog series');
+   await expect(filter).toHaveValue('series');
+   await mediaSearch.clear();
    await filter.selectOption('book');
    await expect(page.getByRole('button',{name:'Synthetic catalog book',exact:true})).toBeVisible();
    await expect(page.getByRole('button',{name:'Synthetic catalog film',exact:true})).toHaveCount(0);

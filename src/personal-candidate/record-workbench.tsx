@@ -777,7 +777,9 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
   if(href)return <Button asChild variant="ghost" className={s.titleButton}>
    <a href={href} data-health-record={detailId} onClick={event=>followHealthLink(event,openRow)}>{fields.title}</a>
   </Button>;
-  return <Button variant="ghost" className={s.titleButton} data-health-record={detailId} onClick={openRow}>{fields.title}</Button>;
+  return <Button variant="ghost" className={s.titleButton} data-health-record={detailId}
+   data-media-record={type==='media'?entry.id:undefined}
+   onClick={type==='media'?event=>openById(entry.id,event.currentTarget):openRow}>{fields.title}</Button>;
  }},{id:'summary',header:type==='person'?'关系与生日':type==='health'?'记录摘要':'正文摘要',size:360,cell:({row})=>{const value=recordFields(row.original,type);return <span className={s.summary}>{recordSummary(value)}</span>;}},{id:'date',header:'记录日期',size:130,cell:({row})=>recordFields(row.original,type).occurredOn??'—'}];
  const table=useTable({features:dataGridFeatures,data:tableRows,columns,getRowId:entry=>entry.id,enableRowSelection:false,state:{pagination:{pageIndex:0,pageSize:Math.max(tableRows.length,1)},columnVisibility:{summary:!compactHealth,date:!compactHealth}},autoResetPageIndex:false});
  const careerRecord=type==='career'&&editor?.entry?{id:editor.entry.id,sourceId:editor.entry.source.id,revision:editor.entry.revision,fields:recordFields(editor.entry,'career') as CareerPersonalFields}:null;
@@ -896,9 +898,12 @@ export function PersonalRecordWorkbench({type,navigationGuard,allowNavigationDur
    if(type==='person'||type==='media'){
     const trigger=editorTrigger.current;
     editorTrigger.current=null;
-    if(!trigger?.isConnected||trigger.disabled)return;
+    // The virtual table can replace the opening button while the editor is open.
+    const mediaId=type==='media'?trigger?.dataset.mediaRecord:undefined;
+    const target=mediaId?root.current?.querySelector<HTMLButtonElement>('[data-media-record="'+CSS.escape(mediaId)+'"]'):trigger;
+    if(!target?.isConnected||target.disabled)return;
     event.preventDefault();
-    trigger.focus({preventScroll:true});
+    target.focus({preventScroll:true});
     return;
    }
    if(thoughtPopup?.assistant){event.preventDefault();return;}
