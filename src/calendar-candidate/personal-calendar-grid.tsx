@@ -1,12 +1,13 @@
 'use client';
 
-import {useMemo,useRef} from 'react';
+import {useMemo,useRef,type KeyboardEvent} from 'react';
 import {Button} from '../ui-review/ui/button';
 import type {CalendarSnapshot} from './personal-client';
 import {calendarWeekStart, dateInCalendarZone, shiftCalendarDate, type CalendarOccurrence, type CalendarRecord} from './personal-projection';
 import s from './personal-calendar-grid.module.css';
 
 const weekdays = ['周一','周二','周三','周四','周五','周六','周日'];
+const arrowOffsets: Partial<Record<string,number>> = {ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7};
 
 function civilTime(instant: string, zone: string) {
   const offset = /^([+-])(\d\d):(\d\d)$/.exec(zone);
@@ -31,13 +32,14 @@ function timing(record: CalendarRecord, day: string, zone: string) {
 
 type Item = {record: CalendarRecord; occurrence: CalendarOccurrence};
 
-export function PersonalCalendarGrid({snapshot, mode, day, today, selectDay, openRecord, blocked}: {
+export function PersonalCalendarGrid({snapshot, mode, day, today, selectDay, moveDateFocus, openRecord, blocked}: {
   snapshot: CalendarSnapshot;
   mode: 'month' | 'week' | 'day';
   day: string;
   today: string | null;
   selectDay: (day: string) => void;
-  openRecord: (record: CalendarRecord) => void;
+  moveDateFocus: (day: string) => void;
+  openRecord: (record: CalendarRecord, trigger: HTMLButtonElement) => void;
   blocked: boolean;
 }) {
   const agendaHeading = useRef<HTMLHeadingElement>(null);
@@ -73,6 +75,15 @@ export function PersonalCalendarGrid({snapshot, mode, day, today, selectDay, ope
     selectDay(date);
     requestAnimationFrame(() => agendaHeading.current?.focus());
   }
+  function handleDateKey(event: KeyboardEvent<HTMLButtonElement>, date: string) {
+    const offset = arrowOffsets[event.key];
+    if (!offset || blocked || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    let target: string;
+    try { target = shiftCalendarDate(date,offset); }
+    catch { return; }
+    moveDateFocus(target);
+  }
   return <div className={s.view}>
     {mode !== 'day' && <table className={s.calendar} aria-label={mode === 'month' ? from.slice(0,7) + ' 月历' : from + ' 起的周历'}>
       <thead><tr>{weekdays.map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
@@ -83,12 +94,13 @@ export function PersonalCalendarGrid({snapshot, mode, day, today, selectDay, ope
         return <td key={date} className={covered ? undefined : s.outside} data-selected={day===date || undefined}>
           {covered ? <button className={s.date} type="button" aria-label={`查看 ${date} 的日程`}
             aria-current={today === date ? 'date' : undefined} aria-pressed={day===date}
+            data-calendar-date={date} onKeyDown={event => handleDateKey(event,date)}
             onClick={() => mode === 'month' ? showDate(date) : selectDay(date)}>
             <time dateTime={date}>{Number(date.slice(8))}</time>
             {items.length > 0 && <span>{items.length} 条</span>}
           </button> : <time dateTime={date} aria-label={date + '（不在本月读取范围内）'}>{Number(date.slice(8))}</time>}
           {items.slice(0,2).map(({record,occurrence}) => <button type="button" key={occurrence.occurrenceId} className={s.chip}
-            onClick={() => openRecord(record)} title={record.fields.title}>{record.fields.title}</button>)}
+            onClick={event => openRecord(record,event.currentTarget)} title={record.fields.title}>{record.fields.title}</button>)}
         </td>;
       })}</tr>)}</tbody>
     </table>}
@@ -112,7 +124,7 @@ export function PersonalCalendarGrid({snapshot, mode, day, today, selectDay, ope
       <header><h3 ref={agendaHeading} tabIndex={-1}><time dateTime={day}>{day}</time></h3><span>{timeZone} · {selected.length} 条</span></header>
       {selected.length ? <ul>{selected.map(({record,occurrence}) => <li key={occurrence.occurrenceId}>
         <span>{timing(record,day,timeZone)}</span>
-        <Button variant="ghost" type="button" onClick={() => openRecord(record)}>{record.fields.title}</Button>
+        <Button variant="ghost" type="button" onClick={event => openRecord(record,event.currentTarget)}>{record.fields.title}</Button>
       </li>)}</ul> : <p>已读取的来源中，这一天没有日程。</p>}
     </section>}
   </div>;

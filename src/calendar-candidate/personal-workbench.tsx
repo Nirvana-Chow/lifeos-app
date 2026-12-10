@@ -54,6 +54,9 @@ function dateLabel(record:CalendarRecord){const p=record.fields.personal;if(p.ca
 function shiftMonth(month:string, offset:number) {
  const next=new Date(month+'-01T00:00:00Z');next.setUTCMonth(next.getUTCMonth()+offset);return next.toISOString().slice(0,10);
 }
+function findDateButton(root:HTMLElement|null,date:string){
+ return root?.querySelector<HTMLButtonElement>(`button[data-calendar-date="${date}"]`);
+}
 export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:providedReferences=emptyOptions,compose,initialRecordId,returnHref,cookingPlan}:{compose?:CalendarComposer;initialRecordId?:string;returnHref?:string;navigationGuard?:{current:(()=>boolean)|null};referenceOptions?:CalendarReferenceOptions;cookingPlan?:CookingPlanNavigation}){
  const active=useOwnerPageVerification()!==false&&compose?.active!==false;
  const [rowEstimate,setRowEstimate]=useState(52);
@@ -66,6 +69,9 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  const [editor,setEditor]=useState<Editor|null>(null),[pending,setPending]=useState<PersonalCalendarCommand|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState(''),[conflict,setConflict]=useState(false);
  const generation=useRef(0),saving=useRef(false),statusRef=useRef(status),editorRef=useRef(editor);statusRef.current=status;editorRef.current=editor;
  const editorIntent=useRef(0);
+ const editorTrigger=useRef<{scope:string;button:HTMLButtonElement}|null>(null);
+ const calendarRoot=useRef<HTMLElement>(null);
+ const pendingDateFocus=useRef<{date:string;scope:string}|null>(null);
  const exportRequest=useRef<AbortController|null>(null);
  const [exportFeedback,setExportFeedback]=useState<{intent:number;phase:'checking'|'done'|'error';text?:string}>();
  useEffect(()=>()=>exportRequest.current?.abort(),[]);
@@ -98,6 +104,30 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  const referenceOptions=providedReferences!==emptyOptions?providedReferences:loadedReferences?.scope===scope?loadedReferences.value:emptyOptions;
  const shown=snapshot?.scope===scope&&snapshot.requestKey===requestKey?snapshot.value:null,shownEditor=editor?.scope===scope?editor:null,shownPending=pending&&scopeOf(pending.binding)===scope?pending:null;
  const dirty=!!editor&&JSON.stringify(editor.fields)!==editor.initial,blocked=busy||!!shownPending,writable=active&&status?.configured===true&&status.writable;
+ function moveDateFocus(date:string){
+  const root=calendarRoot.current;
+  if(!root||!scope)return;
+  const button=findDateButton(root,date);
+  if(button)button.focus();
+  else{
+   // The old grid leaves the DOM while the new range is read.
+   pendingDateFocus.current={date,scope};
+   root.focus({preventScroll:true});
+  }
+  setDay(date);
+ }
+ useLayoutEffect(()=>{
+  const pendingFocus=pendingDateFocus.current,root=calendarRoot.current;
+  if(!pendingFocus)return;
+  if(!root||pendingFocus.date!==day||pendingFocus.scope!==scope||
+     (view!=='calendar'&&view!=='week')||document.activeElement!==root){
+   pendingDateFocus.current=null;
+   return;
+  }
+  if(!shown)return;
+  pendingDateFocus.current=null;
+  findDateButton(root,day)?.focus();
+ },[day,scope,shown,view]);
  const canLeave=()=>!saving.current&&!pending&&cookingPlanGuard.current?.()!==false&&(!editorRef.current||JSON.stringify(editorRef.current.fields)===editorRef.current.initial||window.confirm('放弃尚未保存的日程修改？'));
  useEffect(()=>{if(!navigationGuard)return;navigationGuard.current=canLeave;return()=>{navigationGuard.current=null;};});
  useEffect(()=>{const listener=(event:BeforeUnloadEvent)=>{if(dirty||busy||pending){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',listener);return()=>window.removeEventListener('beforeunload',listener);},[dirty,busy,pending]);
@@ -169,7 +199,16 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
   setEditor(null);
   compose?.onDismiss();
  }
- async function open(record:CalendarRecord|string|null,signal?:AbortSignal){
+ function restoreEditorFocus(event:Event){
+  const target=editorTrigger.current;
+  editorTrigger.current=null;
+  if(compose||!activeRef.current){event.preventDefault();return;}
+  if(target?.scope===scope&&target.button.isConnected){
+   event.preventDefault();
+   target.button.focus({preventScroll:true});
+  }
+ }
+ async function open(record:CalendarRecord|string|null,{signal,trigger}:{signal?:AbortSignal;trigger?:HTMLButtonElement}={}){
   if(!activeRef.current||!owner||!scope||blocked||!canLeave())return false;
   const token=generation.current,intent=++editorIntent.current;
   exportRequest.current?.abort();
@@ -186,6 +225,7 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
   });
   if(!record){
    const fields=fresh('event',zone);
+   editorTrigger.current=trigger?{scope,button:trigger}:null;
    setEditor({scope,record:null,fields,initial:JSON.stringify(fields)});
    return true;
   }
@@ -208,6 +248,7 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
     setStatus(verified);
    }
    if(isCurrent()){
+    editorTrigger.current=trigger?{scope,button:trigger}:null;
     setEditor({scope,record:current,fields:structuredClone(current.fields),initial:JSON.stringify(current.fields)});
     return true;
    }
@@ -279,7 +320,7 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
   const key=JSON.stringify([scope,initialRecordId]);
   if(openedRoute.current===key)return;
   const controller=new AbortController();
-  void open(initialRecordId,controller.signal).then(opened=>{if(opened&&!controller.signal.aborted)openedRoute.current=key;});
+  void open(initialRecordId,{signal:controller.signal}).then(opened=>{if(opened&&!controller.signal.aborted)openedRoute.current=key;});
   return()=>controller.abort();
  },[active,initialRecordId,scope,routeRetry]);
  async function send(command:PersonalCalendarCommand){
@@ -350,7 +391,8 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
  const overviewLink=returnHref&&<Button variant="outline" asChild><Link href={returnHref}>返回总览</Link></Button>;
  const stageRows=shown?.entries.filter(record=>record.fields.personal.calendarKind==='life-stage')??[];
  const datedStages=stageRows.flatMap(record=>{const stage=record.fields.personal as Extract<CalendarPersonal,{calendarKind:'life-stage'}>;return stage.startOn&&stage.endOn?[stage]:[];}),stageStart=datedStages.length?Math.min(...datedStages.map(stage=>calendarDayNumber(stage.startOn!))):0,stageEnd=datedStages.length?Math.max(...datedStages.map(stage=>calendarDayNumber(stage.endOn!)))+1:1;
- return <section className={compose?undefined:s.page+' '+layout.workbench} aria-label={compose?undefined:'个人日程'}>
+ return <section ref={calendarRoot} tabIndex={!compose&&(view==='calendar'||view==='week')?-1:undefined}
+  className={compose?undefined:s.page+' '+layout.workbench} aria-label={compose?undefined:'个人日程'}>
   {!compose&&cookingPlan&&planOwner&&<CookingPlanEditor key={scopeOf(planOwner)} binding={planOwner} zone={zone}
    active={!!owner&&!shownPending&&!shownEditor} writable={writable} plan={cookingPlan} guard={cookingPlanGuard}/>}
   {!compose&&<>
@@ -363,13 +405,14 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
    <div className={s.views}><div role="group" aria-label="日程视图">{([['table','表格'],['calendar','月历'],['week','周历'],['day','日视图'],['life-stages','人生阶段']] as const).map(([value,label])=><Button variant="ghost" key={value} aria-pressed={view===value} onClick={()=>setView(value)}>{label}</Button>)}</div><span role="status">{shown?`${shown.total} 条 · 已完整读取`:'尚未完整读到记录'}</span></div>
    {shownPending&&<div className={s.pending} role="status"><p>保存结果尚未确认，原请求已保留。</p><Button variant="outline" disabled={busy||!writable} onClick={()=>void send(shownPending)}>重试原请求</Button>{conflict&&shownPending.path&&<Button variant="outline" disabled={busy} onClick={()=>void rebase()}>读取最新版本，保留草稿</Button>}</div>}
    {shown&&view==='table'&&<div className={s.table} data-personal-calendar-grid="reui"><DataGridContainer><DataGrid table={table} recordCount={shown.total} i18n={{labels:{empty:'没有符合条件的日程'}}} tableLayout={{width:'fixed',headerSticky:true,columnsResizable:true,cellSelection:false}}><DataGridTableVirtual height="100%" estimateSize={rowEstimate} overscan={10}/></DataGrid></DataGridContainer></div>}
-   {shown&&(view==='calendar'||view==='week'||view==='day')&&<PersonalCalendarGrid snapshot={shown} mode={period} day={day} today={today} selectDay={setDay} openRecord={record=>void open(record)} blocked={blocked}/>}
+   {shown&&(view==='calendar'||view==='week'||view==='day')&&<PersonalCalendarGrid snapshot={shown} mode={period} day={day} today={today}
+    selectDay={setDay} moveDateFocus={moveDateFocus} openRecord={(record,trigger)=>void open(record,{trigger})} blocked={blocked}/>}
    {shown&&view==='life-stages'&&<section className={s.stages} aria-label="人生阶段记录">{stageRows.length?<ol>{stageRows.map(record=>{const stage=record.fields.personal as Extract<CalendarPersonal,{calendarKind:'life-stage'}>;return<li key={record.id}><Button variant="ghost" onClick={()=>void open(record)}>{record.fields.title}</Button><p>{stage.startOn?<time dateTime={stage.startOn}>{stage.startOn}</time>:'开始未知'} 至 {stage.endOn?<time dateTime={stage.endOn}>{stage.endOn}</time>:'结束未设置'}</p>{stage.startOn&&stage.endOn?<><svg className={s.stageTrack} viewBox="0 0 1000 18" preserveAspectRatio="none" role="img" aria-label={`${record.fields.title}：${stage.startOn} 至 ${stage.endOn}`}><rect x={(calendarDayNumber(stage.startOn)-stageStart)/(stageEnd-stageStart)*1000} y={3} width={(calendarDayNumber(stage.endOn)-calendarDayNumber(stage.startOn)+1)/(stageEnd-stageStart)*1000} height={12} rx={3}/></svg><p className={s.stageDuration}>共 {calendarDayNumber(stage.endOn)-calendarDayNumber(stage.startOn)+1} 个自然日（含首尾）</p></>:<p>日期尚不完整，未生成时间区间。</p>}</li>;})}</ol>:<p>还没有人生阶段记录。可以新建并明确起止日期。</p>}</section>}
    {!!shown?.projection.countdowns.length&&<section className={s.countdowns} aria-label="倒计时"><h3>倒计时</h3>{shown.projection.countdowns.map(item=><p key={item.recordId}>{shown.entries.find(record=>record.id===item.recordId)?.fields.title}：{item.daysRemaining===null?'日期未设置':item.daysRemaining===0?'今天':item.daysRemaining>0?`还有 ${item.daysRemaining} 天`:`已过去 ${-item.daysRemaining} 天`}<small>（按记录时区，截至 {item.asOfDate}）</small></p>)}</section>}
    {!!shown?.projection.unscheduled.length&&<p className={s.meta}>另有 {shown.projection.unscheduled.length} 条日期未完整设置，保留在表格中。</p>}
   </>}
   </>}
-  <Dialog open={active&&(!!shownEditor||compose?.active===true)} onOpenChange={open=>{if(!open)close();}}><DialogContent className={s.editor} showCloseButton={false} onCloseAutoFocus={event=>{if(compose||!activeRef.current)event.preventDefault();}} onEscapeKeyDown={event=>{if(blocked)event.preventDefault();}} onPointerDownOutside={event=>{event.preventDefault();close();}} aria-describedby="calendar-editor-description">
+  <Dialog open={active&&(!!shownEditor||compose?.active===true)} onOpenChange={open=>{if(!open)close();}}><DialogContent className={s.editor} showCloseButton={false} onCloseAutoFocus={restoreEditorFocus} onEscapeKeyDown={event=>{if(blocked)event.preventDefault();}} onPointerDownOutside={event=>{event.preventDefault();close();}} aria-describedby="calendar-editor-description">
    <header><div><DialogTitle>{!shownEditor?'核对日程权限':shownPending?'待确认日程':shownEditor.record?'编辑日程':'新建日程'}</DialogTitle>
     <DialogDescription id="calendar-editor-description">{shownEditor?'日期与关联由你明确填写；保存后重新读取同一记录。':error||'正在核对日程编辑权限…'}</DialogDescription></div>
     <Button variant="ghost" disabled={blocked} onClick={close}>{shownEditor?'关闭':'关闭日程编辑'}</Button></header>
