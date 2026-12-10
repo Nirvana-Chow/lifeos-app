@@ -210,7 +210,7 @@ test('every private business alias uses the native owner MFA principal gate befo
  const imports:Record<string,unknown>={
   '../../../src/personal-candidate/record-page':{PersonalRecordPage:'record-page'},'../../../src/calendar-candidate/personal-page':{PersonalCalendarPage:'calendar-page'},'../../../src/personal-finance/page':{PersonalFinancePage:'finance-page'},
   '../../../src/personal-journal/page':{JournalRecordPage:'journal-page'},
-  '../../../src/session-duration/guard':{OwnerPageReadUnavailable:'owner-unavailable'},
+  '../../../src/session-duration/owner-page-read-unavailable':{OwnerPageReadUnavailable:'owner-unavailable'},
   '../../../src/session-duration/client':{personalLoginHref},
   '../../../src/personal-people/journal-links':{personRecordId},
   '../../../src/personal-search/page':{PersonalSearchPage:'search-page'},
