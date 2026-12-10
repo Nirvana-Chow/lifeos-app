@@ -58,6 +58,7 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
  // Keep only the verified time when an authorized refresh cannot replace the list.
  const [detailObservation,setDetailObservation]=useState<(RequirementBinding&{at:string})|null>(null);
  const verifiedSnapshot=useRef<RequirementsSnapshot|null>(null);
+ const snapshotRead=useRef<AbortController|null>(null);
  const pendingObservation=useRef<{entry:RequirementItem;created:boolean;detail:number}|null>(null);
  const [checkingSave,setCheckingSave]=useState(false);
  const [session,setSession]=useState<RequirementMutationSession|null>(null),[editorItem,setEditorItem]=useState<RequirementItem|null>(null),[creating,setCreating]=useState(false),[detailLoading,setDetailLoading]=useState(false);
@@ -69,14 +70,17 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
  const closeDetail=useCallback(()=>{
   detailGeneration.current++;dirty.current=false;setSelected(null);setEditorItem(null);setCreating(false);setDetailLoading(false);
  },[]);
- const closePrivate=useCallback((allowPublic:boolean,message:string)=>{generation.current++;closeDetail();activeBinding.current=null;verifiedSnapshot.current=null;pendingObservation.current=null;setCheckingSave(false);sessionRef.current?.invalidateBinding();setSession(null);setBinding(null);setPool(null);setDetailObservation(null);setPublicOnly(allowPublic);setWritable(false);setAvailability(message);},[closeDetail]);
+ const closePrivate=useCallback((allowPublic:boolean,message:string)=>{generation.current++;snapshotRead.current?.abort();closeDetail();activeBinding.current=null;verifiedSnapshot.current=null;pendingObservation.current=null;setCheckingSave(false);sessionRef.current?.invalidateBinding();setSession(null);setBinding(null);setPool(null);setDetailObservation(null);setPublicOnly(allowPublic);setWritable(false);setAvailability(message);},[closeDetail]);
  const reload=useCallback(async(afterSave=false)=>{
   const epoch=++generation.current;
+  snapshotRead.current?.abort();
+  const request=new AbortController();
+  snapshotRead.current=request;
   const previous=verifiedSnapshot.current;
   verifiedSnapshot.current=null;
   let sameScopeConfirmed=false;
   try{
-   const status=await fetch('/api/platform/personal/status',{credentials:'same-origin',cache:'no-store'});
+   const status=await fetch('/api/platform/personal/status',{credentials:'same-origin',cache:'no-store',signal:request.signal});
    if(epoch!==generation.current)return;
    if(status.status===401||status.status===403){closePrivate(false,'当前账号不能读取本人需求，请恢复本人登录。');return;}
    if(!status.ok)throw Error();
@@ -92,7 +96,7 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
    const observation=pendingObservation.current;
    let snapshot=bound&&afterSave&&observation&&!observation.created?updateVerifiedSnapshot(previous,observation.entry):null;
    if(!snapshot){
-    const result=await fetchRequirementRead('snapshot');
+    const result=await fetchRequirementRead('snapshot',fetch,request.signal);
     if(epoch!==generation.current)return;
     if(result.status===401||result.status===403||result.status===404){closePrivate(false,'当前账号不能读取本人需求，请恢复本人登录。');return;}
     if(!result.ok)throw Error();
@@ -124,9 +128,23 @@ export function RequirementsPage({container,navigationGuard,scope,concealed=fals
    if(epoch!==generation.current)return;
    if(!sameScopeConfirmed)setDetailObservation(null);
    setPool(null);setWritable(false);setCheckingSave(false);setAvailability(readError);
+  }finally{
+   if(snapshotRead.current===request)snapshotRead.current=null;
   }
  },[closeDetail,closePrivate,scope]);
- useEffect(()=>{if(concealed){setPool(null);setDetailObservation(null);setWritable(false);setDetailLoading(false);setCheckingSave(false);return;}void reload();const focus=()=>{void reload();};window.addEventListener('focus',focus);return()=>{generation.current++;detailGeneration.current++;activeBinding.current=null;verifiedSnapshot.current=null;pendingObservation.current=null;sessionRef.current?.invalidateBinding();window.removeEventListener('focus',focus);};},[concealed,reload]);
+ useEffect(()=>{
+  if(concealed){setPool(null);setDetailObservation(null);setWritable(false);setDetailLoading(false);setCheckingSave(false);return;}
+  void reload();
+  // Returning to this page can mount it and focus the window before the same read completes.
+  const focus=()=>{if(!snapshotRead.current)void reload();};
+  window.addEventListener('focus',focus);
+  return()=>{
+   generation.current++;
+   snapshotRead.current?.abort();snapshotRead.current=null;
+   detailGeneration.current++;activeBinding.current=null;verifiedSnapshot.current=null;pendingObservation.current=null;sessionRef.current?.invalidateBinding();
+   window.removeEventListener('focus',focus);
+  };
+ },[concealed,reload]);
  useEffect(()=>{if(!navigationGuard)return;navigationGuard.current=mayDepart;return()=>{if(navigationGuard.current===mayDepart)navigationGuard.current=null;};},[navigationGuard,mayDepart]);
  useEffect(()=>{const unload=(event:BeforeUnloadEvent)=>{if(dirty.current||currentPhase.current==='saving'||currentPhase.current==='uncertain'){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',unload);return()=>window.removeEventListener('beforeunload',unload);},[]);
  useEffect(()=>{
