@@ -3,7 +3,7 @@ import {spawn} from 'node:child_process';
 import {cp,mkdir,mkdtemp,readFile,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {test} from 'node:test';
+import {test,type TestContext} from 'node:test';
 import {chromium,expect,type Browser,type BrowserServer,type Page} from '@playwright/test';
 import {createPersonalPlatformHandler} from '../src/personal-candidate/runtime-http.ts';
 import {PersonalService} from '../src/personal-candidate/service.ts';
@@ -83,6 +83,89 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
   const shell=await fetch(origin+'/personal/schedule');
   assert.equal(shell.status,200);
   await shell.text();
+  await t.test('calendar keyboard focus',async keyboardTest=>{
+    async function openMonth(caseTest:TestContext,width=1365){
+      const page=await connectedBrowser.newPage({viewport:{width,height:720},timezoneId:'Asia/Shanghai',reducedMotion:'reduce'});
+      caseTest.after(()=>page.close());
+      const ready=makeHandler('ready');
+      const requests:{method:string;url:URL}[]=[];
+      await page.route('**/*',async route=>{
+        const request=route.request(),url=new URL(request.url());
+        if(url.origin!==origin)return route.abort();
+        if(!url.pathname.startsWith('/api/'))return route.continue();
+        requests.push({method:request.method(),url});
+        if(request.method()!=='GET')return route.abort();
+        if(url.pathname==='/api/platform/auth/get-session')return route.fulfill({json:{
+          session:{mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+180_000).toISOString()},
+        }});
+        const response=await ready(new Request(request.url(),{headers:{host:url.host}}));
+        return route.fulfill({status:response.status,body:await response.text(),headers:Object.fromEntries(response.headers)});
+      });
+      caseTest.after(()=>assert.ok(requests.every(({method})=>method==='GET')));
+      await page.goto(origin+'/personal/schedule',{waitUntil:'domcontentloaded'});
+      await page.getByLabel('月历月份').fill('2030-11');
+      const month=(date:string)=>page.getByRole('table',{name:date.slice(0,7)+' 月历',exact:true});
+      const dateButton=(date:string)=>month(date).getByRole('button',{name:`查看 ${date} 的日程`,exact:true});
+      const agenda=page.getByRole('region',{name:'所选日期日程'});
+      await expect(month('2030-11')).toBeVisible();
+      return {page,month,dateButton,agenda,requests};
+    }
+    await keyboardTest.test('arrows move by a day or week without scrolling into the agenda',async caseTest=>{
+      const {page,dateButton,agenda,requests}=await openMonth(caseTest);
+      const reads=()=>requests.filter(({url})=>url.pathname==='/api/platform/personal/calendar'&&url.searchParams.has('from')).length;
+      const before=reads();
+      await dateButton('2030-11-12').focus();
+      for(const [key,date] of [
+        ['ArrowRight','2030-11-13'],['ArrowDown','2030-11-20'],
+        ['ArrowLeft','2030-11-19'],['ArrowUp','2030-11-12'],
+      ]){
+        await page.keyboard.press(key);
+        await expect(dateButton(date)).toBeFocused();
+        await expect(dateButton(date)).toBeInViewport();
+        await expect(dateButton(date)).toHaveAttribute('aria-pressed','true');
+      }
+      assert.equal(reads(),before);
+      await page.keyboard.press('Enter');
+      await expect(agenda.getByRole('heading',{name:'2030-11-12',exact:true})).toBeFocused();
+    });
+    await keyboardTest.test('arrows keep date focus when crossing the month in either direction',async caseTest=>{
+      const {page,dateButton,requests}=await openMonth(caseTest);
+      await dateButton('2030-11-01').focus();
+      for(const [key,date,from,to] of [
+        ['ArrowLeft','2030-10-31','2030-10-01','2030-11-01'],
+        ['ArrowRight','2030-11-01','2030-11-01','2030-12-01'],
+      ]){
+        const before=requests.length;
+        await page.keyboard.press(key);
+        await expect(dateButton(date)).toBeFocused();
+        await expect(dateButton(date)).toBeInViewport();
+        await expect(dateButton(date)).toHaveAttribute('aria-pressed','true');
+        assert.ok(requests.slice(before).some(({url})=>url.searchParams.get('from')===from&&url.searchParams.get('to')===to));
+      }
+      const nextMonth=page.getByRole('button',{name:'下月',exact:true});
+      await nextMonth.press('Enter');
+      await expect(dateButton('2030-12-01')).toHaveAttribute('aria-pressed','true');
+      await expect(nextMonth).toBeFocused();
+    });
+    for(const [width,trigger,closeButton] of [[1365,'grid',false],[390,'agenda',true]] as const){
+      await keyboardTest.test(`closing returns focus to the ${trigger} event at ${width}px`,async caseTest=>{
+        const {page,month,dateButton,agenda}=await openMonth(caseTest,width);
+        if(trigger==='agenda')await dateButton('2030-11-01').press('Enter');
+        const event=(trigger==='grid'?month('2030-11'):agenda).getByRole('button',{name:allDay.title,exact:true});
+        await event.focus();
+        const before=(await event.boundingBox())!.y;
+        await page.keyboard.press('Enter');
+        const dialog=page.getByRole('dialog',{name:'编辑日程',exact:true});
+        await expect(dialog).toBeVisible();
+        if(closeButton)await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+        else await page.keyboard.press('Escape');
+        await expect(dialog).toHaveCount(0);
+        await expect(event).toBeFocused();
+        await expect(event).toBeInViewport();
+        assert.ok(Math.abs((await event.boundingBox())!.y-before)<=2,'closing preserves the event scroll position');
+      });
+    }
+  });
   await t.test('single calendar export', async exportTest=>{
     const fractional=await seed('合成毫秒日程',{kind:'timed',startAt:'2030-11-01T07:00:00.250Z',
       endAt:'2030-11-01T08:00:00Z',timeZone:'UTC'},'calendar-export-millisecond');
