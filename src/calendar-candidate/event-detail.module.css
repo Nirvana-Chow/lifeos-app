@@ -1,0 +1,37 @@
+.eventTitle {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.eventTitle::after,
+.eventTitle > textarea {
+  grid-area: 1 / 1;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.eventTitle::after {
+  /* Give the textarea the height of the wrapped title, including a final blank line. */
+  content: attr(data-title) " ";
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  visibility: hidden;
+  line-height: 1.5;
+}
+
+.eventTitle > textarea.title {
+  min-height: 44px;
+  resize: none;
+  line-height: 1.5;
+}
+
+@media (min-width: 1024px) and (pointer: fine) {
+  .eventTitle::after,
+  .eventTitle > textarea.title {
+    padding: 4px 8px;
+  }
+
+  .eventTitle > textarea.title {
+    min-height: 32px;
+  }
+}

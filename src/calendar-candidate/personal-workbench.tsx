@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
+import {useEffect,useId,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {useTable,type ColumnDef} from '@tanstack/react-table';
 import {DataGrid,DataGridContainer,dataGridFeatures} from '../ui-review/reui/data-grid';
 import {DataGridTableVirtual} from '../ui-review/reui/data-grid-table-virtual';
@@ -15,6 +15,7 @@ import {CalendarEventScheduleFields} from './event-schedule-fields';
 import {CookingPlanEditor,CookingPlanOrigin,type CookingPlanNavigation} from '../cooking/plan-editor';
 import layout from './personal-calendar-grid.module.css';
 import s from './personal-workbench.module.css';
+import detail from './event-detail.module.css';
 import {AppleCalendarPreview} from './apple-preview-panel';
 import {calendarEventFile,CalendarFileError} from './calendar-ics';
 import {useOwnerPageVerification} from '../personal-candidate/privacy';
@@ -56,6 +57,7 @@ function shiftMonth(month:string, offset:number) {
 }
 export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:providedReferences=emptyOptions,compose,initialRecordId,returnHref,cookingPlan}:{compose?:CalendarComposer;initialRecordId?:string;returnHref?:string;navigationGuard?:{current:(()=>boolean)|null};referenceOptions?:CalendarReferenceOptions;cookingPlan?:CookingPlanNavigation}){
  const active=useOwnerPageVerification()!==false&&compose?.active!==false;
+ const titleLabelId=useId();
  const [rowEstimate,setRowEstimate]=useState(52);
  useEffect(()=>{if(typeof window.matchMedia!=='function')return;const media=window.matchMedia('(min-width:1024px) and (pointer:fine)');const update=()=>setRowEstimate(media.matches?40:52);update();media.addEventListener('change',update);return()=>media.removeEventListener('change',update);},[]);
  const [status,setStatus]=useState<PersonalCalendarStatus|null>(null),[snapshot,setSnapshot]=useState<{scope:string;requestKey:string;value:CalendarSnapshot}|null>(null),[view,setView]=useState<View>('calendar');
@@ -373,7 +375,20 @@ export function PersonalCalendarWorkbench({navigationGuard,referenceOptions:prov
    <header><div><DialogTitle>{!shownEditor?'核对日程权限':shownPending?'待确认日程':shownEditor.record?'编辑日程':'新建日程'}</DialogTitle>
     <DialogDescription id="calendar-editor-description">{shownEditor?'日期与关联由你明确填写；保存后重新读取同一记录。':error||'正在核对日程编辑权限…'}</DialogDescription></div>
     <Button variant="ghost" disabled={blocked} onClick={close}>{shownEditor?'关闭':'关闭日程编辑'}</Button></header>
-   {shownEditor&&p&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!writable}><label>名称<input autoFocus required maxLength={240} value={shownEditor.fields.title} onChange={event=>editFields({title:event.target.value})}/></label><div className={s.formRow}><label>记录类别<select aria-label="记录类别" value={p.calendarKind} onChange={event=>{const fields=fresh(event.target.value as Kind,zone);editFields({personal:{...fields.personal,links:p.links}});}}>{Object.entries(labels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label></div>
+   {shownEditor&&p&&<form onSubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!writable}><label><span id={titleLabelId}>名称</span>
+    {shownEditor.record&&p.calendarKind==='event'?
+     <span className={detail.eventTitle} data-title={shownEditor.fields.title}>
+      <textarea className={detail.title} aria-labelledby={titleLabelId} autoFocus required rows={1} maxLength={240} value={shownEditor.fields.title}
+       onChange={event=>editFields({title:event.target.value.replace(/[\r\n]/g,'')})}
+       onKeyDown={event=>{
+        if(event.key==='Enter'&&!event.nativeEvent.isComposing){
+         event.preventDefault();
+         event.currentTarget.form?.requestSubmit();
+        }
+       }}/>
+     </span>:
+     <input autoFocus required maxLength={240} value={shownEditor.fields.title} onChange={event=>editFields({title:event.target.value})}/>}
+    </label><div className={s.formRow}><label>记录类别<select aria-label="记录类别" value={p.calendarKind} onChange={event=>{const fields=fresh(event.target.value as Kind,zone);editFields({personal:{...fields.personal,links:p.links}});}}>{Object.entries(labels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label></div>
     {p.calendarKind==='event'&&<CalendarEventScheduleFields schedule={p.schedule} zone={zone} onChange={schedule=>editPersonal({schedule})}/>}
     {p.calendarKind==='anniversary'&&<><div className={s.formRow}><label>纪念类别<select aria-label="纪念类别" value={p.occasion} onChange={event=>editPersonal({occasion:event.target.value})}><option value="anniversary">纪念日</option><option value="birthday">生日</option></select></label><label>日期精度<select aria-label="日期精度" value={p.originOn!==null?'full':p.monthDay!==null?'month-day':'unknown'} onChange={event=>editPersonal(event.target.value==='full'?{originOn:'',monthDay:null}:event.target.value==='month-day'?{originOn:null,monthDay:'',repeat:'yearly'}:{originOn:null,monthDay:null})}><option value="unknown">未知，暂不排期</option><option value="full">完整日期</option><option value="month-day">仅知道月日</option></select></label></div>{p.originOn!==null&&<label>原始日期<input type="date" required value={p.originOn} onChange={event=>editPersonal({originOn:event.target.value})}/></label>}{p.monthDay!==null&&<label>月日（MM-DD，年份未知）<input required placeholder="02-29" pattern="[0-9]{2}-[0-9]{2}" value={p.monthDay} onChange={event=>editPersonal({monthDay:event.target.value})}/></label>}<label>重复<select value={p.repeat} onChange={event=>editPersonal({repeat:event.target.value})}><option value="yearly">每年</option><option value="none" disabled={p.monthDay!==null}>不重复</option></select></label><label>记录时区<input required value={p.timeZone} onChange={event=>editPersonal({timeZone:event.target.value})}/></label><p className={s.meta}>当前支持公历。闰日不自动移动到其他日期。</p></>}
     {p.calendarKind==='countdown'&&<><label>目标日期（可留空）<input type="date" value={p.targetOn??''} onChange={event=>editPersonal({targetOn:event.target.value||null})}/></label><label>记录时区<input required value={p.timeZone} onChange={event=>editPersonal({timeZone:event.target.value})}/></label></>}
