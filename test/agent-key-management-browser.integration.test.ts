@@ -361,15 +361,34 @@ test('OPT-IN API dialogs preserve one-time secrets, expiry, focus, uncertain res
     await expect(page.locator('[name="name"]')).toHaveValue('Synthetic Skill');
     await page.locator('[name="name"]').fill('Synthetic replacement');
     await page.locator('[name="expiry"]').selectOption('365');
+    pauseList = true;
     await page.getByRole('button', {name: '创建密钥'}).click();
     await expect(reveal).toHaveText(syntheticKey);
+    await expect.poll(() => !!releaseList).toBe(true);
     assert.equal(posts.length, 2);
     assert.deepEqual(posts[1], {name: 'Synthetic replacement', scopes: ['todo:read', 'todo:write'], expiresInDays: 365});
     assert.equal(deletes, 0, 'replacement creation preserves the original grant');
-    await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pagehide')));
+    if (width === 360) {
+      await page.getByRole('button',{name:'关闭密钥'}).press('Enter');
+    } else {
+      await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pagehide')));
+    }
     await expect(reveal).toHaveCount(0);
-    await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow')));
-    await expect(page.getByRole('button',{name:'替换 Synthetic Skill'})).toBeFocused();
+    if (width !== 360) await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow')));
+    const replaceOriginal = page.getByRole('button',{name:'替换 Synthetic Skill'});
+    const keyPage = page.getByRole('region',{name:'API 密钥',exact:true});
+    const movesFocus = theme === 'dark' && width === 1365;
+    await expect(replaceOriginal).toBeDisabled();
+    try {
+      await expect(keyPage).toBeFocused();
+      if (movesFocus) await copySkill.focus();
+    } finally {
+      pauseList = false;
+      releaseList!();
+      releaseList = undefined;
+    }
+    await expect(replaceOriginal).toBeEnabled();
+    await expect(movesFocus ? copySkill : replaceOriginal).toBeFocused();
     await page.goto(origin+'/login');
     await page.goBack({waitUntil:'domcontentloaded'});
     await expect(page).toHaveURL(keysURL);
