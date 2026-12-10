@@ -168,6 +168,8 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   const [ownBusy, setBusy] = useState(false),[fileBusy,setFileBusy]=useState(false);const busy=ownBusy||fileBusy;
   const nameInput = useRef<HTMLInputElement>(null);
   const revealHeading = useRef<HTMLHeadingElement>(null);
+  const keyPage = useRef<HTMLElement>(null);
+  const pendingReplacementFocus = useRef<string | null>(null);
   const revoker = useRef<HTMLButtonElement | null>(null);
   const pageActive = useRef(true);
   const actionLock = useRef(false);
@@ -271,6 +273,19 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   useEffect(() => {
     if (reveal) revealHeading.current?.focus();
   }, [reveal]);
+
+  useLayoutEffect(() => {
+    if (!ownerActive) {
+      pendingReplacementFocus.current = null;
+      return;
+    }
+    if (refreshing || pendingReplacementFocus.current === null) return;
+    const button = replacementButtons.current.get(pendingReplacementFocus.current);
+    pendingReplacementFocus.current = null;
+    if (document.activeElement === keyPage.current && button && !button.disabled) {
+      button.focus();
+    }
+  }, [ownerActive, refreshing]);
 
   useEffect(() => {
     if (!closeGuard) return;
@@ -567,7 +582,7 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
   }
 
   const Surface=embedded?'section':'main';
-  return <Surface data-lifeos-surface={embedded?undefined:'auth'} aria-label={embedded?'API 密钥':undefined}>
+  return <Surface ref={keyPage} tabIndex={-1} data-lifeos-surface={embedded?undefined:'auth'} aria-label={embedded?'API 密钥':undefined}>
    <div className={`${styles.page}${embedded?' '+styles.embedded:''}`}>
     {!embedded&&<nav className={styles.nav} aria-label="账户设置">
       <a href="/personal?page=settings">返回设置</a>
@@ -640,8 +655,19 @@ export function AccountApiKeys({embedded=false, closeGuard}: {embedded?:boolean;
         onOpenAutoFocus={event=>{event.preventDefault(); nameInput.current?.focus();}}
         onCloseAutoFocus={event=>{
           event.preventDefault();
-          const fallback=creatorGrant.current ? replacementButtons.current.get(creatorGrant.current) : null;
-          (creator.current?.isConnected ? creator.current : fallback ?? newKeyButton.current)?.focus();
+          const grantId = creatorGrant.current;
+          if (grantId && activeOwner.current) {
+            const button = replacementButtons.current.get(grantId);
+            if (button && !button.disabled) {
+              button.focus();
+            } else {
+              // The readback temporarily disables the original action.
+              pendingReplacementFocus.current = refreshing ? grantId : null;
+              keyPage.current?.focus({preventScroll: true});
+            }
+            return;
+          }
+          (creator.current?.isConnected ? creator.current : newKeyButton.current)?.focus();
         }}
         onKeyDown={event=>{if (event.key==='Escape') {event.preventDefault(); event.stopPropagation(); closeDialog();}}}
         onEscapeKeyDown={event=>{event.preventDefault(); event.stopImmediatePropagation(); closeDialog();}}
