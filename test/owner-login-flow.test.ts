@@ -13,7 +13,22 @@ const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status}
 test('password rejection never submits the supplied second factor',async()=>{
  assert.equal(typeof submitLogin,'function','Login must expose its real request orchestration');
  const t=transport([json({code:'INVALID_EMAIL_OR_PASSWORD'},401)]),result=await submitLogin(credentials,t.fetcher);
- assert.equal(result.kind,'error');assert.equal(result.challenge,false);assert.deepEqual(t.calls,[{url:'/api/platform/auth/sign-in/email',body:{email:'fixture@example.invalid',password:'synthetic-password',rememberMe:false}}]);
+ assert.deepEqual(result,{kind:'error',challenge:false,message:'登录未通过，请核对账号和密码。'});
+ assert.deepEqual(t.calls,[{url:'/api/platform/auth/sign-in/email',body:{email:'fixture@example.invalid',password:'synthetic-password',rememberMe:false}}]);
+});
+test('password submission only suggests checking credentials on a 401',async t=>{
+ const cases=[
+  ['unavailable identity service',json({error:{code:'AUTH_UNAVAILABLE'}},503),'登录服务暂不可用，请稍后重试。'],
+  ['unavailable platform',json({error:{code:'PLATFORM_UNAVAILABLE'}},503),'登录服务暂不可用，请稍后重试。'],
+  ['gateway failure',new Response('Synthetic gateway error',{status:502}),'登录服务暂不可用，请稍后重试。'],
+  ['forbidden request',json({error:{code:'ORIGIN_DENIED'}},403),'本次登录未完成，请稍后重试。'],
+  ['rate limit',json({code:'TOO_MANY_REQUESTS'},429),'尝试过于频繁，请稍后再试。'],
+ ] as const;
+ for(const [name,response,message] of cases)await t.test(name,async()=>{
+  const attempt=transport([response]);
+  assert.deepEqual(await submitLogin(credentials,attempt.fetcher),{kind:'error',challenge:false,message});
+  assert.deepEqual(attempt.calls.map(call=>call.url),['/api/platform/auth/sign-in/email']);
+ });
 });
 test('one submit follows the native password challenge with TOTP directly to the guarded personal page',async()=>{
  const t=transport([json({twoFactorRedirect:true}),json({token:'synthetic-session',user:{id:'synthetic-owner'}})]);

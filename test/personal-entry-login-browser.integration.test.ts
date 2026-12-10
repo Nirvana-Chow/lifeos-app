@@ -98,6 +98,35 @@ test('OPT-IN cold editor, schedule and finance retain safe login destinations', 
     }
    }finally{await page.close();await context.clearCookies();}
   });
+  await t.test('the login page distinguishes credential rejection from identity service unavailability',async()=>{
+   const page=await context.newPage(),signIn='/api/platform/auth/sign-in/email',attempts:string[]=[];
+   const cases=[
+    {status:401,json:{code:'INVALID_EMAIL_OR_PASSWORD'},message:'登录未通过，请核对账号和密码。'},
+    {status:503,json:{error:{code:'AUTH_UNAVAILABLE'}},message:'登录服务暂不可用，请稍后重试。'},
+   ];
+   try{
+    await page.route('**/*',route=>{
+     const url=new URL(route.request().url());
+     if(url.origin!==origin)return route.abort();
+     if(!url.pathname.startsWith('/api/platform/auth/'))return route.continue();
+     const reply=cases[attempts.length];
+     attempts.push(url.pathname);
+     if(url.pathname!==signIn||!reply)return route.abort();
+     return route.fulfill({status:reply.status,json:reply.json});
+    });
+    await page.goto(origin+'/login',{waitUntil:'domcontentloaded'});
+    const login=page.getByRole('button',{name:'登录',exact:true});
+    for(const [index,{message}] of cases.entries()){
+     await page.getByLabel('密码',{exact:true}).fill('synthetic-only-password');
+     await page.getByLabel('验证器动态码',{exact:true}).fill('123456');
+     await login.click();
+     await expect(page.getByRole('status')).toHaveText(message);
+     await expect(login).toBeEnabled();
+     await expect(page).toHaveURL(origin+'/login');
+     assert.deepEqual(attempts,cases.slice(0,index+1).map(()=>signIn));
+    }
+   }finally{await page.close();}
+  });
   await t.test('a held sign-in returns to the existing manual recovery without replay',async()=>{
    const page=await context.newPage(),signIn='/api/platform/auth/sign-in/email',attempts:string[]=[];
    let releaseRequest!:()=>void;
