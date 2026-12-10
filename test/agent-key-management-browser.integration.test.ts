@@ -579,7 +579,9 @@ test('OPT-IN API dialogs preserve one-time secrets, expiry, focus, uncertain res
       const writesBeforeRetry=posts.length+patches.length+deletes;
       await holdFirstGrantList(page,'response');
       const retryList=page.getByRole('button',{name:'重新读取',exact:true});
-      await retryList.click();
+      await retryList.press('Enter');
+      const listHeading=page.getByRole('heading',{name:'已签发的密钥',exact:true});
+      await expect(listHeading).toBeFocused();
       await expect.poll(()=>grantReadWaiting(page)).toBe(true);
       await page.clock.runFor(10_001);
       await expect(listAlert).toHaveText('密钥服务暂时无法返回列表。请重试。');
@@ -587,6 +589,7 @@ test('OPT-IN API dialogs preserve one-time secrets, expiry, focus, uncertain res
       assert.equal(posts.length+patches.length+deletes,writesBeforeRetry);
       await releaseGrantList(page);
       await expect(retryList).toBeEnabled();
+      await expect(listHeading).toBeFocused();
       await expect(page.getByText('还没有签发密钥。',{exact:true})).toHaveCount(0);
     }
 
@@ -604,8 +607,9 @@ test('OPT-IN API dialogs preserve one-time secrets, expiry, focus, uncertain res
     await page.getByRole('button',{name:'关闭密钥',exact:true}).click();
     await expect(page.getByText('Synthetic read fallback',{exact:true})).toHaveCount(0);
     failReadback=false;
-    await page.getByRole('button',{name:'重新读取',exact:true}).click();
+    await page.getByRole('button',{name:'重新读取',exact:true}).press('Enter');
     await expect(page.getByText('Synthetic read fallback',{exact:true})).toBeVisible();
+    await expect(page.getByRole('heading',{name:'已签发的密钥',exact:true})).toBeFocused();
     await copySkill.click();
     await expect(skill.getByRole('status')).toHaveText('已复制安装说明。');
     assert.equal(await page.evaluate(()=>(window as unknown as {copied:string}).copied),instructions,'installed instructions are independent of the issued key and grant metadata');
