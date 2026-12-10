@@ -3,7 +3,7 @@ import {useEffect,useMemo,useState,type MouseEvent} from 'react';
 import {Button} from '../ui-review/ui/button';
 import {validateCalendarDate} from '../calendar-candidate/domain';
 import {journalMonthDays,projectJournalPeriod,shiftJournalMonth,type JournalPeriod} from './journal-period';
-import type {JournalHistory,JournalHistoryRow} from './history';
+import type {JournalHistory,JournalListRow} from './history';
 import {projectSimilarDays,type SimilarDayInput} from './similar-days';
 import s from './coverage.module.css';
 
@@ -14,13 +14,13 @@ const weekdays=['一','二','三','四','五','六','日'];
 const snapshotTime=new Intl.DateTimeFormat('sv-SE',{
  timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23',
 });
-function JournalReferences({rows,onOpen,label='日记'}:{rows:JournalHistoryRow[];onOpen:OpenOriginal;label?:string}){
+function JournalReferences({rows,onOpen,label='日记'}:{rows:JournalListRow[];onOpen:OpenOriginal;label?:string}){
  const [limit,setLimit]=useState(20),shown=rows.slice(0,limit);
  return <>
   <p className={s.meta}>显示 {shown.length} / {rows.length} 条{label}</p>
   {rows.length>0&&<ul className={s.records}>{shown.map(row=><li key={row.id}>
    <div className={s.recordHeading}><span className={s.date}>{row.occurredOn??'日期未知'}</span><a href={row.href} onClick={event=>onOpen(event,row.id)}>{row.title}</a><span className={s.meta}>版本 {row.revision}</span></div>
-   <p className={s.excerpt}>{row.text.replace(/\s+/g,' ').slice(0,160)}</p>
+   <p className={s.excerpt}>{row.calendarExcerpt}</p>
    <details><summary>来源引用</summary><p className={s.identifier}>记录 ID：{row.id}<br/>来源 ID：{row.sourceId}<br/>读取版本：{row.revision}</p></details>
   </li>)}</ul>}
   {shown.length<rows.length&&<Button type="button" variant="outline" onClick={()=>setLimit(previous=>previous+20)}>显示更多{label}</Button>}
@@ -91,8 +91,8 @@ function SimilarDayResults({input,date,onOpen,onVerifyTopics}:SimilarDaysProps){
 }
 
 type JournalCoverageProps={
- history:JournalHistory;
- memos:JournalHistory;
+ history:JournalHistory<JournalListRow>;
+ memos:JournalHistory<JournalListRow>;
  similarDays:SimilarDayInput|null;
  onVerifyTopics:VerifyTopics;
  onOpen:OpenOriginal;

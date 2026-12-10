@@ -2,8 +2,8 @@
 import Link from 'next/link';
 import {useCallback,useEffect,useMemo,useRef,useState,type MouseEvent,type ReactNode} from 'react';
 import {Button} from '../ui-review/ui/button';
-import {JournalAccessError,readJournalHistory,readJournalOriginal,rereadJournalTags,verifyJournalAccess,
- type JournalAccess,type JournalBinding,type JournalHistory,type JournalHistoryRow,type JournalOriginal,type JournalReference,type JournalTagGroup} from './history';
+import {JournalAccessError,readJournalList,readJournalOriginal,rereadJournalTags,verifyJournalAccess,
+ type JournalAccess,type JournalBinding,type JournalHistory,type JournalListRow,type JournalOriginal,type JournalReference,type JournalTagGroup} from './history';
 import {JournalCoveragePanel} from './coverage-panel';
 import {JournalGallery} from './gallery';
 import {useOwnerPageVerification} from '../personal-candidate/privacy';
@@ -13,16 +13,11 @@ import {readJournalRoutine} from './routine';
 import {personRecordHref,personRecordId,readLinkedPerson} from '../personal-people/journal-links';
 import s from './history.module.css';
 
-type TimelineRow={record:JournalHistoryRow;source:'diary'|'memos'};
+type ListHistory=JournalHistory<JournalListRow>;
+type TimelineRow={record:JournalListRow;source:'diary'|'memos'};
 type OpenTimelineOriginal=(event:MouseEvent<HTMLAnchorElement>,id:string,requireTopicAccess:boolean)=>void;
-type JournalSnapshot=Awaited<ReturnType<typeof readJournalHistory>>&{memoPreviewsStale?:boolean};
+type JournalSnapshot=Awaited<ReturnType<typeof readJournalList>>&{memoPreviewsStale?:boolean};
 const timelinePageSize=20;
-
-function memoExcerpt(body:string){
- const compact=body.trim().replace(/\s+/g,' ');
- const excerpt=compact.match(/^.{0,160}/u)?.[0]??'';
- return excerpt.length<compact.length?excerpt.trimEnd()+'…':excerpt;
-}
 
 function withRecheckedAccess(snapshot:JournalSnapshot,access:JournalAccess):JournalSnapshot{
  if(!access.canReadTopics)return snapshot.canComposeMemo||snapshot.tagGroups!==null||snapshot.similarDays?.state!=='unauthorized'
@@ -43,7 +38,7 @@ function TimelineList({rows,label,moreLabel,onOpen}:{rows:TimelineRow[];label:st
 }
 
 function JournalTimeline({history,memos,topicsVerified,classificationPending,onOpen}:{
- history:JournalHistory;memos:JournalHistory;topicsVerified:boolean;classificationPending:boolean;onOpen:OpenTimelineOriginal;
+ history:ListHistory;memos:ListHistory;topicsVerified:boolean;classificationPending:boolean;onOpen:OpenTimelineOriginal;
 }){
  const {dated,undated}=useMemo(()=>{
   const records:TimelineRow[]=[
@@ -85,7 +80,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
  const [tagState,setTagState]=useState<'closed'|'checking'|'ready'|'unavailable'>('closed');
  const [tagId,setTagId]=useState('');
  const [tagLimit,setTagLimit]=useState(20);
- const [checkedTags,setCheckedTags]=useState<JournalTagGroup[]>([]);
+ const [checkedTags,setCheckedTags]=useState<JournalTagGroup<JournalListRow>[]>([]);
  const tagCheck=useRef<AbortController|null>(null);
  const [returnPerson,setReturnPerson]=useState<{detail:JournalOriginal;id:string}|null>(null);
  const generation=useRef(0),guard=useRef(onBeforeOpen),originalHeading=useRef<HTMLHeadingElement>(null);guard.current=onBeforeOpen;
@@ -121,7 +116,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
   originalTrigger.current=null;returnFocus.current=null;
   const token=++generation.current;setBusy(true);setError('');setSnapshot(null);setDetail(null);setPeriodDate(null);
   try{
-   let result=await readJournalHistory(fetch,{includeSimilarDays:true});
+   let result=await readJournalList(fetch);
    const id=requestedRecord.current;
    const reference=id?result.history.rows.find(row=>row.id===id):null;
    if(id&&!reference){
@@ -156,7 +151,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
  },[load,recordLink,verified]);
  useEffect(()=>{if(verified===false)hide();else void load();},[verified,hide,load]);
  const historyBinding=snapshot?.binding,loadedHistory=snapshot?.history;
- const applyAccess=useCallback((history:JournalHistory,access:JournalAccess)=>{
+ const applyAccess=useCallback((history:ListHistory,access:JournalAccess)=>{
   setSnapshot(current=>current?.history===history?withRecheckedAccess(current,access):current);
  },[]);
  const verifySimilarDayTopics=useCallback(async(signal:AbortSignal)=>{
@@ -222,10 +217,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
  }
  const history=snapshot?.sources.diary,memos=snapshot?.sources.memos;
  const today=history?.rows.filter(row=>row.occurredOn===history.today)??[];
- const todayHappened=showHappened?today.flatMap(row=>{
-  const happened=readJournalRoutine(row.text)?.happened;
-  return happened?[{row,happened}]:[];
- }):[];
+ const todayHappened=showHappened?today.filter(row=>row.happened):[];
  const recentMemos=memos?.rows.filter(row=>row.occurredOn===null||row.occurredOn<=memos.today)
   .toSorted((a,b)=>(b.occurredOn??'').localeCompare(a.occurredOn??''))??[];
  const activityDay=activityDate(detail?.current.occurredOn);
@@ -235,7 +227,7 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
  const memoListOptions={showMemoExcerpts:verified!==false&&!!snapshot&&snapshot.tagGroups!==null&&!snapshot.memoPreviewsStale};
  const datedList=(rows:typeof today,{topic,showMemoExcerpts=false}:{topic?:JournalReference;showMemoExcerpts?:boolean}={})=>
   <ul className={s.matches}>{rows.map(row=>{
-   const excerpt=showMemoExcerpts?memoExcerpt(row.text):'';
+   const excerpt=showMemoExcerpts?row.memoExcerpt:'';
    return <li key={row.id}>
     <span className={s.date}>{row.occurredOn??'日期未知'}</span><a href={row.href} onClick={event=>void open(event,row.id,!!topic,topic)}>{row.title}</a>
     {excerpt&&<p className={s.memoExcerpt}>{excerpt}</p>}
@@ -316,8 +308,8 @@ export function JournalHistoryPanel({recordLink,onRecordLinkClose,onBeforeOpen,o
    <details className={s.disclosure} open={showHappened} onToggle={event=>setShowHappened(event.currentTarget.open)}><summary>查看日记里写下的发生事项</summary>
     {showHappened&&<>
     <p className={s.meta}>仅显示本人写在当天日记「发生」段落里的内容。</p>
-    {!history?<p className={s.meta}>当天日记暂未核对。</p>:todayHappened.length>0?<ul className={s.titles}>{todayHappened.map(({row,happened})=><li key={row.id}>
-     <a href={row.href} onClick={event=>void open(event,row.id)}>{row.title}</a><p className={s.body}>{happened}</p>
+    {!history?<p className={s.meta}>当天日记暂未核对。</p>:todayHappened.length>0?<ul className={s.titles}>{todayHappened.map(row=><li key={row.id}>
+     <a href={row.href} onClick={event=>void open(event,row.id)}>{row.title}</a><p className={s.body}>{row.happened}</p>
     </li>)}</ul>:<p className={s.meta}>当天日记中暂无已填写的「发生」段落。</p>}
     </>}
    </details>

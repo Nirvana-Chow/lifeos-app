@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {spawn} from 'node:child_process';
 import {cp,mkdir,mkdtemp,symlink,writeFile} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join,resolve} from 'node:path';
 import {chromium,expect,type Browser} from '@playwright/test';import {trackAuthThemeProcess,cleanupAuthThemeFixture,type FixtureProcess} from './helpers/auth-theme-fixture-lifecycle.ts';
-import {journalFixture,journalStatus} from './helpers/journal-history.ts';
+import {journalFixture,journalSnapshotFixture,journalStatus} from './helpers/journal-history.ts';
 import {checkNativeBrowserSessions} from './helpers/session-duration-native-browser.ts';
 test('OPT-IN real login page and mounted expiry guard preserve device choice, keyboard use, drafts and return path',{skip:process.env.RUN_SESSION_DURATION_BROWSER_TESTS==='1'?false:'Requires isolated Next and native Chrome',timeout:180000},async t=>{
  const source=resolve(import.meta.dirname,'..'),root=await mkdtemp(join(tmpdir(),'lifeos-auth-theme-session-'));let server:FixtureProcess|undefined,browser:Browser|undefined;
@@ -227,7 +227,7 @@ test('OPT-IN real login page and mounted expiry guard preserve device choice, ke
    try{
     await context.route(origin+'/api/platform/**',route=>{
      const request=route.request();
-     const path=new URL(request.url()).pathname;
+     const {pathname:path,search}=new URL(request.url());
      if(request.method()!=='GET')commands.push(request.method()+' '+path);
      if(path==='/api/platform/auth/sign-out'&&request.method()==='POST'){
       return route.fulfill({headers:{'set-cookie':'fixture-ready=; Path=/; Max-Age=0'},json:{success:true}});
@@ -247,7 +247,7 @@ test('OPT-IN real login page and mounted expiry guard preserve device choice, ke
      const data:Record<string,unknown>={
       '/api/platform/status':verifiedOwner,
       '/api/platform/personal/status':{...verifiedOwner,writable:true},
-      '/api/platform/personal/journal/snapshot':{scope:'full-current-snapshot',items:[record],total:1,truncated:false,observedAt:'2026-11-12T16:00:00.000Z'},
+      '/api/platform/personal/journal/snapshot':journalSnapshotFixture(search,[record],'2026-11-12T16:00:00.000Z',verifiedOwner),
       '/api/platform/personal/overview':{items:[]},
      };
      return route.fulfill({json:data[path]??{}});

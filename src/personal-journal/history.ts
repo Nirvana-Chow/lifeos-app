@@ -1,17 +1,24 @@
 import {memoTopicNames} from './memo-topics.ts';
 import type {PublicEntry} from '../platform/contracts.ts';
-import {validateId} from '../platform/domain.ts';
-import {normalizePersonalFields} from '../personal-candidate/business.ts';
+import {object,validateId,validateInbox,validateRevision} from '../platform/domain.ts';
+import {normalizePersonalFields,validatePersonalRelations} from '../personal-candidate/business.ts';
 import {ownerRecord,recordFields,type RecordFields} from '../personal-candidate/record-model.ts';
+import {readJournalRoutine} from './routine.ts';
 import type {SimilarDayInput,SimilarDayRecord} from './similar-days.ts';
 
 export type JournalBinding={ownerId:string;spaceId:string};
 export type JournalReference={id:string;sourceId:string;revision:number};
 export type JournalHistoryRow=RecordFields&JournalReference&{href:string};
-export type JournalTagGroup=JournalReference&{title:string;rows:JournalHistoryRow[]};
-export type JournalHistory=ReturnType<typeof projectJournalHistory>;
+export type JournalListRow=Pick<JournalHistoryRow,'id'|'sourceId'|'revision'|'href'|'title'|'occurredOn'>&{
+ topics:JournalReference[];memoExcerpt:string;calendarExcerpt:string;happened:string|null;
+};
+type JournalRow=JournalHistoryRow|JournalListRow;
+export type JournalTagGroup<Row extends JournalRow=JournalHistoryRow>=JournalReference&{title:string;rows:Row[]};
+export type JournalHistory<Row extends JournalRow=JournalHistoryRow>=ReturnType<typeof historyOf<Row>>;
 type Fetcher=(input:RequestInfo|URL,init?:RequestInit)=>Promise<Response>;
 const base='/api/platform/personal/';
+export const journalListQuery='?view=records';
+const listScope='journal-records-list-v1';
 const invalid=():never=>{throw Error('日记读取未能完整核对，请重新读取。');};
 const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const bindingKey=(binding:JournalBinding)=>JSON.stringify([binding.ownerId,binding.spaceId]);
@@ -30,14 +37,42 @@ export function beijingJournalDate(observedAt:string):string {
  return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);
 }
 export function journalRecordHref(id:string):string{return '/personal/journal?record='+validateId(id);}
+const journalOrder=(a:PublicEntry,b:PublicEntry)=>b.updatedAt.localeCompare(a.updatedAt)||b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id);
 export function projectJournalHistory(entries:PublicEntry[],observedAt:string){
- const rows:JournalHistoryRow[]=entries.toSorted((a,b)=>b.updatedAt.localeCompare(a.updatedAt)||b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id)).map(entry=>({id:entry.id,sourceId:entry.source.id,revision:entry.revision,...recordFields(entry,'journal'),href:journalRecordHref(entry.id)}));
+ const rows:JournalHistoryRow[]=entries.toSorted(journalOrder).map(entry=>({id:entry.id,sourceId:entry.source.id,revision:entry.revision,...recordFields(entry,'journal'),href:journalRecordHref(entry.id)}));
  return historyOf(rows,observedAt);
 }
-function historyOf(rows:JournalHistoryRow[],observedAt:string){
+function historyOf<Row extends JournalRow>(rows:Row[],observedAt:string){
  const today=beijingJournalDate(observedAt);
  const dates=rows.map(row=>row.occurredOn).filter((date):date is string=>date!==null).sort();
  return {today,observedAt,rows,matches:rows.filter(row=>row.occurredOn!==null&&row.occurredOn.slice(0,4)<today.slice(0,4)&&row.occurredOn.slice(5)===today.slice(5)).sort((a,b)=>b.occurredOn!.localeCompare(a.occurredOn!)||b.id.localeCompare(a.id)),coverage:{count:rows.length,dated:dates.length,undated:rows.length-dates.length,from:dates[0]??null,to:dates.at(-1)??null,historicalCompleteness:'unknown' as const}};
+}
+/** Project only what Records renders. The existing service and source checks run before projection. */
+export function projectJournalListSnapshot(entries:PublicEntry[],binding:JournalBinding,observedAt:string){
+ const today=beijingJournalDate(observedAt);
+ const items=entries.toSorted(journalOrder).map(entry=>{
+  const {id,source:{id:sourceId},revision}=ownerRecord(entry,'journal',binding.spaceId);
+  const {title,text,occurredOn,personal}=recordFields(entry,'journal');
+  const compact=text.replace(/\s+/g,' '),trimmed=compact.trim();
+  const excerpt=trimmed.match(/^.{0,160}/u)?.[0]??'';
+  return {id,sourceId,revision,title,occurredOn,topics:personal?.type==='journal'?personal.links.topics:[],
+   memoExcerpt:excerpt.length<trimmed.length?excerpt.trimEnd()+'…':excerpt,
+   calendarExcerpt:compact.slice(0,160),
+   happened:occurredOn===today?readJournalRoutine(text)?.happened||null:null};
+ });
+ return {scope:listScope,ownerId:binding.ownerId,spaceId:binding.spaceId,items,total:items.length,truncated:false,observedAt};
+}
+function readJournalListRow(value:unknown,today:string):JournalListRow{
+ const row=object(value,['id','sourceId','revision','title','occurredOn','topics','memoExcerpt','calendarExcerpt','happened']);
+ const {memoExcerpt,calendarExcerpt,happened}=row;
+ if((row.occurredOn!==null&&typeof row.occurredOn!=='string')||!Array.isArray(row.topics)||
+    typeof memoExcerpt!=='string'||memoExcerpt.length>321||typeof calendarExcerpt!=='string'||calendarExcerpt.length>160||
+    happened!==null&&(row.occurredOn!==today||typeof happened!=='string'||!happened||happened.length>16384))return invalid();
+ const {title,occurredOn}=validateInbox({title:row.title,occurredOn:row.occurredOn,disposition:'reference'});
+ const {topics}=validatePersonalRelations({topics:row.topics});
+ const id=validateId(row.id);
+ return {id,sourceId:validateId(row.sourceId),revision:validateRevision(row.revision),title,occurredOn,topics,
+  memoExcerpt,calendarExcerpt,happened,href:journalRecordHref(id)};
 }
 async function read(fetcher:Fetcher,path:string,signal?:AbortSignal):Promise<Record<string,unknown>> {
  const response=await fetcher(base+path,{credentials:'same-origin',cache:'no-store',signal});
@@ -69,7 +104,7 @@ async function readJournalTopicSnapshot(fetcher:Fetcher,spaceId:string,signal?:A
  return checked;
 }
 const topicMatches=(topic:PublicEntry|undefined,pin:JournalReference)=>topic?.id===pin.id&&topic.source.id===pin.sourceId&&topic.revision===pin.revision;
-export async function rereadJournalTags(fetcher:Fetcher,expected:JournalBinding,groups:JournalTagGroup[],signal?:AbortSignal,onAccess?:JournalAccessObserver){
+export async function rereadJournalTags<Row extends JournalRow>(fetcher:Fetcher,expected:JournalBinding,groups:JournalTagGroup<Row>[],signal?:AbortSignal,onAccess?:JournalAccessObserver){
  async function canReadTopics(){
   const access=await verifyJournalAccess(fetcher,expected,signal);
   onAccess?.(access);
@@ -82,12 +117,12 @@ export async function rereadJournalTags(fetcher:Fetcher,expected:JournalBinding,
  const topics=new Map(latest.map(topic=>[topic.id,topic]));
  return groups.filter(group=>topicMatches(topics.get(group.id),group));
 }
-const pins=(row:JournalHistoryRow)=>row.personal?.type==='journal'?row.personal.links.topics:[];
+const pins=(row:JournalRow)=>'topics'in row?row.topics:row.personal?.type==='journal'?row.personal.links.topics:[];
 const memoNames=new Set<string>(memoTopicNames);
-function recordSources(history:JournalHistory,topics:PublicEntry[],collectSimilarDays:boolean){
+function recordSources<Row extends JournalRow>(history:JournalHistory<Row>,topics:PublicEntry[],collectSimilarDays:boolean){
  const byId=new Map(topics.map(topic=>[topic.id,topic]));
- const tags=new Map<string,JournalTagGroup>();
- const diary:JournalHistoryRow[]=[],memos:JournalHistoryRow[]=[],unclassified:JournalHistoryRow[]=[];
+ const tags=new Map<string,JournalTagGroup<Row>>();
+ const diary:Row[]=[],memos:Row[]=[],unclassified:Row[]=[];
  const matchRecords:SimilarDayRecord[]=[];
  const uncheckedDates=new Set<string>();
  for(const row of history.rows){
@@ -117,12 +152,18 @@ function recordSources(history:JournalHistory,topics:PublicEntry[],collectSimila
  return {sources:{diary:historyOf(diary,history.observedAt),memos:historyOf(memos,history.observedAt),unclassified},matchRecords,uncheckedDates,
   tags:[...tags.values()].sort((a,b)=>a.title.localeCompare(b.title,'zh')||a.id.localeCompare(b.id))};
 }
-export async function readJournalHistory(fetcher:Fetcher=fetch,{includeRecordedTimes=false,includeSimilarDays=false}={}){
- const {binding:before,canReadTopics,writable:wasWritable}=await journalAccess(fetcher),snapshot=await read(fetcher,'journal/snapshot');
- if(snapshot.scope!=='full-current-snapshot'||snapshot.truncated!==false||!Array.isArray(snapshot.items)||snapshot.total!==snapshot.items.length||snapshot.items.length>10000||typeof snapshot.observedAt!=='string')return invalid();
- const entries=snapshot.items.map(entry=>ownerRecord(entry,'journal',before.spaceId));
- if(new Set(entries.map(entry=>entry.id)).size!==entries.length)return invalid();
- const history=projectJournalHistory(entries,snapshot.observedAt);
+function checkSnapshot(snapshot:Record<string,unknown>,scope:string){
+ const {items,observedAt}=snapshot;
+ if(snapshot.scope!==scope||snapshot.truncated!==false||!Array.isArray(items)||snapshot.total!==items.length||
+    items.length>10000||typeof observedAt!=='string')return invalid();
+ return {items,observedAt};
+}
+async function readVerifiedHistory<Row extends JournalRow>(
+ fetcher:Fetcher,readHistory:(binding:JournalBinding)=>Promise<JournalHistory<Row>>,includeSimilarDays:boolean,
+){
+ const {binding:before,canReadTopics,writable:wasWritable}=await journalAccess(fetcher);
+ const history=await readHistory(before);
+ if(new Set(history.rows.map(row=>row.id)).size!==history.rows.length)return invalid();
  let topics:PublicEntry[]|null=[];
  if(canReadTopics&&history.rows.some(row=>pins(row).length)){
   topics=null;
@@ -139,9 +180,26 @@ export async function readJournalHistory(fetcher:Fetcher=fetch,{includeRecordedT
   else if(topics===null)similarDays={state:'unknown'};
   else similarDays={state:'ready',asOf:history.today,records:matchRecords,uncheckedDates};
  }
- return {binding:after,canComposeMemo:wasWritable&&writable&&mayMatch,history,sources,similarDays,tagGroups:mayMatch&&topics!==null?tags:null,
-  ...(includeRecordedTimes&&{recordedAtById:new Map(entries.map(entry=>[entry.id,entry.createdAt]))}),
- };
+ return {binding:after,canComposeMemo:wasWritable&&writable&&mayMatch,history,sources,similarDays,tagGroups:mayMatch&&topics!==null?tags:null};
+}
+export async function readJournalHistory(fetcher:Fetcher=fetch,{includeRecordedTimes=false,includeSimilarDays=false}={}){
+ const recordedAtById=new Map<string,string>();
+ const result=await readVerifiedHistory(fetcher,async before=>{
+  const {items,observedAt}=checkSnapshot(await read(fetcher,'journal/snapshot'),'full-current-snapshot');
+  const entries=items.map(entry=>ownerRecord(entry,'journal',before.spaceId));
+  if(includeRecordedTimes)for(const entry of entries)recordedAtById.set(entry.id,entry.createdAt);
+  return projectJournalHistory(entries,observedAt);
+ },includeSimilarDays);
+ return {...result,...(includeRecordedTimes&&{recordedAtById})};
+}
+export function readJournalList(fetcher:Fetcher=fetch){
+ return readVerifiedHistory(fetcher,async before=>{
+  const snapshot=await read(fetcher,'journal/snapshot'+journalListQuery);
+  const {items,observedAt}=checkSnapshot(snapshot,listScope);
+  if(snapshot.ownerId!==before.ownerId||snapshot.spaceId!==before.spaceId)return invalid();
+  const today=beijingJournalDate(observedAt);
+  return historyOf(items.map(item=>readJournalListRow(item,today)),observedAt);
+ },true);
 }
 export type JournalOriginal={entry:PublicEntry;current:RecordFields;original:RecordFields;history:PublicEntry[];historyTruncated:boolean;topicAccessVerified:boolean};
 export async function readJournalOriginal(fetcher:Fetcher,id:string,expected:JournalBinding,reference?:JournalReference,

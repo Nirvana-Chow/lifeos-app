@@ -5,7 +5,7 @@ import {cp,mkdir,mkdtemp,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {chromium,expect,type Browser,type BrowserServer} from '@playwright/test';
-import {journalFixture,journalStatus,journalWithTopic,topicFixture} from './helpers/journal-history.ts';
+import {journalFixture,journalSnapshotFixture,journalStatus,journalWithTopic,topicFixture} from './helpers/journal-history.ts';
 import {cleanupAuthThemeFixture,trackAuthThemeProcess,type FixtureProcess} from './helpers/auth-theme-fixture-lifecycle.ts';
 
 test('OPT-IN journal history route preserves original links, closed semantics, privacy and mobile keyboard access',{
@@ -66,7 +66,7 @@ test('OPT-IN journal history route preserves original links, closed semantics, p
     ...(galleryFixtures?[undatedDiary,...(removedMonth?[]:[sameDay]),...moreDiaries]:[])];
    const values:Record<string,unknown>={
     '/api/platform/personal/status':{...journalStatus,allowedTypes:topicsAllowed?['journal','topic']:['journal'],writable:false},
-    '/api/platform/personal/journal/snapshot':{scope:'full-current-snapshot',items,total:items.length,truncated:false,observedAt:'2026-11-12T16:00:00.000Z'},
+    '/api/platform/personal/journal/snapshot':journalSnapshotFixture(url.search,items,'2026-11-12T16:00:00.000Z'),
     '/api/platform/personal/topic/snapshot':{scope:'full-current-snapshot',items:[topic],total:1,truncated:false},
     '/api/platform/personal/overview':{items:[]},
     ['/api/platform/personal/journal/'+current.id]:{entry:current},
