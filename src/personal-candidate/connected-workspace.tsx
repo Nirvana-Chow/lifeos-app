@@ -51,7 +51,7 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
   commandStorage.current=!!storage;
   const host=new PersonalWorkspaceController({taskWorkspace:true,fetcher:(url,init)=>fetch(url,init),origin:window.location.origin,storage,today:()=>new Date().toLocaleDateString('sv-SE'),key:()=>crypto.randomUUID()});controller.current=host;
   const update=()=>{const value=host.getSnapshot();cellDrafts.verify(value.state.status==='ready'?host.getEditorBinding():null);setSnapshot(storage?value:{...value,access:{...value.access,writable:false},mutationError:'浏览器无法保留待确认请求，当前仅可读取。'});};const stop=host.subscribe(update);update();void host.refresh(initialTaskId);
-  const visibility=()=>{if(document.visibilityState==='hidden'){cellDrafts.conceal();flushSync(()=>host.suspendForBackground());}else void host.refresh(initialTaskId);};document.addEventListener('visibilitychange',visibility);
+  const visibility=()=>{if(document.visibilityState==='hidden'){cellDrafts.conceal();flushSync(()=>host.suspendForBackground());}else host.refreshPageRead(initialTaskId);};document.addEventListener('visibilitychange',visibility);
   const restored=()=>void host.refresh(initialTaskId);window.addEventListener('lifeos-owner-session-restored',restored);
   const warn=(event:BeforeUnloadEvent)=>{cellDrafts.captureCurrent();const value=host.getSnapshot();if(cellDrafts.hasDraft()||value.saving||value.uncertain){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',warn);
   return()=>{stop();host.suspend();cellDrafts.clear();controller.current=null;commandStorage.current=false;document.removeEventListener('visibilitychange',visibility);window.removeEventListener('beforeunload',warn);window.removeEventListener('lifeos-owner-session-restored',restored);};
@@ -81,7 +81,7 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
  const navigate=(url:string)=>{if(beforeNavigate())window.location.assign(url);};
  useEffect(()=>{if(snapshot.state.status==='forbidden')recheckOwner?.();},[snapshot.state.status,recheckOwner]);
  const login=()=>{if(recheckOwner)recheckOwner();else if(batchBinding&&!verifiedBinding)window.location.assign('/login');else navigate('/login');};
- const refresh=()=>{if(batchBinding&&!verifiedBinding||beforeNavigate()){setDismissedTaskId(null);void controller.current?.refresh(initialTaskId);}};
+ const refresh=()=>{if(batchBinding&&!verifiedBinding||beforeNavigate()){setDismissedTaskId(null);controller.current?.refreshPageRead(initialTaskId);}};
  const open=(next:TaskTarget,trigger?:HTMLElement,singleCreate=false,initialFields?:PersonalEditorFields,onSaved?:()=>void)=>{
   const host=controller.current,binding=host?.getEditorBinding();
   if(!binding || next.mode==='create' && (snapshot.access.writable!==true ||

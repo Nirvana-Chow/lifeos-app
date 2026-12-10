@@ -67,6 +67,11 @@ export class PersonalWorkspaceController{
   let onAbort!:()=>void;const cancelled=new Promise<never>((_,reject)=>{onAbort=()=>reject(signal.reason);signal.addEventListener('abort',onAbort,{once:true});});
   try{return await Promise.race([read(),cancelled]);}finally{signal.removeEventListener('abort',onAbort);}
  }
+ refreshPageRead(linkedTaskId?:string){
+  // Retry and foreground resume can arrive while the same page read is loading.
+  if(this.value.state.status==='loading'&&this.refreshRead&&!this.refreshRead.signal.aborted&&this.linkedTaskId===linkedTaskId)return;
+  void this.refresh(linkedTaskId);
+ }
  async refresh(linkedTaskId?:string){
   if(this.value.saving)return;
   this.linkedTaskId=linkedTaskId;
