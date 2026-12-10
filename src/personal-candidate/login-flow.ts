@@ -25,7 +25,13 @@ export async function submitLogin(input:LoginAttempt,request:LoginFetch):Promise
  async function authenticate():Promise<LoginResult>{
   if(!challenge){
    const response=await post('/api/platform/auth/sign-in/email',{email:input.email,password:input.password,rememberMe:!!input.sessionDuration,...(input.sessionDuration?{sessionDuration:input.sessionDuration}:{})});
-   if(!response.ok)return{kind:'error',challenge:false,message:response.status===429?'尝试过于频繁，请稍后再试。':'登录未通过，请核对账号和密码。'};
+   if(!response.ok){
+    const status=response.status;
+    const message=status===401?'登录未通过，请核对账号和密码。':
+     status===429?'尝试过于频繁，请稍后再试。':
+     status>=500?'登录服务暂不可用，请稍后重试。':'本次登录未完成，请稍后重试。';
+    return{kind:'error',challenge:false,message};
+   }
    const destination=passwordLoginDestination(await response.json(),input.personal);
    signal.throwIfAborted();
    if(destination!=='challenge')return{kind:'redirect',location:resumeDestination(destination)};
