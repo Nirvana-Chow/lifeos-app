@@ -16,7 +16,7 @@ function page(path:string,authenticated=true,backendAvailable=true){
   if(name.endsWith('/key-management-config'))return {keyManagementFlag};
   if(name.endsWith('/private-navigation'))return {readWorkspacePage,readWorkspaceLocation};
   if(name.endsWith('/session-duration/client'))return {personalLoginHref};
-  if(name.endsWith('/session-duration/guard'))return {OwnerPageReadUnavailable:()=>React.createElement('div',{'data-owner-unavailable':'true'})};
+  if(name.endsWith('/session-duration/owner-page-read-unavailable'))return {OwnerPageReadUnavailable:()=>React.createElement('div',{'data-owner-unavailable':'true'})};
   if(name==='next/headers')return {headers:async()=>new Headers()};
   if(name==='next/navigation')return {redirect:(url:string)=>{throw Error('REDIRECT '+url);}};
   if(name.endsWith('/runtime'))return {readPlatformPasswordCapability:async()=>false,readPlatformPagePrincipal:async()=>{if(!backendAvailable)throw Error('synthetic owner read failure');return authenticated?{ownerId:'synthetic-owner'}:null;}};

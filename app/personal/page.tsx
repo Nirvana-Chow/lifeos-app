@@ -1,4 +1,4 @@
-import {OwnerPageReadUnavailable} from '../../src/session-duration/guard';
+import {OwnerPageReadUnavailable} from '../../src/session-duration/owner-page-read-unavailable';
 import {personalLoginHref} from '../../src/session-duration/client';
 import {keyManagementFlag} from '../../src/agent-api/key-management-config';
 import{headers}from'next/headers';import{redirect}from'next/navigation';

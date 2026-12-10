@@ -13,13 +13,6 @@ type CheckReason='foreground'|'requested'|'manual'|'after-login'|'poll';
 const DeviceSessionActive=createContext(true);
 export function useDeviceSessionActive(){return useContext(DeviceSessionActive);}
 
-export function OwnerPageReadUnavailable(){
- return <main data-lifeos-surface="auth" className={s.lock}><section>
-  <h1>私人页面暂时无法打开</h1>
-  <button type="button" onClick={()=>location.reload()}>重新加载页面</button>
- </section></main>;
-}
-
 /** Keep the owner-bound page mounted and concealed until the server confirms access. */
 export function DeviceSessionGuard({children,capability,mountedOwnerId}:{children:ReactNode;capability:LoginCapability;mountedOwnerId?:string}){
  const [phase,setPhase]=useState<Phase>('checking');
