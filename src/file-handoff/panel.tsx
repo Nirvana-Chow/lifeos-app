@@ -8,12 +8,13 @@ import {readWebsiteFile,verifiedFileBytes,websiteAckReceipt} from './web-client'
 import styles from './panel.module.css';
 const pendingSchema=z.strictObject({input:ackFileSchema,key:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/)});
 type Pending=z.infer<typeof pendingSchema>;
+type FileNotice=string|{downloadFailedFor:string};
 export function FileHandoffPanel({initialId=''}:{initialId?:string}){
- const[id,setId]=useState(initialId),[entry,setEntry]=useState<FileEntry|null>(null),[message,setMessage]=useState(''),[fieldError,setFieldError]=useState(''),[phase,setPhase]=useState<'idle'|'busy'|'unknown'>('idle');
+ const[id,setId]=useState(initialId),[entry,setEntry]=useState<FileEntry|null>(null),[message,setMessage]=useState<FileNotice>(''),[fieldError,setFieldError]=useState(''),[phase,setPhase]=useState<'idle'|'busy'|'unknown'>('idle');
  const pending=useRef<Pending|null>(null),storageKey=useRef(''),generation=useRef(0),active=useRef(true),cancel=useRef<AbortController|null>(null);
  const latestId=useRef(id),latestPhase=useRef(phase);latestId.current=id;latestPhase.current=phase;
  useSupportDeparture(false,phase==='busy'||phase==='unknown');
- const load=useCallback(async(fileId:string)=>{
+ const load=useCallback(async(fileId:string,preserveDownloadFailure=false)=>{
   const epoch=++generation.current;setEntry(null);
   try{
    const response=await fetch('/api/platform/personal/status',{credentials:'same-origin',cache:'no-store',redirect:'error'}),status=await response.json();
@@ -22,13 +23,22 @@ export function FileHandoffPanel({initialId=''}:{initialId?:string}){
    storageKey.current='lifeos:file-ack:'+JSON.stringify([status.ownerId,status.spaceId,fileId]);
    const raw=sessionStorage.getItem(storageKey.current);pending.current=raw?pendingSchema.parse(JSON.parse(raw)):null;
    if(pending.current?.input.id!==undefined&&pending.current.input.id!==fileId)throw Error();
-   setEntry(current);setPhase(pending.current?'unknown':'idle');setMessage(pending.current?'上次下载确认结果未核对，请恢复原确认。':current.state==='pending'?'原件尚未确认。请在首次交接的工具中保留原参数和命令编号核对，不要另建文件。':'已读取保存的原件与校验信息。');
+   setEntry(current);
+   if(pending.current){
+    setPhase('unknown');setMessage('上次下载确认结果未核对，请恢复原确认。');
+   }else{
+    setPhase('idle');
+    setMessage(previous=>{
+     if(preserveDownloadFailure&&typeof previous!=='string'&&previous.downloadFailedFor===fileId)return previous;
+     return current.state==='pending'?'原件尚未确认。请在首次交接的工具中保留原参数和命令编号核对，不要另建文件。':'已读取保存的原件与校验信息。';
+    });
+   }
   }catch{if(epoch===generation.current){setEntry(null);setMessage('文件暂不可读取。请核对本人登录、文件权限与原文件编号。');}}
  },[]);
  useEffect(()=>{
   active.current=true;if(initialId)void load(initialId);
   const hide=()=>{active.current=false;generation.current++;cancel.current?.abort();setEntry(null);setPhase(pending.current?'unknown':'idle');};
-  const show=()=>{const wasActive=active.current;active.current=true;if(wasActive&&latestPhase.current==='busy')return;const current=latestId.current;if(fileIdSchema.safeParse(current).success)void load(current);};
+  const show=()=>{const wasActive=active.current;active.current=true;if(wasActive&&latestPhase.current==='busy')return;const current=latestId.current;if(fileIdSchema.safeParse(current).success)void load(current,true);};
   const visible=()=>document.visibilityState==='hidden'?hide():show();
   window.addEventListener('pagehide',hide);window.addEventListener('pageshow',show);window.addEventListener('focus',show);document.addEventListener('visibilitychange',visible);
   return()=>{hide();window.removeEventListener('pagehide',hide);window.removeEventListener('pageshow',show);window.removeEventListener('focus',show);document.removeEventListener('visibilitychange',visible);};
@@ -54,13 +64,13 @@ export function FileHandoffPanel({initialId=''}:{initialId?:string}){
    const url=URL.createObjectURL(new Blob([bytes],{type:entry.mimeType})),link=document.createElement('a');link.href=url;link.download=entry.name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
    const command={input:{id:entry.id,expectedRevision:current.revision,sha256:entry.sha256!,bytes:bytes.length},key:crypto.randomUUID()};
    sessionStorage.setItem(storageKey.current,JSON.stringify(command));await confirmOriginal(command);
-  }catch{if(active.current){setPhase(pending.current?'unknown':'idle');setMessage(pending.current?'确认结果未核对，请恢复原确认。':'下载或校验未完成，未记录确认；原件保留。');}}
+  }catch{if(active.current){setPhase(pending.current?'unknown':'idle');setMessage(pending.current?'确认结果未核对，请恢复原确认。':{downloadFailedFor:entry.id});}}
   finally{cancel.current=null;}
  }
  return <section className={styles.page} aria-label="文件交接" aria-busy={phase==='busy'}>
   <h1>文件交接</h1><p>读取明确保存到 LifeOS 的原件；网页与 Codex 各自下载、校验并确认。</p>
   <form onSubmit={submit} className={styles.form}><label htmlFor="file-handoff-id">文件编号<Input id="file-handoff-id" value={id} disabled={phase!=='idle'} onChange={event=>setId(event.target.value)} aria-invalid={!!fieldError} aria-describedby="file-handoff-error"/></label><Button type="submit" disabled={phase!=='idle'}>读取文件</Button><p id="file-handoff-error" role="alert">{fieldError}</p></form>
-  <p role="status" aria-live="polite">{message}</p>
+  <p role="status" aria-live="polite">{typeof message==='string'?message:'下载或校验未完成，未记录确认；原件保留。'}</p>
   {entry&&<article className={styles.card}><div className={styles.heading}><h2>{entry.name}</h2><Badge variant="secondary">{entry.state==='ready'?'原件已接收':'结果未确认'}</Badge></div>
    <dl><div><dt>关联工单</dt><dd><a href={'/personal?page=requirements&requirement='+encodeURIComponent(entry.target.id)}>{entry.target.id}</a></dd></div><div><dt>文件大小</dt><dd>{entry.bytes===null?'尚未确认':entry.bytes+' 字节'}</dd></div><div><dt>SHA-256</dt><dd><code>{entry.sha256??'尚未确认'}</code></dd></div><div><dt>保留</dt><dd>{entry.retention.kind==='temporary'?'临时保留至 '+new Date(entry.retention.retainUntil).toLocaleString('zh-CN'):'保留原件'}</dd></div></dl>
    <p>网页：{entry.acknowledgments.website?'已确认校验':'待独立校验'} · Codex：{entry.acknowledgments.codex?'已确认校验':'待独立校验'}</p>
