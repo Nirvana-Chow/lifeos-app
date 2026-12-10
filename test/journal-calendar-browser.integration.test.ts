@@ -6,7 +6,7 @@ import {cp,mkdir,mkdtemp,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {chromium,expect} from '@playwright/test';
-import {journalFixture,journalStatus,journalWithTopic,topicFixture} from './helpers/journal-history.ts';
+import {journalFixture,journalSnapshotFixture,journalStatus,journalWithTopic,topicFixture} from './helpers/journal-history.ts';
 
 test('OPT-IN canonical journal calendar filters verified periods, preserves drafts and clears stale private reads',{
  skip:process.env.RUN_JOURNAL_CALENDAR_BROWSER!=='1'&&'Requires the allocated isolated synthetic Next/Chromium slot',timeout:240_000,
@@ -42,7 +42,7 @@ test('OPT-IN canonical journal calendar filters verified periods, preserves draf
    const request=route.request(),url=new URL(request.url());if(url.origin!==origin){external.push(url.origin);return route.abort();}
    if(!url.pathname.startsWith('/api/'))return route.continue();if(request.method()==='GET')apiReads.push(url.pathname);else writes.push(request.method());
    if(!authorized)return route.fulfill({status:401,json:{error:{message:'Synthetic session ended'}}});
-   const snapshot={scope:'full-current-snapshot',items,total:items.length,truncated:false,observedAt:'2026-11-12T16:00:00.000Z'};
+   const snapshot=journalSnapshotFixture(url.search,items,'2026-11-12T16:00:00.000Z');
    const access={...journalStatus,writable:true,allowedTypes:topicsAllowed?['journal','topic']:['journal'],...wrongScope?{spaceId:'another-synthetic-space'}:{}};
    if(url.pathname==='/api/platform/personal/status'&&holdTopicCheck){
     holdTopicCheck=false;

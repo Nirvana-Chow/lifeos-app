@@ -1,6 +1,8 @@
 import {validateCalendarDate} from '../calendar-candidate/domain.ts';
 import {calendarDayNumber,shiftCalendarDate} from '../calendar-candidate/personal-projection.ts';
-import type {JournalHistory,JournalHistoryRow} from './history.ts';
+import type {JournalHistoryRow} from './history.ts';
+
+type DatedRecord=Pick<JournalHistoryRow,'id'|'occurredOn'>;
 
 export type JournalPeriod='day'|'week'|'month'|'quarter'|'year';
 export type JournalPeriodRange={from:string;to:string};
@@ -28,7 +30,7 @@ export function shiftJournalMonth(date:string,delta:number):string|null {
  const year=Math.floor(index/12)+1,month=index%12+1;
  return civil(year,month,Math.min(Number(date.slice(8)),daysInMonth(year,month)));
 }
-export function journalMonthDays(date:string,rows:readonly JournalHistoryRow[]){
+export function journalMonthDays(date:string,rows:readonly DatedRecord[]){
  const range=journalPeriodRange(date,'month'),offset=weekday(range.from),days=Number(range.to.slice(8)),counts=new Map<string,number>();
  for(const row of rows)if(row.occurredOn!==null)counts.set(row.occurredOn,(counts.get(row.occurredOn)??0)+1);
  return{month:date.slice(0,7),cells:Array.from({length:Math.ceil((offset+days)/7)*7},(_,index)=>{
@@ -36,7 +38,7 @@ export function journalMonthDays(date:string,rows:readonly JournalHistoryRow[]){
   const value=range.from.slice(0,8)+String(day).padStart(2,'0');return{date:value,count:counts.get(value)??0};
  })};
 }
-export function projectJournalPeriod(history:JournalHistory,date:string,period:JournalPeriod){
+export function projectJournalPeriod<Row extends DatedRecord>(history:{today:string;rows:Row[]},date:string,period:JournalPeriod){
  const range=journalPeriodRange(date,period),rows=history.rows.filter(row=>row.occurredOn!==null&&row.occurredOn>=range.from&&row.occurredOn<=range.to&&row.occurredOn<=history.today).toSorted((a,b)=>b.occurredOn!.localeCompare(a.occurredOn!)||b.id.localeCompare(a.id));
  return{range,rows,recordedDays:new Set(rows.map(row=>row.occurredOn)).size,undated:history.rows.filter(row=>row.occurredOn===null)};
 }

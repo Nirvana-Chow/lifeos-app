@@ -5,7 +5,7 @@ import { Button } from '../ui-review/ui/button';
 import cards from '../personal-media/gallery.module.css';
 import panel from './history.module.css';
 import styles from './gallery.module.css';
-import type { JournalHistory } from './history';
+import type { JournalHistory, JournalListRow } from './history';
 
 const pageSize = 24;
 const allMonths = { month: '', limit: pageSize };
@@ -15,7 +15,7 @@ function monthOf(date: string | null) {
 }
 
 export function JournalGallery({ history, scope, onOpen }: {
-  history?: JournalHistory;
+  history?: JournalHistory<JournalListRow>;
   scope: string | null;
   onOpen: (event: MouseEvent<HTMLAnchorElement>, id: string) => void;
 }) {

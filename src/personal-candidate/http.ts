@@ -1,5 +1,6 @@
 import {PlatformError,validateId} from '../platform/domain.ts';
 import {assertLocalRequest,readJSONBody} from '../platform/request-boundary.ts';
+import {journalListQuery,projectJournalListSnapshot} from '../personal-journal/history.ts';
 import {personalEntryType} from './service.ts';
 import type {PersonalService,PersonalGuard} from './service.ts';
 import type {PersonalType} from './config.ts';
@@ -16,7 +17,19 @@ export async function handlePersonalRequest(request:Request,owner:string,baseURL
  await guard();const type=match[1];
  const extraGate=type==='article'?service.config.articleEnabled:type==='media'?service.config.mediaEnabled:type==='career'?service.config.careerEnabled:type==='portfolio'?service.config.portfolioEnabled:type==='cooking'?service.config.cookingEnabled:undefined;
  if(['media','career','portfolio','cooking','article'].includes(type)&&extraGate!==true)throw new PlatformError(404,'PERSONAL_MODULE_UNAVAILABLE','此本人记录模块尚未开放。');
- if(match[2]==='snapshot'&&!['overview','search','export'].includes(type)){if(request.method!=='GET'||url.search||match[3])throw new PlatformError(400,'INVALID_QUERY','完整快照仅可读取。');const items=(await service.currentSnapshot(owner)).filter(entry=>personalEntryType(entry,service.config.spaceId)===type);await guard();return respond({scope:'full-current-snapshot',items,total:items.length,truncated:false,observedAt:new Date().toISOString()});}
+ if(match[2]==='snapshot'&&!['overview','search','export'].includes(type)){
+  const journalList=type==='journal'&&url.search===journalListQuery;
+  if(request.method!=='GET'||url.search&&!journalList||match[3])throw new PlatformError(400,'INVALID_QUERY','完整快照仅可读取。');
+  const {spaceId}=service.config;
+  const items=(await service.currentSnapshot(owner)).filter(entry=>personalEntryType(entry,spaceId)===type);
+  if(journalList){
+   const list=projectJournalListSnapshot(items,{ownerId:owner,spaceId},new Date().toISOString());
+   await guard();
+   return respond(list);
+  }
+  await guard();
+  return respond({scope:'full-current-snapshot',items,total:items.length,truncated:false,observedAt:new Date().toISOString()});
+ }
  const id=match[2]?validateId(match[2]):null,history=match[3]==='history';
  if(type==='overview'||type==='search'){if(id||history)throw new PlatformError(404,'NOT_FOUND','无此查询。');if(request.method!=='GET')return respond({error:{code:'METHOD_NOT_ALLOWED',message:'查询仅可读取。'}},405,{Allow:'GET'});const key=type==='overview'?'today':'q',params=url.searchParams,keys=[...params.keys()];
   const allowed=type==='overview'?['today']:['q','from','to','monthDay','searchPage'];

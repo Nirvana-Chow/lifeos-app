@@ -6,7 +6,7 @@ import {cp,mkdir,mkdtemp,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {chromium,expect,type Browser,type BrowserServer,type Page} from '@playwright/test';
-import {journalFixture,journalStatus} from './helpers/journal-history.ts';
+import {journalFixture,journalSnapshotFixture,journalStatus} from './helpers/journal-history.ts';
 import {cleanupAuthThemeFixture,trackAuthThemeProcess,type FixtureProcess} from './helpers/auth-theme-fixture-lifecycle.ts';
 
 test('OPT-IN actual tasks and journal navigation preserve the owner shell across route commits',{
@@ -105,7 +105,7 @@ test('OPT-IN actual tasks and journal navigation preserve the owner shell across
     const original={marker:'personal-manual-v1',type:'journal',spaceId,input:{spaceId,confirmed:true,
      fields:{title:'Synthetic diary 25',text:'Synthetic journal body',occurredOn:'2030-11-26'}}};
     const items=[{...fixture,source:{...fixture.source,original}}];
-    return route.fulfill({json:{scope:'full-current-snapshot',truncated:false,total:1,items,observedAt:'2030-11-26T00:00:00.000Z'}});
+    return route.fulfill({json:journalSnapshotFixture(url.search,items,'2030-11-26T00:00:00.000Z',{ownerId,spaceId})});
    }
    return route.fulfill({status:404,json:{}});
   });

@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {beijingJournalDate,projectJournalHistory,journalRecordHref,readJournalHistory,readJournalOriginal,rereadJournalTags} from '../src/personal-journal/history.ts';
+import {beijingJournalDate,projectJournalHistory,projectJournalListSnapshot,journalRecordHref,readJournalHistory,readJournalList,readJournalOriginal,rereadJournalTags} from '../src/personal-journal/history.ts';
+import {journalRoutineTemplate} from '../src/personal-journal/routine.ts';
+import {createPersonalPlatformHandler} from '../src/personal-candidate/runtime-http.ts';
 import {journalFixture,journalStatus,journalWithTopic,topicFixture} from './helpers/journal-history.ts';
+import {MemoryPort} from './helpers/platform.ts';
 
 test('history today uses the server instant in Beijing across midnight, independent of client timezone',()=>{
  assert.equal(beijingJournalDate('2026-11-12T15:59:59.000Z'),'2026-11-12');
@@ -114,4 +117,84 @@ test('tag browsing groups current saved references across journal and memos, wit
   return originalRoute(path);
  },diary.id,found.binding,undefined,{topic:oldTag}),/标签已变化/);
  assert.deepEqual(originalReads,[root+'status',root+'topic/'+shared.id]);
+});
+
+test('the Records list keeps the displayed excerpts, routine section and verified topic pins',async()=>{
+ const observedAt='2026-11-12T16:00:00.000Z';
+ const topic=topicFixture(9,'思考');
+ const todayRoutine=journalRoutineTemplate.replace('## 发生\n','## 发生\n合成发生事项\n第二行\n');
+ const old=journalFixture(1,'2025-11-13',todayRoutine);
+ const today=journalFixture(2,'2026-11-13',todayRoutine);
+ const memo=journalWithTopic(journalFixture(3,null,'  '+('🙂'.repeat(158))+'\n\t字  尾部哨兵'),topic);
+ const snapshot=projectJournalListSnapshot([old,today,memo],journalStatus,observedAt);
+ const path=root+'journal/snapshot?view=records';
+ const status={...journalStatus,allowedTypes:['journal','topic'],writable:true};
+ const routes={
+  [root+'status']:status,[path]:snapshot,
+  [root+'topic/snapshot']:{scope:'full-current-snapshot',items:[topic],total:1,truncated:false},
+ };
+ const result=await readJournalList(fetcher(routes));
+ assert.deepEqual(result.sources.diary.rows.map(({id,happened})=>[id,happened]),[[today.id,'合成发生事项\n第二行'],[old.id,null]]);
+ assert.equal(result.sources.diary.matches[0].href,journalRecordHref(old.id));
+ const row=result.sources.memos.rows[0];
+ assert.equal(row.memoExcerpt,'🙂'.repeat(158)+' 字…');
+ assert.equal(row.calendarExcerpt,' '+'🙂'.repeat(79)+'\ud83d');
+ assert.equal(row.occurredOn,null);
+ assert.equal(result.tagGroups?.[0].rows[0].id,memo.id);
+ assert.ok(!JSON.stringify(snapshot).includes('尾部哨兵'));
+ const fetchRoutes=fetcher(routes);
+ let statuses=0;
+ const revoked=await readJournalList(async input=>input===root+'status'&&++statuses===2
+  ?Response.json(journalStatus):fetchRoutes(input));
+ assert.equal(revoked.sources.memos.rows.length,0);
+ assert.equal(revoked.sources.unclassified[0].id,memo.id);
+ assert.equal(revoked.tagGroups,null);
+ assert.equal(revoked.canComposeMemo,false);
+ for(const invalid of [
+  {...snapshot,ownerId:'different-owner'},{...snapshot,spaceId:'different-space'},{...snapshot,truncated:true},
+  {...snapshot,items:[snapshot.items[0],...snapshot.items.slice(0,-1)]},
+  {...snapshot,items:snapshot.items.map(item=>({...item,happened:'unexpected occurrence'}))},
+ ])await assert.rejects(readJournalList(fetcher({...routes,[path]:invalid})));
+});
+
+test('owner HTTP serves only the Records projection and keeps full snapshots, detail and history intact',async t=>{
+ const repository=new MemoryPort();
+ const baseURL='https://synthetic-records-list.example.invalid';
+ const owner={userId:journalStatus.ownerId,email:'records@example.invalid'};
+ const config={ownerId:owner.userId,spaceId:journalStatus.spaceId,ownerEmail:owner.email,baseURL,
+  databaseName:'fixture',approval:'personal-manual-v1',allowedTypes:['journal']} as const;
+ const original=journalFixture(1,'2025-11-13','immutable-synthetic-sentinel '.repeat(500));
+ const current={...original,revision:2,draft:{...original.draft,text:'current synthetic text '.repeat(500)+'current-tail-sentinel'}};
+ const stored={...current,ownerId:owner.userId};
+ repository.rows.set(current.id,stored);
+ repository.historyRows.push({...original,ownerId:owner.userId},stored);
+ let actor:typeof owner|null=owner,expireAfterRead=false;
+ repository.readCurrentSnapshot=async ownerId=>{
+  if(expireAfterRead)actor=null;
+  return structuredClone([...repository.rows.values()].filter(row=>row.ownerId===ownerId));
+ };
+ const handler=createPersonalPlatformHandler({repository,config,storageVerified:true,
+  sessions:{read:async()=>actor},assertWritable:async()=>{throw Error('Synthetic read-only environment');}});
+ const get=(path:string)=>handler(new Request(baseURL+root+path,{headers:{host:new URL(baseURL).host}}));
+ const full=await get('journal/snapshot'),list=await get('journal/snapshot?view=records');
+ assert.equal(full.status,200);
+ assert.equal(list.status,200);
+ assert.equal(list.headers.get('cache-control'),'private, no-store');
+ assert.equal(list.headers.get('vary'),'Cookie');
+ const fullText=await full.text(),listText=await list.text();
+ assert.deepEqual(JSON.parse(fullText).items,[current]);
+ assert.ok(Buffer.byteLength(listText)<Buffer.byteLength(fullText)/10);
+ assert.ok(!/immutable-synthetic-sentinel|current-tail-sentinel|"draft"|"original"/.test(listText));
+ assert.deepEqual((await (await get('journal/'+current.id)).json()).entry,current);
+ assert.deepEqual((await (await get('journal/'+current.id+'/history')).json()).items,[current,original]);
+ assert.deepEqual(repository.rows.get(current.id),stored);
+ assert.equal((await get('journal/snapshot?view=records&view=records')).status,400);
+ assert.equal((await get('topic/snapshot?view=records')).status,400);
+ actor={...owner,userId:'foreign-owner'};
+ assert.equal((await get('journal/snapshot?view=records')).status,403);
+ actor=owner;expireAfterRead=true;
+ const denied=await get('journal/snapshot?view=records');
+ assert.equal(denied.status,401);
+ assert.doesNotMatch(await denied.text(),/Synthetic diary 1|immutable-synthetic-sentinel|current-tail-sentinel/);
+ t.diagnostic(JSON.stringify({fullBytes:Buffer.byteLength(fullText),listBytes:Buffer.byteLength(listText),storage:'synthetic memory'}));
 });
