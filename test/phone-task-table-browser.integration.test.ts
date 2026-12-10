@@ -4,14 +4,80 @@ import {cp,mkdir,mkdtemp,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import test from 'node:test';
-import {chromium,devices,expect,type Browser,type BrowserServer} from '@playwright/test';
+import {chromium,devices,expect,webkit,type Browser,type BrowserServer,type Page} from '@playwright/test';
 import {createPersonalPlatformHandler} from '../src/personal-candidate/runtime-http.ts';
 import {MemoryPort} from './helpers/platform.ts';
 import {cleanupAuthThemeFixture,trackAuthThemeProcess,type FixtureProcess} from './helpers/auth-theme-fixture-lifecycle.ts';
 
 test('OPT-IN phone task table reads long titles, status and due date and edits without native clone',{
  skip:process.env.RUN_PHONE_TASK_TABLE_BROWSER_TESTS!=='1'&&'Requires an isolated Next fixture and native Chromium',timeout:180_000,
-},async()=>{
+},()=>runPhoneTaskTable('chromium'));
+
+test('OPT-IN phone WebKit keeps task filters after cancel, return and re-entry',{
+ skip:process.env.RUN_PHONE_TASK_FILTER_WEBKIT_TESTS!=='1'&&'Requires an isolated Next fixture and WebKit',timeout:180_000,
+},()=>runPhoneTaskTable('webkit'));
+
+async function verifyFilterReturn(page:Page,title:string){
+ const search=page.getByRole('textbox',{name:'搜索待办',exact:true});
+ const filter=page.getByRole('button',{name:'筛选',exact:true});
+ const panel=page.locator('#lo-filters');
+ const status=panel.getByRole('combobox',{name:'状态',exact:true});
+ const due=panel.getByRole('combobox',{name:'到期筛选',exact:true});
+ const row=page.getByRole('button',{name:'查看待办详情：'+title,exact:true});
+ const timeout=2500;
+ const elapsed:Record<string,number>={};
+ const verify=async(step:string,action:()=>Promise<unknown>)=>{
+  const start=performance.now();
+  await action();
+  await expect(search).toHaveValue('合成长中文',{timeout});
+  await expect(row).toBeVisible({timeout});
+  await expect(page.getByText('合成长中文未完成对照',{exact:true})).toHaveCount(0,{timeout});
+  elapsed[step]=Math.round(performance.now()-start);
+  if(await filter.getAttribute('aria-expanded')==='false')await filter.tap();
+  await expect(status).toHaveValue('in_progress',{timeout});
+  await expect(due).toHaveValue('overdue',{timeout});
+  await filter.tap();
+ };
+
+ await search.fill('合成长中文');
+ await filter.tap();
+ await status.selectOption('in_progress');
+ await due.selectOption('overdue');
+ await filter.tap();
+ await expect(row).toBeVisible({timeout});
+ await row.tap();
+ const detail=page.getByRole('dialog',{name:'待办详情',exact:true});
+ await detail.getByRole('textbox',{name:'标题',exact:true}).fill('合成取消内容');
+ page.once('dialog',dialog=>void dialog.accept());
+ await verify('cancel',async()=>{
+  await detail.getByRole('button',{name:'取消',exact:true}).tap();
+  await expect(detail).toHaveCount(0,{timeout});
+ });
+
+ const overview=page.getByRole('heading',{name:'总览',exact:true,level:1});
+ await page.getByRole('button',{name:'LifeOS 总览',exact:true}).tap();
+ await expect(overview).toBeVisible({timeout});
+ await page.getByRole('button',{name:'打开导航',exact:true}).tap();
+ const nav=page.getByRole('dialog',{name:'LifeOS',exact:true}).getByRole('navigation',{name:'主导航',exact:true});
+ await verify('reenter',()=>nav.getByRole('button',{name:'待办',exact:true}).tap());
+ await page.goBack();
+ await expect(overview).toBeVisible({timeout});
+ await verify('forward',()=>page.goForward());
+ await page.getByRole('button',{name:'LifeOS 总览',exact:true}).tap();
+ await expect(overview).toBeVisible({timeout});
+ await verify('back',()=>page.goBack());
+
+ await filter.tap();
+ await panel.getByRole('button',{name:'清除',exact:true}).tap();
+ await expect(search).toHaveValue('');
+ await expect(status).toHaveValue('pending');
+ await expect(due).toHaveValue('all');
+ await expect(page.getByText('合成长中文未完成对照',{exact:true})).toBeVisible();
+ return elapsed;
+}
+
+async function runPhoneTaskTable(engine:'chromium'|'webkit'){
+ const filterOnly=engine==='webkit';
  const source=resolve(import.meta.dirname,'..'),root=await mkdtemp(join(tmpdir(),'lifeos-auth-theme-phone-task-table-'));
  const owner={id:'synthetic-expand-owner',email:'phone-task@example.invalid'};
  const sessionCookie='lifeos-phone-task-fixture';
@@ -48,9 +114,10 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
     if(url){clearTimeout(timer);accept(url);}
    });
   });
-  browserServer=await chromium.launchServer({executablePath:process.env.LIFEOS_TEST_CHROMIUM_PATH,host:'127.0.0.1'});
+  const browserType=filterOnly?webkit:chromium;
+  browserServer=await browserType.launchServer({executablePath:filterOnly?undefined:process.env.LIFEOS_TEST_CHROMIUM_PATH,host:'127.0.0.1'});
   browserProcess=trackAuthThemeProcess(browserServer.process());
-  browser=await chromium.connect(browserServer.wsEndpoint());
+  browser=await browserType.connect(browserServer.wsEndpoint());
   const platformStatus='/api/platform/status';
   const title='合成长中文待办：整理周末项目资料、核对全部待处理内容并写下下一步安排';
   const id='11111111-1111-4111-8111-111111111111',spaceId='synthetic-expand-space',ownerId=owner.id;
@@ -61,25 +128,40 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    sessions:{read:async headers=>hasSession(headers)?{userId:ownerId,email:owner.email}:null},
   });
   const at='2030-11-01T00:00:00Z';
-  const initial={title,notes:'合成原备注',dueOn:'2030-11-03',status:'in_progress',plannedStartOn:'2030-11-01',plannedEndOn:'2030-11-02'};
+  const initial={title,notes:'合成原备注',dueOn:filterOnly?'2020-11-03':'2030-11-03',status:'in_progress',plannedStartOn:'2030-11-01',plannedEndOn:'2030-11-02'};
   const geometry:unknown[]=[];
   const failures:unknown[]=[];
-  for(const width of [390,430,1365]){
+  for(const width of filterOnly?[390,430]:[390,430,1365]){
    const page=await browser.newPage(width===1365?{viewport:{width,height:900}}:{...devices['iPhone 13'],viewport:{width,height:844}});
    await page.context().addCookies([{name:sessionCookie,value:'owner',url:origin,httpOnly:true,sameSite:'Lax',expires:Date.now()/1000+600}]);
-   const errors:string[]=[],writes:unknown[]=[],readbacks:number[]=[];
+   const errors:string[]=[],writes:unknown[]=[],readbacks:number[]=[],documents:string[]=[],businessWrites:string[]=[];
    let snapshotReads=0,legacyStatusMissing=false;
    page.on('pageerror',error=>{errors.push(error.stack??error.message);console.log('PHONE_TASK_PAGE_ERROR '+(error.stack??error.message));});
+   page.on('request',request=>{
+    const {pathname}=new URL(request.url());
+    if(request.resourceType()==='document')documents.push(pathname);
+    if(pathname.startsWith('/api/platform/')&&!['GET','HEAD'].includes(request.method()))businessWrites.push(request.method()+' '+pathname);
+   });
    if(process.env.PHONE_TASK_TABLE_NO_CLONE==='1'){
     await page.addInitScript(()=>Object.defineProperty(window,'structuredClone',{configurable:true,value:undefined}));
    }
    let task={id,kind:'todo',revision:1,draft:{...initial},createdAt:at,updatedAt:at,syncState:'draft',externalStatus:null,
     source:{id,system:'website',externalId:id,version:1,asOf:at,original:{marker:'personal-manual-v1',spaceId,type:'todo',input:{spaceId,confirmed:true,fields:initial}}}};
+   const contrastId='22222222-2222-4222-8222-222222222222';
+   const contrastFields={...initial,title:'合成长中文未完成对照',status:'open'};
+   const contrast={...task,id:contrastId,draft:contrastFields,source:{...task.source,id:contrastId,externalId:contrastId,
+    original:{...task.source.original,input:{...task.source.original.input,fields:contrastFields}}}};
    await page.route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url()),path=url.pathname;
     if(url.origin!==origin)return route.abort();
     if(!path.startsWith('/api/'))return route.continue();
     const headers=new Headers(await request.allHeaders());
+    // WebKit omits the Cookie header from intercepted fetches. Only the
+    // isolated fixture's own cookie may stand in for it on this loopback origin.
+    if(filterOnly&&!hasSession(headers)){
+     const fixtureCookie=(await page.context().cookies(request.url())).find(cookie=>cookie.name===sessionCookie&&cookie.value==='owner');
+     if(fixtureCookie)headers.set('cookie',sessionCookie+'=owner');
+    }
     if(path===platformStatus||path==='/api/platform/personal/status'){
      if(path===platformStatus&&legacyStatusMissing)return route.fulfill({status:404,json:{error:{code:'NOT_FOUND'}}});
      headers.set('host',url.host);
@@ -107,7 +189,8 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
      assert.match(today,/^\d{4}-\d{2}-\d{2}$/);
      assert.equal(url.searchParams.get('include'),'access');
      snapshotReads++;
-     return route.fulfill({json:{scope:'task-workspace-current-snapshot',truncated:false,total:1,items:[task],today,observedAt:at,access:{scope:'personal-manual-candidate',ownerId,spaceId,storageVerified:true,allowedTypes:['todo'],writable:true}}});
+     const items=filterOnly?[task,contrast]:[task];
+     return route.fulfill({json:{scope:'task-workspace-current-snapshot',truncated:false,total:items.length,items,today,observedAt:at,access:{scope:'personal-manual-candidate',ownerId,spaceId,storageVerified:true,allowedTypes:['todo'],writable:true}}});
     }
     return route.fulfill({status:404,json:{error:{code:'NOT_FOUND'}}});
    });
@@ -118,9 +201,22 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
    const grid=page.locator('[data-task-grid="reui"]');
    const view=page.getByRole('button',{name:'表格',exact:true});
    if(!await grid.isVisible())await view.click();
-   const row=grid.locator('tbody tr[data-row-id]').first(),heading=row.locator('td[data-col-id="title"]').getByText(title,{exact:true});
+   const heading=grid.locator('td[data-col-id="title"]').getByText(title,{exact:true});
    await expect(heading).toBeVisible({timeout:25000});
    assert.ok(snapshotReads>0,'actual tasks must use the narrow workspace read');
+   if(filterOnly){
+    await expect(page.getByRole('button',{name:'切换到桌面版',exact:true})).toBeVisible();
+    const before=snapshotReads;
+    const elapsed=await verifyFilterReturn(page,title);
+    assert.deepEqual(documents,['/personal']);
+    assert.equal(snapshotReads,before,'tasks should return using the existing snapshot');
+    assert.deepEqual(businessWrites,[]);
+    assert.deepEqual(errors,[]);
+    console.log('PHONE_TASK_FILTER_RETURN '+JSON.stringify({engine:browser.version(),width,elapsed,snapshotReads:before,documents:documents.length,writes:businessWrites.length}));
+    await page.close();
+    continue;
+   }
+   const row=grid.locator('tbody tr[data-row-id]').first();
    const measured=await row.evaluate(node=>{
     const measure=(selector:string)=>{
      const cell=node.querySelector<HTMLElement>(selector)!;
@@ -278,4 +374,4 @@ export const readPlatformLoginCapability=async()=>({sessionDuration:false});
   console.log('PHONE_TASK_TABLE_METRICS '+JSON.stringify(geometry));
   assert.deepEqual(failures,[]);
  }finally{await cleanupAuthThemeFixture({root,browser,browserServer,browserProcess,server});}
-});
+}

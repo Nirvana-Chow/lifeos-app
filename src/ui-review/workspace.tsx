@@ -115,6 +115,11 @@ const defaultFilter: TaskFilter = {
   projectId: null,
   inboxOnly: false,
 };
+function keepsTaskFilter(from: WorkspacePage, to: WorkspacePage, filter: TaskFilter) {
+  return (from === "tasks" || from === "overview") &&
+    (to === "tasks" || to === "overview") &&
+    !filter.areaId && !filter.projectId;
+}
 const pageTitles: Record<WorkspacePage, string> = {
   overview: "总览",
   tasks: "待办",
@@ -339,9 +344,10 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
     historyHandlers.current = {tasks, onOpenTask: props.onOpenTask, onCreateTask: props.onCreateTask, onBeforeNavigate: props.onBeforeNavigate, onBeforeSettingsChange: props.onBeforeSettingsChange, settingsCloseGuard: props.settingsCloseGuard, classificationCloseGuard: props.classificationCloseGuard, saving: props.saving, uncertain: props.uncertain};
   });
   const metrics = useMemo(() => taskMetrics(state), [state]);
+  const inboxPage = page === "inbox";
   const rows = useMemo(
-    () => filterTasks(tasks, { ...filter, inboxOnly: page === "inbox" || filter.inboxOnly }, data?.today),
-    [tasks, filter, page, data?.today],
+    () => filterTasks(tasks, { ...filter, inboxOnly: inboxPage || filter.inboxOnly }, data?.today),
+    [tasks, filter, inboxPage, data?.today],
   );
   const pendingIds = new Set(props.pendingTaskIds ?? []);
   const canWrite = mayWrite(access) && !props.saving && !props.uncertain;
@@ -569,11 +575,15 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
         window.location.replace(url.pathname + url.search);
         return;
       }
+      const previousPage = locationState.current.page;
       setPage(isTaskLink ? "tasks" : historyPage);
       setChosenModule(historyModule(event.state));
       setClassificationPlanId(nextLocation.modal==='classification'?nextLocation.planId:null);
       setSettingsPanel(nextLocation.panel??defaultSettingsPanel);
-      if(!overlayChange)setFilter(defaultFilter);
+      if (!overlayChange) {
+        setFilter(filter => !isTaskLink && !wantsCreate && keepsTaskFilter(previousPage, historyPage, filter)
+          ? filter : defaultFilter);
+      }
       setMobileOpen(false);
       if(!overlayChange){setFiltersOpen(false);setDetailId(null);}
       currentHref.current = url.pathname + url.search;
@@ -682,7 +692,10 @@ export function LifeOSWorkspace(props: LifeOSWorkspaceProps) {
     setClassificationPlanId(null);
     setPage(next);
     if(next==='settings')setSettingsPanel(nextSettingsPanel);
-    setFilter({ ...defaultFilter, areaId, projectId });
+    setFilter(filter => {
+      if (areaId || projectId) return { ...defaultFilter, areaId, projectId };
+      return keepsTaskFilter(page, next, filter) ? filter : defaultFilter;
+    });
     setMobileOpen(false);
     setFiltersOpen(false);
     setDetailId(null);
