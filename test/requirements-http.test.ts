@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createPersonalPlatformHandler} from '../src/personal-candidate/runtime-http.ts';
+import type {CurrentSnapshotSource} from '../src/platform/contracts.ts';
 import {readRequirementItem,readRequirementsSnapshot} from '../src/requirements-candidate/client.ts';
 import {MemoryPort} from './helpers/platform.ts';
 import {requirements} from '../src/platform/requirements.ts';
@@ -70,18 +71,33 @@ test('owner requirements deny foreign session, bearer, cross-origin, closed writ
  assert.equal((await setup(false).send('/snapshot')).status,404);assert.equal(f.repo.rows.size,0);
 });
 
-test('development progress refuses unverified storage before reading the owner snapshot',async()=>{
+test('development progress refuses unverified storage and scopes its read to current requirement sources',async()=>{
  const {send,repo}=setup(true,false);
  const readSnapshot=repo.readCurrentSnapshot!;
  let reads=0;
  repo.readCurrentSnapshot=async owner=>{reads++;return readSnapshot(owner);};
+ Object.assign(repo,{readCurrentSnapshotBySource:repo.readCurrentSnapshot});
  const result=await send('/development-progress');
  assert.equal(result.status,503);
  assert.equal(result.body.error.code,'PERSONAL_STORAGE_UNAVAILABLE');
  assert.equal(reads,0);
  assert.equal((await send('/snapshot')).status,200);
  assert.equal(reads,1);
- const verified=await setup().send('/development-progress');
+ const qualified=setup();
+ const scopes:unknown[]=[];
+ qualified.repo.readCurrentSnapshot=async owner=>{
+  assert.equal(owner,config.ownerId);
+  scopes.push(undefined);
+  return [];
+ };
+ Object.assign(qualified.repo,{readCurrentSnapshotBySource:async(owner:string,source:CurrentSnapshotSource)=>{
+  assert.equal(owner,config.ownerId);
+  scopes.push(source);
+  return [];
+ }});
+ const verified=await qualified.send('/development-progress');
  assert.equal(verified.status,200);
  assert.equal(typeof verified.body.counts,'object');
+ assert.equal((await qualified.send('/snapshot')).status,200);
+ assert.deepEqual(scopes,[{spaceId:config.spaceId,marker:'personal-requirement-v2'},undefined]);
 });

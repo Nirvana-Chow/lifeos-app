@@ -65,9 +65,12 @@ export class RequirementsService{
   else record.roadmap={phaseId:fields.phaseId,priority:fields.priority,implementation:'not_started',summary:'本人私有需求',nextStep:'细化并实现后验证。',issueRefs:[],prRefs:[],specTaskRefs:[]};
   return{id,revision:entry?.revision??0,sourceId:entry?.source.id??null,...(read?.includeUpdatedAt?{updatedAt:entry?entry.updatedAt:null}:{}),fields,baselineBinding:binding,baselineConflict,requirement:record};
  }
- async snapshot(owner:string,read?:RequirementReadOptions):Promise<RequirementsSnapshot>{
+ async snapshot(owner:string,read?:RequirementReadOptions & {storageScope?:'requirement-sources'}):Promise<RequirementsSnapshot>{
   this.owner(owner);if(!this.repository.readCurrentSnapshot)return fail(503,'REQUIREMENTS_SNAPSHOT_UNAVAILABLE','完整需求读取尚未配置。');
-  const rows=await this.repository.readCurrentSnapshot(owner);
+  // Include every matching source so malformed requirement rows still fail validation below.
+  const rows=read?.storageScope==='requirement-sources'&&this.repository.readCurrentSnapshotBySource
+   ?await this.repository.readCurrentSnapshotBySource(owner,{spaceId:this.config.spaceId,marker:requirementMarker})
+   :await this.repository.readCurrentSnapshot(owner);
   if(!Array.isArray(rows)||rows.length>10000||rows.some(r=>!r||r.ownerId!==owner)||new Set(rows.map(r=>r.id)).size!==rows.length)return fail(503,'REQUIREMENTS_SNAPSHOT_UNAVAILABLE','需求读取无效，未返回部分需求。');
   const b=this.baseline(),overlays=new Map<string,StoredEntry>();
   for(const row of rows){const original=row.source?.original as Record<string,unknown>|undefined;if(!this.matches(row,owner)){if(original?.marker===requirementMarker&&original.spaceId===this.config.spaceId)fail(503,'REQUIREMENTS_SNAPSHOT_UNAVAILABLE','需求来源或结构无效，未返回部分需求。');continue;}const id=metadata(row,this.config.spaceId)!.id;if(overlays.has(id))return fail(503,'REQUIREMENTS_SNAPSHOT_UNAVAILABLE','需求身份重复，未返回部分需求。');overlays.set(id,row);}

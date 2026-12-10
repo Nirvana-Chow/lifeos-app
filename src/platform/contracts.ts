@@ -45,9 +45,12 @@ export interface Transaction {
  saveReceipt(value:Receipt):Promise<void>;
  write(entry:StoredEntry,raw:unknown,create:boolean):Promise<void>;
 }
+export type CurrentSnapshotSource = Readonly<{spaceId:string;marker:string}>;
 export interface PlatformRepository {
  /** Consistent current records only; at most 10001 so callers reject overflow. */
  readCurrentSnapshot?(owner:string):Promise<StoredEntry[]>;
+ /** Same current-record guarantees, scoped before applying the overflow limit. */
+ readCurrentSnapshotBySource?(owner:string,source:CurrentSnapshotSource):Promise<StoredEntry[]>;
  readRecipeSelectionSnapshot?(owner:string,spaceId:string):Promise<StoredEntry[]>;
  readWindow?(owner:string,mode:WindowMode,position:WindowPosition,limit:number):Promise<WindowRow[]>;
  list(owner:string,kind:Kind):Promise<StoredEntry[]>;
