@@ -56,9 +56,9 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
   const repository=new MemoryPort();
   repository.readCurrentSnapshot=async owner=>structuredClone([...repository.rows.values()].filter(entry=>entry.ownerId===owner));
   const service=new PersonalService(repository,config);
-  const seed=async(title:string,schedule:unknown,key:string)=>{
+  const seed=async(title:string,schedule:unknown,key:string,text='')=>{
     const {entry}=await service.mutate(config.ownerId,'calendar',null,{
-    spaceId:config.spaceId,confirmed:true,fields:{title,text:'',occurredOn:null,personal:{type:'calendar',schemaVersion:1,
+    spaceId:config.spaceId,confirmed:true,fields:{title,text,occurredOn:null,personal:{type:'calendar',schemaVersion:1,
       calendarKind:'event',schedule,links:{project:null,domain:null,people:[]}}},
     },key);
     return {id:entry.id,title};
@@ -612,5 +612,78 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
     assert.equal(await savedRequest(),null);
     assert.deepEqual(documents,[destination]);
     assert.deepEqual(authPosts,['/api/platform/auth/sign-in/email','/api/platform/auth/two-factor/verify-totp']);
+  });
+  await t.test('long titles and notes stay readable in the narrow event dialog', async detailTest=>{
+    const events=[
+      {title:'SyntheticCalendarEvent'.repeat(16).slice(0,240),text:'Synthetic notes\n\n'+'UnbrokenNote'.repeat(900)+'\nLast line'},
+      {title:'窄屏合成日历事件长标题'.repeat(24).slice(0,240),text:'合成备注\n\n'+'无空格的合成备注'.repeat(900)+'\n最后一行'},
+    ];
+    for(const [index,event] of events.entries()){
+      await seed(event.title,{kind:'all-day',startDate:'2030-11-01',endDate:'2030-11-02'},'calendar-layout-long-detail-'+index,event.text);
+    }
+
+    for(const writable of [true,false]){
+      await detailTest.test(writable?'editable event':'read-only event',async viewportTest=>{
+        const page=await connectedBrowser.newPage({viewport:{width:320,height:568},hasTouch:true,timezoneId:'Asia/Shanghai'});
+        viewportTest.after(()=>page.close());
+        const ready=makeHandler('ready',writable),writes:string[]=[];
+        await page.route('**/api/platform/**',async route=>{
+          const request=route.request(),url=new URL(request.url());
+          assert.equal(url.origin,origin);
+          if(request.method()!=='GET'){writes.push(request.method());return route.abort();}
+          if(url.pathname==='/api/platform/auth/get-session')return route.fulfill({json:{session:{
+            mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+180_000).toISOString(),
+          }}});
+          const response=await ready(new Request(url,{headers:{host:url.host}}));
+          return route.fulfill({status:response.status,body:await response.text(),headers:Object.fromEntries(response.headers)});
+        });
+
+        await page.goto(origin+'/personal/schedule',{waitUntil:'domcontentloaded'});
+        await page.getByLabel('月历月份').fill('2030-11');
+        await page.getByRole('button',{name:'查看 2030-11-01 的日程',exact:true}).click();
+        const agenda=page.getByRole('region',{name:'所选日期日程'});
+        for(const event of events){
+          await agenda.getByRole('button',{name:event.title,exact:true}).press('Enter');
+          const dialog=page.getByRole('dialog',{name:'编辑日程',exact:true});
+          const title=dialog.getByRole('textbox',{name:'名称',exact:true});
+          const notes=dialog.getByRole('textbox',{name:'正文',exact:true});
+          const close=dialog.getByRole('button',{name:'关闭',exact:true});
+          await expect(title).toHaveValue(event.title);
+          await expect(notes).toHaveValue(event.text);
+          if(writable){
+            await expect(title).toBeFocused();
+            await title.evaluate(field=>field.closest('form')!.addEventListener('submit',submit=>{
+              submit.preventDefault();
+              submit.stopImmediatePropagation();
+              field.setAttribute('data-enter-submitted','true');
+            },{capture:true,once:true}));
+            await title.press('Enter');
+            await expect(title).toHaveAttribute('data-enter-submitted','true');
+            await expect(title).toHaveValue(event.title);
+            await page.keyboard.press('Tab');
+            await expect(dialog.getByRole('combobox',{name:'记录类别',exact:true})).toBeFocused();
+          }else await expect(title).toBeDisabled();
+
+          const size=await title.evaluate(field=>({
+            width:field.clientWidth,scrollWidth:field.scrollWidth,height:field.clientHeight,scrollHeight:field.scrollHeight,
+          }));
+          assert.ok(size.height>100,'the fixture produces multiple lines of title');
+          assert.equal(size.scrollWidth,size.width,'the full title fits without horizontal scrolling');
+          assert.ok(size.scrollHeight<=size.height+1,'the title field grows to contain all lines');
+
+          await notes.scrollIntoViewIfNeeded();
+          if(writable){
+            await notes.focus();
+            await notes.press('Control+End');
+            assert.ok(await notes.evaluate(field=>field.scrollTop>0),'notes can be read to the end with the keyboard');
+          }
+          await expect(close).toBeInViewport({ratio:1});
+          if(writable)await page.keyboard.press('Escape');
+          else await close.click();
+          await expect(dialog).toHaveCount(0);
+        }
+        assert.deepEqual(writes,[]);
+      });
+    }
   });
 });
