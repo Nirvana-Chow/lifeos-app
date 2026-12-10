@@ -60,6 +60,7 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
  // Release editor portal modality on auth lock while keeping each owner-bound draft mounted.
  const verifiedBinding=ownerConcealed?null:controller.current?.getEditorBinding()??null;
  const concealed=!verifiedBinding||!editor||!sameBinding(editor.binding,verifiedBinding);
+ const manualCreate=editor?.target.mode==='create'&&!editor.onSaved;
  useEffect(()=>{if(!verifiedBinding)return;const scope=JSON.stringify([verifiedBinding.ownerId,verifiedBinding.spaceId]);if(restoredBatchScope.current===scope)return;restoredBatchScope.current=scope;setBatchBinding(null);try{const retained=window.sessionStorage.getItem('lifeos.personal.todo-batch.v1:'+encodeURIComponent(verifiedBinding.ownerId)+':'+encodeURIComponent(verifiedBinding.spaceId));const host=controller.current;const matching=!host?.getSnapshot().uncertain||retained&&JSON.parse(retained).rows?.some((row:{command:unknown})=>host?.matchesPendingBatchCommand(row.command));if(retained&&matching){setEditor(null);setBatchBinding(verifiedBinding);}else setBatchBinding(null);}catch{/* Editor reports storage failure on open. */}},[verifiedBinding?.ownerId,verifiedBinding?.spaceId]);
  const selectedId=editor?.target.mode==='edit'?editor.target.task.id:null;
  const selectedTask=!concealed&&selectedId&&snapshot.state.status==='ready'
@@ -136,7 +137,7 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
   writable={snapshot.access.writable===true} saving={snapshot.saving} uncertain={snapshot.uncertain}
   canCreateTopic={snapshot.access.allowedTypes?.includes('topic')===true}
   onRefreshTopics={()=>void controller.current?.refresh(initialTaskId)}
-  error={snapshot.mutationError} onSave={save} onClose={close} onRetry={retry}
+  manualCreate={manualCreate} error={snapshot.mutationError} onSave={save} onClose={close} onRetry={retry}
   onStopWaiting={()=>controller.current?.cancel()}
   onBatch={editor.singleCreate?undefined:()=>{const binding=controller.current?.getEditorBinding();if(binding){setEditor(null);setBatchBinding(binding);}}}
   onRestoreFocus={restoreFocus}
@@ -159,6 +160,8 @@ export function ConnectedPersonalWorkspace({children,initialTaskId,initialCreate
  }:null;
  return <>{children({
   ...snapshot,
+  // A visible manual-create dialog owns its pending receipt announcement.
+  mutationError:manualCreate&&!concealed&&snapshot.uncertain?null:snapshot.mutationError,
   taskStatusBatch:statusBatchAccess,
   viewPreferenceScope:verifiedBinding?JSON.stringify([verifiedBinding.ownerId,verifiedBinding.spaceId]):null,
   onRefresh:refresh,

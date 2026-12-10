@@ -37,6 +37,7 @@ type TaskEditorProps={
  saving:boolean;
  uncertain:boolean;
  error:string|null;
+ manualCreate?:boolean;
  onSave:(task:TaskIdentity|null,fields:PersonalEditorFields,topicNames?:readonly string[])=>Promise<PublicEntry|null>;
  onClose:()=>void;
  onRetry:()=>Promise<PublicEntry|null>;
@@ -55,7 +56,7 @@ function confirmClose(busy:boolean,dirty:boolean){
  return !busy&&(!dirty||window.confirm('放弃尚未保存的修改？'));
 }
 export function TaskEditor({
- target,entry,spaceId,relations,writable,saving,uncertain,error,onSave,onClose,onRetry,onStopWaiting,
+ target,entry,spaceId,relations,writable,saving,uncertain,error,manualCreate=false,onSave,onClose,onRetry,onStopWaiting,
  concealed=false,closeGuard,onBatch,onRestoreFocus,inPlaceDetail=false,initialFields,LabelSuggestionAction,canCreateTopic=false,onRefreshTopics,
 }:TaskEditorProps){
  const [openingEdit]=useState(()=>{
@@ -239,6 +240,7 @@ export function TaskEditor({
    {source.initial.plannedEndOn&&<div><dt>初次确认计划结束</dt><dd>{source.initial.plannedEndOn}</dd></div>}
   </dl>
  </details>;
+ const mutationError=localError||error;
  const heading=target.mode==='create'?'新建待办':missing?'待办不可用':'待办详情';
  const content=missing?<p role="alert">无法读取这条待办，未创建新记录。</p>:viewing?<div className={styles.form}>
    <div className={`${styles.body} ${styles.detail}`} tabIndex={0} aria-label="读取待办内容">
@@ -263,7 +265,8 @@ export function TaskEditor({
     {target.mode==='edit'&&association}
     {provenance}
    </fieldset></div>
-   {(localError||error)&&<p role="alert">{localError||error}</p>}{uncertain&&<p role="alert">结果尚未确认，请保留输入并重试原请求。</p>}
+   {mutationError&&<p role="alert">{mutationError}</p>}
+   {uncertain&&(!manualCreate||!mutationError)&&<p role="alert">结果尚未确认，请保留输入并重试原请求。</p>}
    <footer className={styles.footer}>{target.mode==='create'&&onBatch&&<button type="button" disabled={busy||dirty||!writable} onClick={onBatch}>多行录入</button>}{uncertain&&<button type="button" disabled={saving} onClick={retrySubmission}>重试同一请求</button>}{saving&&<button type="button" onClick={onStopWaiting}>停止等待并保留请求</button>}<button type="button" disabled={busy} onClick={close}>{dirty?'取消':'关闭'}</button><button type="submit" disabled={blocked}>{saving||submitting?'正在保存…':'保存待办'}</button></footer>
   </form>;
  return <div data-lifeos-surface="personal"><Dialog open onOpenChange={open=>{if(!open)close();}}><DialogContent className={`${styles.editor}${inPlaceDetail?' '+styles.inlineDetail:''}`}
