@@ -53,8 +53,12 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
 
   const config:PersonalConfig={ownerId:'synthetic-calendar-owner',ownerEmail:'synthetic@example.test',spaceId:'synthetic-calendar-space',
     databaseName:'lifeos_platform_test_local',baseURL:origin,approval:'personal-manual-v1',allowedTypes:['calendar'],calendarEnabled:true};
-  const repository=new MemoryPort();
-  repository.readCurrentSnapshot=async owner=>structuredClone([...repository.rows.values()].filter(entry=>entry.ownerId===owner));
+  function makeRepository(){
+    const repository=new MemoryPort();
+    repository.readCurrentSnapshot=async owner=>structuredClone([...repository.rows.values()].filter(entry=>entry.ownerId===owner));
+    return repository;
+  }
+  const repository=makeRepository();
   const service=new PersonalService(repository,config);
   const seed=async(title:string,schedule:unknown,key:string)=>{
     const {entry}=await service.mutate(config.ownerId,'calendar',null,{
@@ -68,8 +72,8 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
     endAt:'2030-11-02T01:05:00+08:00',timeZone:'Asia/Shanghai'},'calendar-layout-timed');
   const initial=structuredClone([...repository.rows.values()]);
   type Access='unavailable'|'anonymous'|'denied'|'closed'|'ready';
-  function makeHandler(access:Access,writable=false){
-    return createPersonalPlatformHandler({repository,config:{...config,calendarEnabled:access==='closed'?undefined:true},storageVerified:true,
+  function makeHandler(access:Access,writable=false,storage=repository){
+    return createPersonalPlatformHandler({repository:storage,config:{...config,calendarEnabled:access==='closed'?undefined:true},storageVerified:true,
       sessions:{read:async()=>{
         if(access==='unavailable')throw Error('Synthetic session store unavailable');
         if(access==='anonymous')return null;
@@ -515,6 +519,82 @@ test('OPT-IN owner schedule keeps actual records across readable month, week and
     assert.deepEqual(writes,[]);
   });
   assert.deepEqual([...repository.rows.values()],initial);
+
+  await t.test('cross-midnight end is visible, editable and read back', async overnightTest=>{
+    const title='合成站内跨午夜日程';
+    const startAt='2030-12-15T23:30:00+08:00';
+    const endAt='2030-12-16T01:05:00+08:00';
+    const midnight='2030-12-16T00:00:00+08:00';
+    const page=await connectedBrowser.newPage({timezoneId:'Asia/Shanghai'});
+    const ready=makeHandler('ready',true,makeRepository()),calendar='/api/platform/personal/calendar';
+    const apiRequests:{method:string;path:string}[]=[];
+    overnightTest.after(()=>page.close());
+    await page.route('**/*',async route=>{
+      const request=route.request(),url=new URL(request.url()),method=request.method();
+      if(url.origin!==origin)return route.abort();
+      if(!url.pathname.startsWith('/api/'))return route.continue();
+      if(url.pathname==='/api/platform/auth/get-session')return route.fulfill({json:{session:{
+        mfaVerified:true,sessionDurationMode:'fixed',sessionDurationSeconds:1800,expiresAt:new Date(Date.now()+180_000).toISOString(),
+      }}});
+      apiRequests.push({method,path:url.pathname});
+      const headers=new Headers(await request.allHeaders());
+      headers.set('host',url.host);
+      const result=await ready(new Request(url,{method,headers,body:request.postData()}));
+      return route.fulfill({status:result.status,headers:Object.fromEntries(result.headers),body:await result.text()});
+    });
+
+    await page.goto(origin+'/personal/schedule',{waitUntil:'domcontentloaded'});
+    await page.getByRole('button',{name:'新建日程',exact:true}).click();
+    const create=page.getByRole('dialog',{name:'新建日程',exact:true});
+    const startLabel='开始时刻（含偏移）',endLabel='结束时刻（含偏移）';
+    await create.getByLabel('名称',{exact:true}).fill(title);
+    await create.getByLabel('时间类型',{exact:true}).selectOption('timed');
+    await create.getByLabel(startLabel,{exact:true}).fill(startAt);
+    await create.getByLabel(endLabel,{exact:true}).fill(endAt);
+    const created=page.waitForResponse(response=>response.url()===origin+calendar&&response.request().method()==='POST');
+    await create.getByRole('button',{name:'保存日程',exact:true}).click();
+    const createdResponse=await created;
+    assert.equal(createdResponse.status(),201);
+    const {entry:record}=await createdResponse.json();
+    const saved=page.getByText('已保存并读回日程。',{exact:true});
+    await expect(saved).toBeVisible();
+    const detail=calendar+'/'+record.id;
+
+    await page.getByLabel('月历月份').fill('2030-12');
+    const selectDate=(date:string)=>page.getByRole('button',{name:`查看 ${date} 的日程`,exact:true}).click();
+    const agenda=page.getByRole('region',{name:'所选日期日程'});
+    const event=agenda.getByRole('listitem').filter({hasText:title});
+    await selectDate('2030-12-15');
+    await expect(event).toContainText('23:30 起');
+    await selectDate('2030-12-16');
+    await expect(event).toContainText('至 01:05');
+    await event.getByRole('button',{name:title,exact:true}).click();
+    const edit=page.getByRole('dialog',{name:'编辑日程',exact:true});
+    await expect(edit.getByLabel(startLabel,{exact:true})).toHaveValue('2030-12-15T15:30:00.000Z');
+    await expect(edit.getByLabel(endLabel,{exact:true})).toHaveValue('2030-12-15T17:05:00.000Z');
+    await expect(edit.getByLabel('事件时区',{exact:true})).toHaveValue('Asia/Shanghai');
+
+    const beforeEdit=apiRequests.length;
+    await edit.getByLabel(endLabel,{exact:true}).fill(midnight);
+    await edit.getByRole('button',{name:'保存日程',exact:true}).click();
+    await expect(saved).toBeVisible();
+    assert.deepEqual(apiRequests.slice(beforeEdit).filter(({path})=>path===detail).map(({method})=>method),['PATCH','GET']);
+    const readBack=await ready(new Request(origin+detail,{headers:{host:new URL(origin).host}}));
+    assert.equal(readBack.status,200);
+    const {entry}=await readBack.json();
+    assert.equal(entry.revision,record.revision+1);
+    assert.deepEqual(entry.fields.personal.schedule,{kind:'timed',startAt:'2030-12-15T15:30:00.000Z',
+      endAt:'2030-12-15T16:00:00.000Z',timeZone:'Asia/Shanghai'});
+
+    await page.reload({waitUntil:'domcontentloaded'});
+    await page.getByLabel('月历月份').fill('2030-12');
+    await selectDate('2030-12-16');
+    await expect(agenda).toContainText('已读取的来源中，这一天没有日程。');
+    await selectDate('2030-12-15');
+    await expect(event).toContainText('23:30–次日 00:00');
+    await event.getByRole('button',{name:title,exact:true}).click();
+    await expect(edit.getByLabel(endLabel,{exact:true})).toHaveValue('2030-12-15T16:00:00.000Z');
+  });
 
   await t.test('schedule releases its modal during owner reauthentication and restores the same draft and request',async modalTest=>{
     const page=await connectedBrowser.newPage({viewport:{width:390,height:844},hasTouch:true});

@@ -21,11 +21,16 @@ function timing(record: CalendarRecord, day: string, zone: string) {
   if (fields.calendarKind !== 'event' || !fields.schedule) return '';
   const schedule = fields.schedule;
   if (schedule.kind === 'all-day') return '全天';
-  const start = dateInCalendarZone(schedule.startAt, zone), end = dateInCalendarZone(schedule.endAt, zone);
-  const startTime = civilTime(schedule.startAt, zone), endTime = civilTime(schedule.endAt, zone);
-  if (start === end) return startTime + '–' + endTime;
-  if (day === start) return startTime + ' 起';
-  if (day === end) return '至 ' + endTime;
+  const startDate = dateInCalendarZone(schedule.startAt, zone);
+  const lastOccupiedDate = dateInCalendarZone(new Date(Date.parse(schedule.endAt) - 1).toISOString(), zone);
+  if (day === lastOccupiedDate) {
+    const endDate = dateInCalendarZone(schedule.endAt, zone);
+    const endTime = civilTime(schedule.endAt, zone);
+    // An exclusive midnight belongs to the label on the last occupied day.
+    const end = endDate === day ? endTime : `${endDate === shiftCalendarDate(day,1) ? '次日' : endDate} ${endTime}`;
+    return day === startDate ? civilTime(schedule.startAt, zone) + '–' + end : '至 ' + end;
+  }
+  if (day === startDate) return civilTime(schedule.startAt, zone) + ' 起';
   return '持续中';
 }
 
