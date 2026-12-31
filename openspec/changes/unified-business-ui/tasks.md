@@ -298,6 +298,10 @@ Continue [Issue #30](https://github.com/Nirvana-Chow/lifeos-app/issues/30) under
 
 The recovery fixture in [Run 46969069556, attempt 1](https://github.com/Nirvana-Chow/lifeos-app/actions/runs/46969069556/attempts/1) expects the earlier bare login URL for a direct editor entry. Retain the failed run and verify the private-entry contract from [PR #298](https://github.com/Nirvana-Chow/lifeos-app/pull/298) in its existing TLS and browser consumers. Match the exact same-origin return address where the route carries one, and preserve the exact bare login, denied-owner data checks and successful owner access in their existing scenarios. Require the full fixed-source qualification before any production release.
 
+### Hosted checks and targeted worktree tests (LO-OPS-001)
+
+Continue [Issue #30](https://github.com/Nirvana-Chow/lifeos-app/issues/30) under 3.2. [Run 52877301714, attempt 1](https://github.com/Nirvana-Chow/lifeos-app/actions/runs/52877301714/attempts/1) reverified the previous source `f86b0252a830cfb956c8dc454a0b5fa9a75f5046` on standard hosted runners. The manual run carried no deployment authority. Keep the original checks and same-build qualification. Verify the single-worker quick command, scan every tracked first-party JS and TS source, report existing findings and block additions or unverifiable results. Require evidence of the ESLint step in the same attempt. Hosted verification of the changed workflow remains open until its exact main run.
+
 ### Month date selection and agenda focus (LO-SCHEDULE-001)
 
 Continue [Issue #12](https://github.com/Nirvana-Chow/lifeos-app/issues/12) under the existing 1.2/3.1/3.2. Choosing a date in the month calendar brings the matching agenda into view and focuses its date heading, as choosing the same date in the event-day list already does. Verify desktop Enter and a 390 px touch flow, including the matching date, zero additional same-month snapshot requests and zero calendar writes. Keep week navigation, month-end selection and loading/recovery behavior covered. Production readback and owner acceptance remain open.

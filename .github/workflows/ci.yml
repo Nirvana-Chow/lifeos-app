@@ -67,7 +67,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
       - name: Confirm exact source and single npm lock
         run: |
@@ -80,6 +80,17 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: ESLint all tracked source and reject new diagnostics
+        env:
+          # Keep the reviewed starting point even if a previous push was red.
+          LINT_BASE: 'f86b0252a830cfb956c8dc454a0b5fa9a75f5046'
+          LINT_PREVIOUS: ${{ github.event.before }}
+        run: |
+          previous=()
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            previous+=("$LINT_PREVIOUS")
+          fi
+          npm run lint -- --since "$LINT_BASE" "${previous[@]}"
       - name: Unit and source contract tests (optional integrations are not acceptance)
         run: npm test
       - name: Generate route types without building an application
