@@ -63,7 +63,7 @@ test('the Git baseline must be a real ancestor and CI stays in the existing read
 test('a failed push cannot convert its new issue into an accepted historical one', () => {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'lifeos-ci-lint-')));
   try {
-    const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+    const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
     const git = (...args: string[]) => execFileSync('git', [
       '-c', 'user.name=Synthetic', '-c', 'user.email=test@example.invalid', ...args,
     ], { cwd, env, encoding: 'utf8' }).trim();
