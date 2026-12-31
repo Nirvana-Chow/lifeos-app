@@ -281,6 +281,10 @@ const failures:[string,(value:ReturnType<typeof attempt>)=>void][]=[
  ['successful named upload',a=>{a.rendered.steps.find(step=>step.name===capture)!.conclusion='success';}],
  ['required security case absent',a=>{const p=a.jobs.find(job=>job.name===jobSections.platform.name)!;p.steps=p.steps.filter(step=>!step.name.startsWith('Qualify native MFA'));}],
  ['dependency audit required but absent',a=>{const j=a.jobs.find(job=>job.name===jobSections.policy.name)!;j.steps=j.steps.filter(step=>!step.name.includes('security audit'));}],
+ ['unverified ESLint result',a=>{
+  const j=a.jobs.find(job=>job.name===jobSections.checks.name)!;
+  j.steps=j.steps.filter(step=>!step.name.startsWith('ESLint all tracked source'));
+ }],
  ['unexpected screenshot artifact ID',a=>{a.needs.rendered.outputs['capture-id']='602';}],
  ['missing compiled artifact ID',a=>{delete a.needs.rendered.outputs['compiled-id'];}],
  ['expired compiled archive',a=>{a.compiled.expired=true;}],

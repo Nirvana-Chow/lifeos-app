@@ -18,14 +18,21 @@ LifeOS 优先组合成熟组件，围绕任务、记录、日历和个人工作�
 git clone https://github.com/Nirvana-Chow/lifeos-app.git
 cd lifeos-app
 npm ci --ignore-scripts --no-audit --no-fund
-npm test
-npm run typecheck
+npm run check:quick -- test/release-policy.test.ts
 npm run dev
 ```
 
 打开 `http://127.0.0.1:3000`。未配置隔离数据库和身份时，登录页显示不可用，数据 API 保持关闭；不会自动创建账户、迁移数据库或接入外部模型。[环境变量样例](docs/environment-example.txt)仅提供安全的关闭状态，实际配置保留在 Git 之外。
 
-检查构建：
+### 多个工作树的验证
+
+每个工作树先跑 `npm run check:quick` 检查单锁、暂存和未暂存差异以及锁文件测试。在 `--` 后追加与本次变更有关的测试文件，测试按单进程串行运行。上例针对发布策略，其他任务请替换为对应测试。完整 `npm test`、`npm run typecheck` 与生产构建命令仍可用。需要本地构建和同产物检查的改动应单独排队执行。
+
+GitHub Actions 在组合后的固定 main 版本执行原 CI。打开 **Unit, types and source contracts → ESLint all tracked source and reject new diagnostics** 可查看逐项报告。ESLint 扫描受版本控制的第一方 JS 和 TS 文件，含测试与 JSX/TSX，跳过生成的 `next-env.d.ts` 和 `third-party/`。手动复验以引入检查前的 `f86b0252a830cfb956c8dc454a0b5fa9a75f5046` 为基准。推送时还会比较此前的 main，同时符合两个基准的问题才会逐条标记为 `existing`。新增问题、解析错误和缺失基准会中止检查。
+
+本地可用 `npm run lint -- --since <完整祖先提交号> [前次提交号]` 复现增量判定。严格模式 `npm run lint` 遇到任何问题都会失败，当前仍有待修复的历史问题。
+
+检查构建时使用同一份输出。
 
 ```bash
 LIFEOS_PLATFORM_CANDIDATE=0 npm run build -- --webpack

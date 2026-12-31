@@ -70,7 +70,8 @@ const evidence = {
  },
  checks: {
   name: 'Unit, types and source contracts',
-  steps: ['Confirm exact source and single npm lock', 'Unit and source contract tests (optional integrations are not acceptance)',
+  steps: ['Confirm exact source and single npm lock', 'ESLint all tracked source and reject new diagnostics',
+   'Unit and source contract tests (optional integrations are not acceptance)',
    'Generate route types without building an application', 'Type check', 'Preserve dependency identity'],
  },
  platform: {
